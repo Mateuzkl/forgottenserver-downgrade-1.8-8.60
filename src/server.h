@@ -69,7 +69,6 @@ private:
 	void accept();
 	void scheduleAccept(std::chrono::milliseconds delay);
 	void scheduleOpen(std::chrono::milliseconds delay);
-	void stopOnStrand();
 
 	asio::io_context& io_context;
 	asio::strand<asio::io_context::executor_type> strand;
@@ -103,6 +102,8 @@ public:
 	bool is_running() const { return running.load(std::memory_order_acquire); }
 
 private:
+	friend struct ServiceManagerTestAccess;
+
 	void die();
 	void runIoContext() noexcept;
 
@@ -112,7 +113,7 @@ private:
 	Signals signals{io_context};
 	asio::steady_timer death_timer{io_context};
 	asio::executor_work_guard<asio::io_context::executor_type> workGuard{asio::make_work_guard(io_context)};
-	std::vector<std::jthread> ioThreads;
+	std::atomic_bool started{false};
 	std::atomic_bool running{false};
 };
 

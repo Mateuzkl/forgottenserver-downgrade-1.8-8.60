@@ -4,6 +4,8 @@
 #ifndef FS_CONNECTION_H
 #define FS_CONNECTION_H
 
+#include <atomic>
+
 #include "networkmessage.h"
 #include "packet_backlog.h"
 
@@ -46,18 +48,22 @@ public:
 	}
 
 	Connection_ptr createConnection(asio::io_context& io_context, ConstServicePort_ptr servicePort);
-	void releaseConnection(const Connection_ptr& connection);
+	// Final shutdown, after the I/O workers and dispatcher have stopped.
 	void closeAll();
-	void releaseAllProtocols();
 
 	size_t getConnectionCount() const;
 	uint32_t getConnectionCountForIP(uint32_t ip) const;
 	bool trackIPConnection(const Connection_ptr& connection, uint32_t ip, uint32_t& currentCount);
 
 private:
+	friend class Connection;
 	ConnectionManager() = default;
 
+	bool releaseConnection(const Connection_ptr& connection, const Protocol_ptr& protocol);
+	void releaseProtocol(const Protocol_ptr& protocol);
+
 	std::unordered_set<Connection_ptr> connections;
+	std::unordered_set<Protocol_ptr> pendingProtocolReleases;
 	std::unordered_map<uint32_t, uint32_t> ipConnectionCount;
 	mutable std::mutex connectionManagerLock;
 };
@@ -86,6 +92,7 @@ public:
 	friend class ConnectionManager;
 
 	void close(bool force = false);
+	[[nodiscard]] bool isClosed() const noexcept { return closed.load(std::memory_order_acquire); }
 	// Used by protocols that require server to send first
 	void accept(Protocol_ptr protocol);
 	void accept();
@@ -135,7 +142,7 @@ private:
 	uint32_t trackedIp = 0;
 	uint32_t cachedPeerIp = 0;
 
-	bool closed = false;
+	std::atomic_bool closed{false};
 	bool receivedFirst = false;
 };
 

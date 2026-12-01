@@ -6,6 +6,7 @@
 #include "otserv.h"
 
 #include "configmanager.h"
+#include "connection.h"
 #include "console_styles.h"
 #include "databasemanager.h"
 #include "databasetasks.h"
@@ -1005,6 +1006,10 @@ int startServer()
 	if (serviceThread.joinable()) {
 		serviceThread.join();
 	}
+	// The main-thread reactor loop has returned and all I/O workers have joined.
+	// Release protocols here so neither network callbacks nor autosend can race cleanup.
+	ConnectionManager::getInstance().closeAll();
+	serviceManager.reset();
 
 	// Shutdown ThreadPool before the database connection goes away.
 	if (runtimeState.threadPoolStarted && g_threadPool.isRunning()) {

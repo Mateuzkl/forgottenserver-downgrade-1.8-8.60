@@ -574,10 +574,7 @@ void ProtocolGame::release()
 		player.reset();
 	}
 
-	{
-		std::scoped_lock lock(incomingPacketsMutex);
-		incomingPackets.clear();
-	}
+	discardIncomingPackets();
 
 	OutputMessagePool::getInstance().removeProtocolFromAutosend(shared_from_this());
 	Protocol::release();
@@ -1459,6 +1456,11 @@ void ProtocolGame::parsePacket(NetworkMessage& msg)
 		return;
 	}
 
+	const auto connection = getConnection();
+	if (!connection || connection->isClosed()) {
+		return;
+	}
+
 	const uint8_t opcode = msg.getBuffer()[msg.getBufferPosition()];
 	auto admission = packetBacklog.tryAcquire();
 	if (!admission) {
@@ -1496,6 +1498,10 @@ void ProtocolGame::parsePacket(NetworkMessage& msg)
 	bool shouldSchedule = false;
 	{
 		std::scoped_lock lock(incomingPacketsMutex);
+		// A receive callback may have started before a dispatcher-side disconnect.
+		if (connection->isClosed()) {
+			return;
+		}
 		incomingPackets.push_back(QueuedGamePacket{std::move(packet), std::move(admission.ticket), deadline, enqueuedAt});
 		if (!incomingDrainScheduled) {
 			incomingDrainScheduled = true;
@@ -1504,16 +1510,15 @@ void ProtocolGame::parsePacket(NetworkMessage& msg)
 	}
 
 	if (shouldSchedule) {
-		if (!g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); })) {
-			{
-				std::scoped_lock lock(incomingPacketsMutex);
-				incomingPackets.clear();
-				incomingDrainScheduled = false;
-			}
-			// Without a drain task the queued input would never be handled.
-			disconnect();
-		}
+		scheduleIncomingDrain(*connection);
 	}
+}
+
+void ProtocolGame::discardIncomingPackets()
+{
+	std::scoped_lock lock(incomingPacketsMutex);
+	incomingPackets.clear();
+	incomingDrainScheduled = false;
 }
 
 void ProtocolGame::drainIncomingPacketsOnDispatcher()
@@ -1526,35 +1531,39 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 	// most one queued drain task per connection) while restoring throughput.
 	static constexpr size_t MAX_PACKETS_PER_DRAIN = 8;
 
-	const auto dropQueuedPackets = [this]() {
-		std::scoped_lock lock(incomingPacketsMutex);
-		incomingPackets.clear();
-		incomingDrainScheduled = false;
+	const auto connection = getConnection();
+	if (!connection) {
+		discardIncomingPackets();
+		return;
+	}
+
+	const auto finishDrain = [&] {
+		{
+			std::scoped_lock lock(incomingPacketsMutex);
+			if (connection->isClosed()) {
+				incomingPackets.clear();
+			}
+			if (incomingPackets.empty()) {
+				incomingDrainScheduled = false;
+				return;
+			}
+		}
+		scheduleIncomingDrain(*connection);
 	};
 
 	uint64_t expiredCount = 0;
-	bool hasMore = false;
-	for (size_t processed = 0; processed < MAX_PACKETS_PER_DRAIN;) {
-		if (isConnectionExpired()) {
-			dropQueuedPackets();
-			hasMore = false;
-			break;
-		}
-
+	bool morePackets = true;
+	for (size_t processed = 0; processed < MAX_PACKETS_PER_DRAIN && morePackets && !connection->isClosed();
+	     ++processed) {
 		QueuedGamePacket next;
 		{
 			std::scoped_lock lock(incomingPacketsMutex);
 			if (incomingPackets.empty()) {
-				incomingDrainScheduled = false;
-				hasMore = false;
 				break;
 			}
 			next = std::move(incomingPackets.front());
 			incomingPackets.pop_front();
-			hasMore = !incomingPackets.empty();
-			if (!hasMore) {
-				incomingDrainScheduled = false;
-			}
+			morePackets = !incomingPackets.empty();
 		}
 
 		const bool expiring = next.deadline != std::chrono::steady_clock::time_point::max();
@@ -1567,10 +1576,6 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 				// Dropped packets still consume the per-turn budget so one connection
 				// cannot discard an unbounded backlog in a single dispatcher turn.
 				++expiredCount;
-				++processed;
-				if (!hasMore) {
-					break;
-				}
 				continue;
 			}
 			if (measureLatency) {
@@ -1582,22 +1587,18 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 			}
 		}
 
-		++processed;
+		if (connection->isClosed()) {
+			break;
+		}
 		try {
 			parsePacketOnDispatcher(next.packet);
 		} catch (...) {
 			// Keep the queue consistent, then let the reactor report the failure.
-			if (hasMore) {
-				rescheduleIncomingDrain();
-			}
+			finishDrain();
 			if (expiredCount > 0) {
 				g_performanceMetrics.recordTaskExpired(expiredCount);
 			}
 			throw;
-		}
-
-		if (!hasMore) {
-			break;
 		}
 	}
 
@@ -1605,35 +1606,28 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 		g_performanceMetrics.recordTaskExpired(expiredCount);
 	}
 
-	if (hasMore) {
-		rescheduleIncomingDrain();
-	}
+	finishDrain();
 }
 
-void ProtocolGame::rescheduleIncomingDrain() noexcept
+void ProtocolGame::scheduleIncomingDrain(Connection& connection) noexcept
 {
 	// incomingDrainScheduled is still true here, so the network thread will not
-	// schedule a second drain. If we cannot reschedule, the queued input would be
+	// schedule a second drain. If we cannot schedule, the queued input would be
 	// stranded forever: drop it and close the connection instead of going silent.
-	bool scheduled = false;
 	try {
-		scheduled = !isConnectionExpired() &&
-		            g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); });
+		if (!connection.isClosed() &&
+		    g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); })) {
+			return;
+		}
 	} catch (...) {
-		scheduled = false;
 	}
-
-	if (!scheduled) {
-		{
-			std::scoped_lock lock(incomingPacketsMutex);
-			incomingPackets.clear();
-			incomingDrainScheduled = false;
+	try {
+		if (!connection.isClosed()) {
+			connection.close();
 		}
-		try {
-			disconnect();
-		} catch (...) {
-		}
+	} catch (...) {
 	}
+	discardIncomingPackets();
 }
 
 void ProtocolGame::parsePacketOnDispatcher(NetworkMessage_ptr& packet)

@@ -17,10 +17,14 @@
 #include "../outputmessage.h"
 #include "../performance_metrics.h"
 #include "../protocol.h"
+#include "../reactor.h"
+#include "../server.h"
+#include "../tasks.h"
 #include "../tools.h"
 #include "test_support.h"
 
 #include <cstring>
+#include <future>
 #include <thread>
 
 // Grants the tests access to Connection internals. Declared as a friend in
@@ -30,7 +34,7 @@ struct ConnectionTestAccess
 	static asio::ip::tcp::socket& socket(Connection& connection) { return connection.socket; }
 	static std::recursive_mutex& lock(Connection& connection) { return connection.connectionLock; }
 	static size_t queueSize(Connection& connection) { return connection.messageQueue.size(); }
-	static bool isClosed(Connection& connection) { return connection.closed; }
+	static bool isClosed(Connection& connection) { return connection.isClosed(); }
 	static bool isSocketOpen(Connection& connection) { return connection.socket.is_open(); }
 	static void setProtocol(Connection& connection, Protocol_ptr protocol)
 	{
@@ -40,6 +44,21 @@ struct ConnectionTestAccess
 	{
 		connection.onWriteOperation(error);
 	}
+	static void postFollowUpRead(const Connection_ptr& connection)
+	{
+		asio::post(connection->strand, [connection] {
+			connection->receivedFirst = true;
+			connection->msg.setLength(NetworkMessage::HEADER_LENGTH + 1);
+			*connection->msg.getBodyBuffer() = 0x1E;
+			connection->parsePacket({});
+		});
+	}
+};
+
+struct ServiceManagerTestAccess
+{
+	static asio::io_context& context(ServiceManager& manager) { return manager.io_context; }
+	static void die(ServiceManager& manager) { manager.die(); }
 };
 
 namespace {
@@ -311,19 +330,21 @@ TEST_CASE(test_on_write_operation_releases_connection_lock_during_internal_send)
 
 	const auto firstInFlight = pair.startPendingWrite();
 	CHECK(!firstInFlight.expired());
-	CHECK(proto->sendCount == 1);
+	const auto sendsBeforeDrain = proto->sendCount;
+	CHECK(sendsBeforeDrain >= 1);
 	CHECK(proto->allUnlocked);
 
 	// Queue a second message so it is dispatched from onWriteOperation() -> internalSend().
 	connection.send(makeMessage(64));
 	CHECK(ConnectionTestAccess::queueSize(connection) == 2);
+	CHECK(proto->sendCount == sendsBeforeDrain);
 
 	// Drain peer socket so the first write completes and chains into the second write.
 	pair.peer.non_blocking(true);
 	std::vector<uint8_t> sink(64 * 1024);
 	// Deadline-based: fixed attempt counts flake under sanitizers and loaded CI.
 	const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (proto->sendCount < 2 && std::chrono::steady_clock::now() < drainDeadline) {
+	while (proto->sendCount < sendsBeforeDrain + 1 && std::chrono::steady_clock::now() < drainDeadline) {
 		asio::error_code readErr;
 		while (pair.peer.read_some(asio::buffer(sink), readErr) > 0 && !readErr) {}
 		pair.ioContext.poll();
@@ -331,7 +352,7 @@ TEST_CASE(test_on_write_operation_releases_connection_lock_during_internal_send)
 		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	}
 
-	CHECK(proto->sendCount == 2);
+	CHECK(proto->sendCount == sendsBeforeDrain + 1);
 	CHECK(proto->allUnlocked);
 
 	connection.close(Connection::FORCE_CLOSE);
@@ -578,6 +599,156 @@ TEST_CASE(test_connection_force_closes_when_packet_rate_limit_is_exceeded)
 	}
 
 	resetConnectionManager();
+}
+
+TEST_CASE(test_shutdown_joins_inflight_receive_and_send_before_releasing_protocols)
+{
+	using namespace std::chrono_literals;
+	struct BlockedCallback
+	{
+		explicit BlockedCallback(std::shared_future<void> resume) : resume(std::move(resume)) {}
+		std::promise<void> entered;
+		std::shared_future<void> resume;
+		std::atomic_bool finished{false};
+
+		void run()
+		{
+			entered.set_value();
+			finished.store(resume.wait_for(10s) == std::future_status::ready);
+		}
+	};
+
+	class BlockingProtocol final : public Protocol
+	{
+	public:
+		BlockingProtocol(const Connection_ptr& connection, BlockedCallback& callback) :
+		    Protocol(connection), callback(callback)
+		{
+			disableChecksum();
+		}
+
+		void onRecvFirstMessage(NetworkMessage&) override {}
+		void parsePacket(NetworkMessage&) override { callback.run(); }
+		void onSendMessage(const OutputMessage_ptr&) const override { callback.run(); }
+		void release() override
+		{
+			releasedEarly.store(!callback.finished.load());
+			++releaseCount;
+		}
+
+		std::atomic_bool releasedEarly{false};
+		std::atomic<size_t> releaseCount{0};
+
+	private:
+		BlockedCallback& callback;
+	};
+
+	std::promise<void> resume;
+	const auto resumeFuture = resume.get_future().share();
+	BlockedCallback receive(resumeFuture);
+	BlockedCallback send(resumeFuture);
+	auto receiveEntered = receive.entered.get_future();
+	auto sendEntered = send.entered.get_future();
+
+	resetConnectionManager();
+	struct RestoreNetworkThreads
+	{
+		int64_t previous = getInteger(ConfigManager::NETWORK_THREADS);
+		~RestoreNetworkThreads() { ConfigManager::setInteger(ConfigManager::NETWORK_THREADS, previous); }
+	} restore;
+	ConfigManager::setInteger(ConfigManager::NETWORK_THREADS, 3);
+	ServiceManager services;
+	auto& io = ServiceManagerTestAccess::context(services);
+	auto& manager = ConnectionManager::getInstance();
+	auto reader = manager.createConnection(io, {});
+	auto writer = manager.createConnection(io, {});
+	CHECK(reader && writer);
+	auto readProtocol = std::make_shared<BlockingProtocol>(reader, receive);
+	auto writeProtocol = std::make_shared<BlockingProtocol>(writer, send);
+	ConnectionTestAccess::setProtocol(*reader, readProtocol);
+	ConnectionTestAccess::setProtocol(*writer, writeProtocol);
+
+	asio::ip::tcp::acceptor acceptor(io, {asio::ip::address_v4::loopback(), 0});
+	asio::ip::tcp::socket peer(io);
+	peer.connect(acceptor.local_endpoint());
+	acceptor.accept(ConnectionTestAccess::socket(*writer));
+
+	std::promise<bool> stopped;
+	auto stopCompleted = stopped.get_future();
+	ConnectionTestAccess::postFollowUpRead(reader);
+	writer->send(makeMessage(64));
+	asio::post(io, [&] {
+		const auto deadline = std::chrono::steady_clock::now() + 5s;
+		const bool bothEntered = receiveEntered.wait_until(deadline) == std::future_status::ready &&
+		                         sendEntered.wait_until(deadline) == std::future_status::ready;
+		// The reader leaves the active registry while its callback is still running.
+		reader->close(Connection::FORCE_CLOSE);
+		ServiceManagerTestAccess::die(services);
+		stopped.set_value(bothEntered);
+	});
+	std::jthread network([&] { services.run(); });
+
+	const bool stoppedBeforeResume = stopCompleted.wait_for(6s) == std::future_status::ready &&
+	                                 stopCompleted.get();
+	const bool releasedBeforeResume = readProtocol->releaseCount.load() != 0 ||
+	                                  writeProtocol->releaseCount.load() != 0;
+	resume.set_value();
+	network.join();
+	manager.closeAll();
+
+	CHECK(stoppedBeforeResume);
+	CHECK(!releasedBeforeResume);
+	CHECK(receive.finished && send.finished);
+	CHECK(!readProtocol->releasedEarly && !writeProtocol->releasedEarly);
+	CHECK(readProtocol->releaseCount == 1);
+	CHECK(writeProtocol->releaseCount == 1);
+	CHECK(reader->isClosed() && writer->isClosed());
+	CHECK(!ConnectionTestAccess::isSocketOpen(*writer));
+	CHECK(manager.getConnectionCount() == 0);
+}
+
+TEST_CASE(test_shutdown_releases_cleanup_queued_before_dispatcher_stop_exactly_once)
+{
+	class ReleaseCountingProtocol final : public Protocol
+	{
+	public:
+		using Protocol::Protocol;
+		void onRecvFirstMessage(NetworkMessage&) override {}
+		void release() override { ++releaseCount; }
+		size_t releaseCount = 0;
+	};
+
+	resetConnectionManager();
+	asio::io_context io;
+	auto& manager = ConnectionManager::getInstance();
+	auto first = manager.createConnection(io, {});
+	auto second = manager.createConnection(io, {});
+	CHECK(first && second);
+	auto releasedByDispatcher = std::make_shared<ReleaseCountingProtocol>(first);
+	auto pendingAtShutdown = std::make_shared<ReleaseCountingProtocol>(second);
+	ConnectionTestAccess::setProtocol(*first, releasedByDispatcher);
+	ConnectionTestAccess::setProtocol(*second, pendingAtShutdown);
+
+	g_dispatcher.start();
+	first->close();
+	io.run();
+	g_reactor.runOnce();
+	CHECK(releasedByDispatcher->releaseCount == 1);
+
+	second->close();
+	second->close(Connection::FORCE_CLOSE);
+	io.restart();
+	io.run();
+	CHECK(g_reactor.hasPendingTasks());
+	CHECK(pendingAtShutdown->releaseCount == 0);
+	g_dispatcher.shutdown();
+	manager.closeAll();
+	g_reactor.drain();
+	manager.closeAll();
+
+	CHECK(releasedByDispatcher->releaseCount == 1);
+	CHECK(pendingAtShutdown->releaseCount == 1);
+	CHECK(manager.getConnectionCount() == 0);
 }
 
 TFS_TEST_MAIN()

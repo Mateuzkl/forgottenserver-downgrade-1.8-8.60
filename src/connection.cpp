@@ -30,66 +30,80 @@ Connection_ptr ConnectionManager::createConnection(asio::io_context& io_context,
 	return connection;
 }
 
-void ConnectionManager::releaseConnection(const Connection_ptr& connection)
+bool ConnectionManager::releaseConnection(const Connection_ptr& connection, const Protocol_ptr& protocol)
 {
 	std::scoped_lock lockClass(connectionManagerLock);
 
-	if (connections.erase(connection) == 0) {
-		return;
+	const auto it = connections.find(connection);
+	if (it == connections.end()) {
+		return false;
 	}
+
+	// The dispatcher may reject the cleanup or stop before executing it.
+	if (protocol) {
+		pendingProtocolReleases.insert(protocol);
+	}
+	connections.erase(it);
 
 	const uint32_t ip = connection->trackedIp;
 	if (ip != 0) {
-		auto it = ipConnectionCount.find(ip);
-		if (it != ipConnectionCount.end()) {
-			if (it->second <= 1) {
-				ipConnectionCount.erase(it);
+		auto ipIt = ipConnectionCount.find(ip);
+		if (ipIt != ipConnectionCount.end()) {
+			if (ipIt->second <= 1) {
+				ipConnectionCount.erase(ipIt);
 			} else {
-				it->second--;
+				--ipIt->second;
 			}
 		}
 	}
 
 	g_performanceMetrics.recordNetworkConnectionCount(connections.size());
+	return true;
 }
 
-// Both bulk operations below touch per-connection state, which belongs to
-// connectionLock. Connection::closeLocked() already takes connectionLock and
-// then connectionManagerLock (via releaseConnection), so acquiring them in the
-// opposite order here would deadlock. Snapshot the set under the manager lock,
-// release it, then lock each connection on its own — the two locks are never
-// held at the same time.
+void ConnectionManager::releaseProtocol(const Protocol_ptr& protocol)
+{
+	{
+		std::scoped_lock lock(connectionManagerLock);
+		if (pendingProtocolReleases.erase(protocol) == 0) {
+			return;
+		}
+	}
+	protocol->release();
+}
+
 void ConnectionManager::closeAll()
 {
-	std::vector<Connection_ptr> openConnections;
+	decltype(connections) openConnections;
+	decltype(pendingProtocolReleases) pendingReleases;
 	{
-		std::scoped_lock lockClass(connectionManagerLock);
-		openConnections.assign(connections.begin(), connections.end());
-		connections.clear();
+		std::scoped_lock lock(connectionManagerLock);
+		openConnections.swap(connections);
+		pendingReleases.swap(pendingProtocolReleases);
 		ipConnectionCount.clear();
 		g_performanceMetrics.recordNetworkConnectionCount(0);
 	}
 
+	// A normal close takes connectionLock before connectionManagerLock.
+	// Release callbacks run after dropping both locks.
 	for (const auto& connection : openConnections) {
-		std::scoped_lock lock(connection->connectionLock);
-		connection->closeSocket();
-	}
-}
-
-void ConnectionManager::releaseAllProtocols()
-{
-	std::vector<Connection_ptr> openConnections;
-	{
-		std::scoped_lock lockClass(connectionManagerLock);
-		openConnections.assign(connections.begin(), connections.end());
-	}
-
-	for (const auto& connection : openConnections) {
-		std::scoped_lock lock(connection->connectionLock);
-		if (connection->protocol) {
-			connection->protocol->release();
-			connection->protocol.reset();
+		Protocol_ptr protocol;
+		{
+			std::scoped_lock lock(connection->connectionLock);
+			connection->closed.store(true, std::memory_order_release);
+			connection->closeSocket();
+			protocol = std::move(connection->protocol);
 		}
+		if (protocol) {
+			protocol->release();
+		}
+	}
+
+	for (const auto& protocol : pendingReleases) {
+		if (auto connection = protocol->getConnection()) {
+			connection->close(Connection::FORCE_CLOSE);
+		}
+		protocol->release();
 	}
 }
 
@@ -142,25 +156,26 @@ void Connection::close(bool force)
 void Connection::closeLocked(bool force)
 {
 	// Must be called with connectionLock held.
-	if (closed) {
+	if (closed.load(std::memory_order_relaxed)) {
 		if (force) {
 			closeSocket();
 		}
 		return;
 	}
-	closed = true;
-
-	if (protocol) {
-		g_dispatcher.addTask([protocol = protocol]() { protocol->release(); });
-	}
+	closed.store(true, std::memory_order_release);
 
 	if (messageQueue.empty() || force) {
 		closeSocket();
-	} else {
-		// will be closed by the destructor or onWriteOperation
 	}
 
-	ConnectionManager::getInstance().releaseConnection(shared_from_this());
+	auto& manager = ConnectionManager::getInstance();
+	if (manager.releaseConnection(shared_from_this(), protocol) && protocol) {
+		// Let any active receive or send callback leave the strand first.
+		// The manager retains cleanup ownership if either executor stops.
+		asio::post(strand, [protocol = protocol] {
+			g_dispatcher.addTask([protocol] { ConnectionManager::getInstance().releaseProtocol(protocol); });
+		});
+	}
 }
 
 void Connection::closeSocket()
@@ -182,14 +197,14 @@ Connection::~Connection() { closeSocket(); }
 
 void Connection::accept(Protocol_ptr protocol)
 {
-	// Every other read of this->protocol is under connectionLock; releaseAllProtocols()
-	// can reset it from another thread at any point. Publishing it unlocked here was
-	// the one gap in that discipline.
 	{
-		std::scoped_lock lockClass(connectionLock);
+		std::scoped_lock lock(connectionLock);
+		if (closed.load(std::memory_order_relaxed)) {
+			return;
+		}
 		this->protocol = protocol;
+		g_dispatcher.addTask([protocol]() { protocol->onConnect(); });
 	}
-	g_dispatcher.addTask([protocol]() { protocol->onConnect(); });
 
 	accept();
 }
@@ -197,6 +212,9 @@ void Connection::accept(Protocol_ptr protocol)
 void Connection::accept()
 {
 	std::scoped_lock lockClass(connectionLock);
+	if (closed.load(std::memory_order_relaxed)) {
+		return;
+	}
 	try {
 		readTimer.expires_after(std::chrono::seconds(CONNECTION_READ_TIMEOUT));
 		readTimer.async_wait(
@@ -224,7 +242,7 @@ void Connection::parseHeader(const asio::error_code& error)
 	if (error) {
 		closeLocked(FORCE_CLOSE);
 		return;
-	} else if (closed) {
+	} else if (closed.load(std::memory_order_relaxed)) {
 		return;
 	}
 
@@ -264,15 +282,23 @@ void Connection::parseHeader(const asio::error_code& error)
 
 void Connection::parsePacket(const asio::error_code& error)
 {
-	std::scoped_lock lockClass(connectionLock);
+	std::unique_lock lock(connectionLock);
 	readTimer.cancel();
 
 	if (error) {
 		closeLocked(FORCE_CLOSE);
 		return;
-	} else if (closed) {
+	} else if (closed.load(std::memory_order_relaxed)) {
 		return;
 	}
+
+	const bool firstPacket = !receivedFirst;
+	receivedFirst = true;
+	Protocol_ptr localProtocol = protocol;
+
+	// The strand owns msg and serializes the protocol's network callbacks.
+	// Keep the socket lock available to other threads during checksum and crypto work.
+	lock.unlock();
 
 	auto verifyChecksum = [&]() -> bool {
 		const size_t readable = msg.getReadableBytes();
@@ -287,78 +313,47 @@ void Connection::parsePacket(const asio::error_code& error)
 		return recvChecksum == expectedChecksum;
 	};
 
-	if (!receivedFirst) {
-		// First message received
-		receivedFirst = true;
-
-		if (!protocol) {
-			// Multi-protocol listener (e.g. login vs status): probe checksum before selecting service.
-			const bool checksumMatched = verifyChecksum();
-			if (checksumMatched) {
-				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
-			}
-
-			protocol = service_port->make_protocol(checksumMatched, msg, shared_from_this());
-			if (!protocol) {
-				closeLocked(FORCE_CLOSE);
-				return;
-			}
-		} else {
-			if (protocol->isChecksumEnabled()) {
-				if (!verifyChecksum()) {
-					closeLocked(FORCE_CLOSE);
-					return;
-				}
-				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
-			} else if (protocol->isChecksumOptional() && verifyChecksum()) {
-				// Legacy tools may or may not prefix an Adler-32; accept both.
-				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
-			}
-			msg.skipBytes(1); // Skip protocol ID
+	if (firstPacket && !localProtocol) {
+		// Multi-protocol listeners probe the checksum before selecting a service.
+		const bool checksumMatched = verifyChecksum();
+		if (checksumMatched) {
+			msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
 		}
-
-		protocol->onRecvFirstMessage(msg);
-		if (closed) {
+		localProtocol = service_port->make_protocol(checksumMatched, msg, shared_from_this());
+		lock.lock();
+		if (closed.load(std::memory_order_relaxed)) {
 			return;
 		}
-	} else {
-		Protocol_ptr localProtocol = protocol;
 		if (!localProtocol) {
 			closeLocked(FORCE_CLOSE);
 			return;
 		}
-
-		// Verify the checksum, decrypt and enqueue on the connection strand without
-		// holding connectionLock. Connection::msg is owned exclusively by this
-		// serialized read loop, so releasing the lock avoids blocking the dispatcher's
-		// Connection::send() on Adler-32, XTEA decryption or reactor mutex acquisition.
-		bool checksumOk = true;
-		connectionLock.unlock();
-		try {
-			if (localProtocol->isChecksumEnabled()) {
-				checksumOk = verifyChecksum();
-				if (checksumOk) {
-					msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
-				}
-			} else if (localProtocol->isChecksumOptional() && verifyChecksum()) {
-				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
-			}
-
-			if (checksumOk) {
-				localProtocol->onRecvMessage(msg);
-			}
-		} catch (...) {
-			connectionLock.lock();
-			throw;
-		}
-		connectionLock.lock();
-		if (!checksumOk) {
-			closeLocked(FORCE_CLOSE);
+		protocol = localProtocol;
+		lock.unlock();
+	} else {
+		if (!localProtocol || (localProtocol->isChecksumEnabled() && !verifyChecksum())) {
+			close(FORCE_CLOSE);
 			return;
 		}
-		if (closed) {
-			return;
+		if (localProtocol->isChecksumEnabled() || (localProtocol->isChecksumOptional() && verifyChecksum())) {
+			msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
 		}
+		if (firstPacket) {
+			msg.skipBytes(1); // Skip protocol ID.
+		}
+	}
+
+	if (isClosed()) {
+		return;
+	}
+	if (firstPacket) {
+		localProtocol->onRecvFirstMessage(msg);
+	} else {
+		localProtocol->onRecvMessage(msg);
+	}
+	lock.lock();
+	if (closed.load(std::memory_order_relaxed)) {
+		return;
 	}
 
 	try {
@@ -383,7 +378,7 @@ void Connection::parsePacket(const asio::error_code& error)
 void Connection::send(const OutputMessage_ptr& msg)
 {
 	std::scoped_lock lockClass(connectionLock);
-	if (closed) {
+	if (closed.load(std::memory_order_relaxed)) {
 		return;
 	}
 
@@ -425,10 +420,7 @@ void Connection::internalSend(OutputMessage_ptr msg)
 	{
 		std::scoped_lock lockClass(connectionLock);
 
-		// releaseAllProtocols() clears protocol during shutdown, and this runs on the
-		// strand, so the pointer can legitimately be gone by the time a queued send
-		// gets here. Nothing can serialise the message without a protocol; tear the
-		// connection down instead of dereferencing null.
+		// Nothing can serialise the message without a protocol.
 		if (!protocol) {
 			messageQueue.clear();
 			closeLocked(FORCE_CLOSE);
@@ -551,7 +543,7 @@ void Connection::onWriteOperation(const asio::error_code& error)
 		return;
 	}
 
-	if (closed) {
+	if (closed.load(std::memory_order_relaxed)) {
 		closeSocket();
 	}
 }

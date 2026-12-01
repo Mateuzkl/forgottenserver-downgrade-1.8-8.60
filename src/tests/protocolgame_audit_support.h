@@ -15,6 +15,7 @@ struct ProtocolGameAuditTestAccess
 		return protocol.canSee(position);
 	}
 	static void otc(ProtocolGame& protocol, bool enabled) { protocol.isOTC = enabled; }
+	static void setSpectator(ProtocolGame& protocol) { protocol.isSpectator = true; }
 	static std::pair<bool, uint32_t> remember(ProtocolGame& protocol, uint32_t id) { return protocol.isKnownCreature(id); }
 	static bool knows(const ProtocolGame& protocol, uint32_t id) { return protocol.knownCreatureSet.contains(id); }
 	static size_t knownCount(const ProtocolGame& protocol) { return protocol.knownCreatureSet.size(); }

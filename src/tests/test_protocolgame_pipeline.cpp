@@ -212,7 +212,7 @@ TEST_CASE(packet_rate_limiter_enforces_monotonic_token_bucket_without_boundary_b
 }
 
 // Regression for Points 6 & 7: exercises the REAL ProtocolGame::parsePacket() ->
-// incomingPackets -> drainIncomingPacketsOnDispatcher() -> rescheduleIncomingDrain() ->
+// incomingPackets -> drainIncomingPacketsOnDispatcher() -> scheduleIncomingDrain() ->
 // parsePacketOnDispatcher() pipeline for fairness, queue-latency metrics, expiration,
 // release cleanup, and immediate backlog overflow disconnect.
 TEST_CASE(real_protocolgame_pipeline_fairness_metrics_expiration_and_overflow)
@@ -370,6 +370,47 @@ TEST_CASE(real_protocolgame_pipeline_fairness_metrics_expiration_and_overflow)
 	std::memcpy(&afterExpiredId, legitProto->getCurrentBuffer()->getBuffer() + NetworkMessage::INITIAL_BUFFER_POSITION + 1,
 	            sizeof(uint32_t));
 	CHECK(afterExpiredId == 4242);
+
+	// A spectator can log out without waiting for a dispatcher cleanup task.
+	// Exercise disconnect within the batch and at the eight-packet boundary.
+	g_reactor.setMaxTasksPerCycle(1);
+	for (uint32_t pingsBeforeLogout : {1, 7}) {
+		auto connection = ConnectionManager::getInstance().createConnection(ioContext, {});
+		CHECK(connection != nullptr);
+		auto protocol = std::make_shared<ProtocolGame>(connection);
+		auto player = std::make_shared<Player>(protocol);
+		ProtocolGameAuditTestAccess::bind(*protocol, player);
+		ProtocolGameAuditTestAccess::otc(*protocol, true);
+		ProtocolGameAuditTestAccess::setSpectator(*protocol);
+		ProtocolGameAuditTestAccess::setAcceptPackets(*protocol, true);
+		for (uint32_t id = 1; id <= pingsBeforeLogout; ++id) {
+			auto ping = makeNewPingMsg(id);
+			ProtocolGameAuditTestAccess::parsePacket(*protocol, ping);
+		}
+		NetworkMessage logout;
+		logout.addByte(0x14);
+		CHECK(logout.setBufferPosition(0));
+		ProtocolGameAuditTestAccess::parsePacket(*protocol, logout);
+		for (uint32_t id = 100; id < 110; ++id) {
+			auto ping = makeNewPingMsg(id);
+			ProtocolGameAuditTestAccess::parsePacket(*protocol, ping);
+		}
+		CHECK(ProtocolGameAuditTestAccess::backlogCount(*protocol) == pingsBeforeLogout + 11);
+
+		runOneCycle();
+		CHECK(connection->isClosed());
+		CHECK(!protocol->isConnectionExpired());
+		CHECK(protocol->getCurrentBuffer()->getLength() == pingsBeforeLogout * 5);
+		CHECK(ProtocolGameAuditTestAccess::incomingQueueSize(*protocol) == 0);
+		CHECK(ProtocolGameAuditTestAccess::backlogCount(*protocol) == 0);
+
+		auto latePing = makeNewPingMsg(110);
+		ProtocolGameAuditTestAccess::parsePacket(*protocol, latePing);
+		CHECK(ProtocolGameAuditTestAccess::incomingQueueSize(*protocol) == 0);
+		CHECK(ProtocolGameAuditTestAccess::backlogCount(*protocol) == 0);
+		ProtocolGameAuditTestAccess::release(*protocol);
+	}
+	g_reactor.setMaxTasksPerCycle(0);
 
 	// Verify backlog overflow disconnects immediately from parsePacket() without waiting for dispatcher.
 	auto overflowConn = ConnectionManager::getInstance().createConnection(ioContext, {});
