@@ -145,6 +145,7 @@ private:
 	// we have all the parse methods
 	void parsePacket(NetworkMessage& msg) override;
 	void drainIncomingPacketsOnDispatcher();
+	void rescheduleIncomingDrain() noexcept;
 	void parsePacketOnDispatcher(NetworkMessage_ptr& packet);
 	void onRecvFirstMessage(NetworkMessage& msg) override;
 	void onConnect() override;

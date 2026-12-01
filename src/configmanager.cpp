@@ -32,6 +32,10 @@ std::array<std::string, ConfigManager::String::LAST_STRING> strings = {};
 // Workers (e.g. Stats) read these while the dispatcher updates settings.
 // Independent scalar options do not publish other objects, so relaxed access
 // provides race-free values without a mutex on every hot-path config lookup.
+// Scope of the guarantee: only these scalars are atomic. `strings` and the exp
+// stages are plain containers (getString returns a view into them), so they must
+// only be read on the dispatcher thread. A reload is not a consistent snapshot:
+// another thread can observe a mix of old and new scalar values while it runs.
 std::array<std::atomic<int64_t>, ConfigManager::Integer::LAST_INTEGER> integers{};
 std::array<std::atomic<bool>, ConfigManager::Boolean::LAST_BOOLEAN> booleans{};
 std::array<std::atomic<float>, ConfigManager::LAST_FLOAT_CONFIG> floats{};

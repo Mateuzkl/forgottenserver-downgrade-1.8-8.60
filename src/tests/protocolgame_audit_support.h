@@ -32,7 +32,12 @@ struct ProtocolGameAuditTestAccess
 	static void outfit(ProtocolGame& protocol, const Creature* creature, const Outfit_t& outfit) { protocol.sendCreatureOutfit(creature,outfit); }
 	static void walkthrough(ProtocolGame& protocol, const Creature* creature, bool value) { protocol.sendCreatureWalkthrough(creature,value); }
 	static void effect(ProtocolGame& protocol, const Position& pos, uint16_t value, Creature* actor = nullptr) { protocol.sendMagicEffect(pos,value,actor); }
-	static void health(ProtocolGame& protocol, const Creature* creature) { protocol.sendCreatureHealth(creature); }
+	static void health(ProtocolGame& protocol, const Creature* creature)
+	{
+		// Health updates are only sent for creatures the client already knows.
+		protocol.knownCreatureSet.insert(creature->getID());
+		protocol.sendCreatureHealth(creature);
+	}
 	static void distance(ProtocolGame& protocol, const Position& from, const Position& to, uint16_t value, Creature* actor = nullptr) { protocol.sendDistanceShoot(from,to,value,actor); }
 	static void animated(ProtocolGame& protocol, std::string_view text, const Position& pos, TextColor_t color) { protocol.sendAnimatedText(text,pos,color); }
 	static void text(ProtocolGame& protocol, MessageClasses type, const std::string& text) { protocol.sendTextMessage(type,text); }

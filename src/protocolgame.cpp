@@ -1432,6 +1432,9 @@ void ProtocolGame::writeToOutputBuffer(std::span<const uint8_t> bytes)
 	if (bytes.size() > maxPayloadLength) [[unlikely]] {
 		LOG_ERROR("[ProtocolGame] Refusing to enqueue oversized outgoing chunk (opcode=0x{:02x}, bytes={}, max={}).",
 		          bytes.front(), bytes.size(), maxPayloadLength);
+		// Dropping the chunk silently would desync the client: builders such as the
+		// map description have already committed state (knownCreatureSet) for it.
+		disconnect();
 		return;
 	}
 	g_performanceMetrics.recordOutgoingGameChunk(bytes.front(), bytes.size());
@@ -1502,9 +1505,13 @@ void ProtocolGame::parsePacket(NetworkMessage& msg)
 
 	if (shouldSchedule) {
 		if (!g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); })) {
-			std::scoped_lock lock(incomingPacketsMutex);
-			incomingPackets.clear();
-			incomingDrainScheduled = false;
+			{
+				std::scoped_lock lock(incomingPacketsMutex);
+				incomingPackets.clear();
+				incomingDrainScheduled = false;
+			}
+			// Without a drain task the queued input would never be handled.
+			disconnect();
 		}
 	}
 }
@@ -1513,32 +1520,84 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 {
 	assert(g_dispatcher.isDispatcherThread() && "ProtocolGame packet state must be handled by the dispatcher");
 
-	if (isConnectionExpired()) {
+	// Drain a bounded batch per turn. One packet per turn capped each connection at
+	// one packet per dispatcher queue latency, so legitimate clients could overflow
+	// the backlog under load. A small batch keeps round-robin fairness (still at
+	// most one queued drain task per connection) while restoring throughput.
+	static constexpr size_t MAX_PACKETS_PER_DRAIN = 8;
+
+	const auto dropQueuedPackets = [this]() {
 		std::scoped_lock lock(incomingPacketsMutex);
 		incomingPackets.clear();
 		incomingDrainScheduled = false;
-		return;
-	}
+	};
 
-	QueuedGamePacket next;
-	bool hasMore = false;
 	uint64_t expiredCount = 0;
-	const auto now = std::chrono::steady_clock::now();
-	{
-		std::scoped_lock lock(incomingPacketsMutex);
-		while (!incomingPackets.empty()) {
-			auto candidate = std::move(incomingPackets.front());
-			incomingPackets.pop_front();
-			if (candidate.deadline != std::chrono::steady_clock::time_point::max() && candidate.deadline <= now) {
-				++expiredCount;
-				continue;
-			}
-			next = std::move(candidate);
+	bool hasMore = false;
+	for (size_t processed = 0; processed < MAX_PACKETS_PER_DRAIN;) {
+		if (isConnectionExpired()) {
+			dropQueuedPackets();
+			hasMore = false;
 			break;
 		}
-		hasMore = !incomingPackets.empty();
+
+		QueuedGamePacket next;
+		{
+			std::scoped_lock lock(incomingPacketsMutex);
+			if (incomingPackets.empty()) {
+				incomingDrainScheduled = false;
+				hasMore = false;
+				break;
+			}
+			next = std::move(incomingPackets.front());
+			incomingPackets.pop_front();
+			hasMore = !incomingPackets.empty();
+			if (!hasMore) {
+				incomingDrainScheduled = false;
+			}
+		}
+
+		const bool expiring = next.deadline != std::chrono::steady_clock::time_point::max();
+		const bool measureLatency =
+		    next.enqueuedAt != std::chrono::steady_clock::time_point{} && g_performanceMetrics.isEnabled();
+		if (expiring || measureLatency) {
+			// Only read the clock when this packet actually needs it.
+			const auto now = std::chrono::steady_clock::now();
+			if (expiring && next.deadline <= now) {
+				// Dropped packets still consume the per-turn budget so one connection
+				// cannot discard an unbounded backlog in a single dispatcher turn.
+				++expiredCount;
+				++processed;
+				if (!hasMore) {
+					break;
+				}
+				continue;
+			}
+			if (measureLatency) {
+				const auto waitDuration = now > next.enqueuedAt ? (now - next.enqueuedAt)
+				                                                : std::chrono::steady_clock::duration::zero();
+				g_performanceMetrics.record(
+				    PerformanceMetric::ProtocolGameQueueLatency,
+				    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waitDuration).count()));
+			}
+		}
+
+		++processed;
+		try {
+			parsePacketOnDispatcher(next.packet);
+		} catch (...) {
+			// Keep the queue consistent, then let the reactor report the failure.
+			if (hasMore) {
+				rescheduleIncomingDrain();
+			}
+			if (expiredCount > 0) {
+				g_performanceMetrics.recordTaskExpired(expiredCount);
+			}
+			throw;
+		}
+
 		if (!hasMore) {
-			incomingDrainScheduled = false;
+			break;
 		}
 	}
 
@@ -1546,33 +1605,34 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 		g_performanceMetrics.recordTaskExpired(expiredCount);
 	}
 
-	struct RescheduleGuard
-	{
-		ProtocolGame* self;
-		bool active;
-		~RescheduleGuard()
-		{
-			if (!active) {
-				return;
-			}
-			if (self->isConnectionExpired() ||
-			    !g_dispatcher.addTask([thisPtr = self->getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); })) {
-				std::scoped_lock lock(self->incomingPacketsMutex);
-				self->incomingPackets.clear();
-				self->incomingDrainScheduled = false;
-			}
-		}
-	} rescheduleGuard{this, hasMore};
+	if (hasMore) {
+		rescheduleIncomingDrain();
+	}
+}
 
-	if (next.packet && !isConnectionExpired()) {
-		if (next.enqueuedAt != std::chrono::steady_clock::time_point{} && g_performanceMetrics.isEnabled()) {
-			const auto waitDuration = now > next.enqueuedAt ? (now - next.enqueuedAt)
-			                                                : std::chrono::steady_clock::duration::zero();
-			g_performanceMetrics.record(
-			    PerformanceMetric::ProtocolGameQueueLatency,
-			    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waitDuration).count()));
+void ProtocolGame::rescheduleIncomingDrain() noexcept
+{
+	// incomingDrainScheduled is still true here, so the network thread will not
+	// schedule a second drain. If we cannot reschedule, the queued input would be
+	// stranded forever: drop it and close the connection instead of going silent.
+	bool scheduled = false;
+	try {
+		scheduled = !isConnectionExpired() &&
+		            g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); });
+	} catch (...) {
+		scheduled = false;
+	}
+
+	if (!scheduled) {
+		{
+			std::scoped_lock lock(incomingPacketsMutex);
+			incomingPackets.clear();
+			incomingDrainScheduled = false;
 		}
-		parsePacketOnDispatcher(next.packet);
+		try {
+			disconnect();
+		} catch (...) {
+		}
 	}
 }
 
@@ -3265,6 +3325,12 @@ void ProtocolGame::sendCreatureLight(const Creature* creature)
 		return;
 	}
 
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
 	NetworkMessage msg;
 	AddCreatureLight(msg, creature);
 	writeToOutputBuffer(msg);
@@ -3468,6 +3534,12 @@ void ProtocolGame::sendCreatureShield(const Creature* creature)
 		return;
 	}
 
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
 	NetworkMessage msg;
 	msg.addByte(0x91);
 	msg.add<uint32_t>(creature->getID());
@@ -3487,7 +3559,7 @@ void ProtocolGame::sendCreatureSkull(const Creature* creature)
 		return;
 	}
 
-	if (!canSee(creature)) {
+	if (!canSee(creature) || !knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -3501,6 +3573,12 @@ void ProtocolGame::sendCreatureSkull(const Creature* creature)
 void ProtocolGame::sendCreatureSquare(const Creature* creature, SquareColor_t color)
 {
 	if (!creature || color == SQ_COLOR_NONE || !canSee(creature)) {
+		return;
+	}
+
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -4042,6 +4120,11 @@ void ProtocolGame::sendShop(const ShopInfoList& itemList)
 			++itemsToSend;
 		}
 
+		if (itemsToSend < maxCount) {
+			LOG_DEBUG("[ProtocolGame] Shop list truncated by frame budget: sending {} of {} items.", itemsToSend,
+			          itemList.size());
+		}
+
 		msg.addByte(itemsToSend);
 
 		uint8_t written = 0;
@@ -4341,6 +4424,12 @@ void ProtocolGame::sendCancelTarget()
 
 void ProtocolGame::sendChangeSpeed(const Creature* creature, uint32_t speed)
 {
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
 	SmallNetworkMessage<7> msg;
 	msg.addByte(0x8F);
 	msg.add<uint32_t>(creature->getID());
@@ -4558,6 +4647,12 @@ void ProtocolGame::sendDoubleSoundEffect(const Position& pos, uint16_t mainSound
 
 void ProtocolGame::sendCreatureHealth(const Creature* creature)
 {
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
 	SmallNetworkMessage<6> msg;
 	msg.addByte(0x8C);
 	msg.add<uint32_t>(creature->getID());

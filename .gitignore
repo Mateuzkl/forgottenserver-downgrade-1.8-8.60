@@ -241,3 +241,8 @@ compile_commands.json
 
 # Emergency snapshots can contain private player data; retain locally for recovery.
 /data/save-quarantine/
+# build.sh non-production outputs (sanitizer / test builds)
+/tfs-low-memory*
+/tfs-balanced*
+/tfs-full-performance*
+/build-tsan-linux-tests/

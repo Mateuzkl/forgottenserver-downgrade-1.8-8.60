@@ -41,6 +41,12 @@ void OutputMessagePool::sendAllIfGeneration(uint64_t expectedGeneration) noexcep
 void OutputMessagePool::sendAll() noexcept
 {
 	// THREAD-SAFETY: Must be called from dispatcher thread only.
+	if (flushing) [[unlikely]] {
+		// Re-entered from inside the flush loop below: flushingProtocols is being
+		// iterated, so swapping it again would invalidate the iteration. Anything
+		// buffered meanwhile is rescheduled when the outer call finishes.
+		return;
+	}
 	++sendGeneration;
 	sendScheduled = false;
 	if (bufferedProtocols.empty()) [[unlikely]] {
@@ -50,6 +56,7 @@ void OutputMessagePool::sendAll() noexcept
 
 	firstBufferedAt = {};
 	flushingProtocols.swap(bufferedProtocols);
+	flushing = true;
 
 	for (auto& protocol : flushingProtocols) {
 		protocol->inAutosend = false;
@@ -60,6 +67,7 @@ void OutputMessagePool::sendAll() noexcept
 	}
 	// Release every protocol reference, while retaining the allocation for reuse.
 	flushingProtocols.clear();
+	flushing = false;
 
 	if (!bufferedProtocols.empty() && !sendScheduled) [[likely]] {
 		scheduleSendAll(AUTOSEND_DELAY_DEFAULT);

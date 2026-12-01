@@ -45,6 +45,28 @@
 			}
 		},
 		{
+			"name": "tsan-linux-tests",
+			"inherits": [
+				"default"
+			],
+			"description": "Configure ThreadSanitizer with unit tests for Linux/WSL. Run the data-race suites with: ctest -R 'configmanager_concurrency|runtime_stats_gate'",
+			"binaryDir": "${sourceDir}/build-tsan-linux-tests",
+			"cacheVariables": {
+				"BUILD_TESTING": "ON",
+				"CMAKE_BUILD_TYPE": "RelWithDebInfo",
+				"CMAKE_PREFIX_PATH": "/usr/local;$env{HOME}/.local",
+				"ENABLE_TSAN": "ON",
+				"ENABLE_LTO": "OFF",
+				"ENABLE_UNITY_BUILD": "OFF",
+				"ENABLE_NATIVE_OPTIMIZATIONS": "OFF",
+				"LUA_INCLUDE_DIR": "/usr/local/include",
+				"LUA_LIBRARY": "/usr/local/lib/liblua.a",
+				"LUA_LIBRARIES": "/usr/local/lib/liblua.a;m;dl",
+				"LUA_VERSION_STRING": "5.5.0",
+				"USE_MIMALLOC": "OFF"
+			}
+		},
+		{
 			"name": "valgrind-linux",
 			"inherits": [
 				"default"
@@ -192,7 +214,7 @@
 		{
 			"name": "linux-full-performance",
 			"generator": "Ninja",
-			"description": "Full Performance production profile: -O3, -march=native, LTO ON (bounded workers), Unity Build, mimalloc, ccache",
+			"description": "Full Performance production profile for binaries that run on the build host: -O3, -march=native, LTO ON (bounded workers), Unity Build, mimalloc, ccache. Set ENABLE_NATIVE_OPTIMIZATIONS=OFF (or use build.sh --portable) when the binary is deployed to a different CPU, otherwise it can crash with SIGILL",
 			"binaryDir": "${sourceDir}/build-full-performance",
 			"cacheVariables": {
 				"CMAKE_BUILD_TYPE": "Release",

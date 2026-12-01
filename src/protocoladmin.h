@@ -20,6 +20,7 @@ class ProtocolAdmin : public Protocol
 		ProtocolAdmin(Connection_ptr connection) : Protocol(connection)
 		{
 			disableChecksum();
+			setChecksumOptional(true);
 			state = NO_CONNECTED;
 			loginTries = 0;
 			lastCommand = 0;

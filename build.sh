@@ -1592,6 +1592,12 @@ resolve_build_plan() {
   fi
 
   [[ "${ENABLE_LTO}" != "auto" ]] || ENABLE_LTO="${prof_lto}"
+  # Benchmarks link the non-LTO test library unless LTO was requested for a
+  # benchmark run; otherwise `bench.sh --lto on` would measure non-LTO code.
+  BENCHMARK_LTO="OFF"
+  if [[ "${RUN_BENCHMARKS}" -eq 1 && "${ENABLE_LTO}" == "ON" ]]; then
+    BENCHMARK_LTO="ON"
+  fi
   [[ "${ENABLE_UNITY}" != "auto" ]] || ENABLE_UNITY="${prof_unity}"
   [[ -n "${UNITY_BATCH}" ]] || UNITY_BATCH="${prof_unity_batch}"
   if [[ "${ENABLE_PCH}" == "auto" ]]; then
@@ -1910,7 +1916,7 @@ configure_portable_tfs() {
     -DENABLE_CCACHE="${ENABLE_CCACHE}"
     -DENABLE_LTO="${ENABLE_LTO}"
     -DENABLE_TEST_LTO=OFF
-    -DENABLE_BENCHMARK_LTO=OFF
+    -DENABLE_BENCHMARK_LTO="${BENCHMARK_LTO}"
     -DENABLE_UNITY_BUILD="${ENABLE_UNITY}"
     -DUNITY_BUILD_BATCH_SIZE="${UNITY_BATCH}"
     -DENABLE_PCH="${ENABLE_PCH}"
@@ -1997,7 +2003,7 @@ configure_tfs() {
     -DENABLE_CCACHE="${ENABLE_CCACHE}"
     -DENABLE_LTO="${ENABLE_LTO}"
     -DENABLE_TEST_LTO=OFF
-    -DENABLE_BENCHMARK_LTO=OFF
+    -DENABLE_BENCHMARK_LTO="${BENCHMARK_LTO}"
     -DENABLE_UNITY_BUILD="${ENABLE_UNITY}"
     -DUNITY_BUILD_BATCH_SIZE="${UNITY_BATCH}"
     -DENABLE_PCH="${ENABLE_PCH}"
@@ -2077,10 +2083,25 @@ build_tfs() {
   [[ -f "CMakeLists.txt" ]] || die "CMakeLists.txt not found"
 
   if [[ -z "${OUTPUT_BIN}" ]]; then
-    if [[ "${TARGET_DISTRO}" == "debian" ]]; then
+    if [[ "${SANITIZER}" != "none" || "${RUN_TESTS}" -eq 1 ]]; then
+      # Sanitizer and test builds (Debug/instrumented, stats enabled) must never
+      # silently replace a production binary (./tfs or ./tfs-debian-*).
+      # Use --output to override.
+      if [[ "${TARGET_DISTRO}" == "debian" ]]; then
+        OUTPUT_BIN="./tfs-debian-${TARGET_VERSION}-${RESOLVED_PROFILE}"
+      else
+        OUTPUT_BIN="./tfs-${RESOLVED_PROFILE}"
+      fi
+      [[ "${SANITIZER}" == "none" ]] || OUTPUT_BIN+="-${SANITIZER}"
+      [[ "${RUN_TESTS}" -eq 0 ]] || OUTPUT_BIN+="-tests"
+      warn "Non-production build (sanitizer=${SANITIZER}, tests=${RUN_TESTS}): binary goes to ${OUTPUT_BIN}; production binaries are left untouched. Pass --output to override."
+    elif [[ "${TARGET_DISTRO}" == "debian" ]]; then
       OUTPUT_BIN="./tfs-debian-${TARGET_VERSION}"
     else
       OUTPUT_BIN="./tfs"
+      if [[ "${RESOLVED_PROFILE}" != "full-performance" ]]; then
+        warn "./tfs is being built with profile '${RESOLVED_PROFILE}' (lto=${ENABLE_LTO}), not full-performance. Use --profile full-performance for production binaries."
+      fi
     fi
   fi
   OUTPUT_BIN="$(absolute_path "${OUTPUT_BIN}")"

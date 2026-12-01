@@ -310,6 +310,9 @@ void Connection::parsePacket(const asio::error_code& error)
 					return;
 				}
 				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
+			} else if (protocol->isChecksumOptional() && verifyChecksum()) {
+				// Legacy tools may or may not prefix an Adler-32; accept both.
+				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
 			}
 			msg.skipBytes(1); // Skip protocol ID
 		}
@@ -325,26 +328,34 @@ void Connection::parsePacket(const asio::error_code& error)
 			return;
 		}
 
-		if (localProtocol->isChecksumEnabled()) {
-			if (!verifyChecksum()) {
-				closeLocked(FORCE_CLOSE);
-				return;
-			}
-			msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
-		}
-
-		// Decrypt and enqueue on the connection strand without holding connectionLock.
-		// Connection::msg is owned exclusively by this serialized read loop, so releasing
-		// the lock avoids blocking the dispatcher's Connection::send() on incoming XTEA
-		// decryption or reactor mutex acquisition.
+		// Verify the checksum, decrypt and enqueue on the connection strand without
+		// holding connectionLock. Connection::msg is owned exclusively by this
+		// serialized read loop, so releasing the lock avoids blocking the dispatcher's
+		// Connection::send() on Adler-32, XTEA decryption or reactor mutex acquisition.
+		bool checksumOk = true;
 		connectionLock.unlock();
 		try {
-			localProtocol->onRecvMessage(msg);
+			if (localProtocol->isChecksumEnabled()) {
+				checksumOk = verifyChecksum();
+				if (checksumOk) {
+					msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
+				}
+			} else if (localProtocol->isChecksumOptional() && verifyChecksum()) {
+				msg.skipBytes(NetworkMessage::CHECKSUM_LENGTH);
+			}
+
+			if (checksumOk) {
+				localProtocol->onRecvMessage(msg);
+			}
 		} catch (...) {
 			connectionLock.lock();
 			throw;
 		}
 		connectionLock.lock();
+		if (!checksumOk) {
+			closeLocked(FORCE_CLOSE);
+			return;
+		}
 		if (closed) {
 			return;
 		}

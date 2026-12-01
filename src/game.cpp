@@ -7221,8 +7221,20 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 				map.getSpectators(spectators, targetPos, false, true);
 				InstanceUtils::filterByInstanceInPlace(spectators, target->getInstanceID());
 
-				addAnimatedText(spectators, fmt::format("{:d}", realHeal), targetPos,
-				                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				if (target->isInGhostMode()) {
+					// The animated number would reveal a hidden creature's position.
+					SpectatorVec visibleSpectators;
+					for (const auto& spectator : spectators) {
+						if (static_cast<Player*>(spectator.get())->canSeeCreature(target)) {
+							visibleSpectators.emplace_back(spectator);
+						}
+					}
+					addAnimatedText(visibleSpectators, fmt::format("{:d}", realHeal), targetPos,
+					                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				} else {
+					addAnimatedText(spectators, fmt::format("{:d}", realHeal), targetPos,
+					                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				}
 
 				Player* attackerPlayer = attacker ? attacker->getPlayer() : nullptr;
 				Player* targetPlayer = target->getPlayer();
@@ -7245,11 +7257,17 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 							tmpPlayer->sendTextMessage(MESSAGE_STATUS_DEFAULT, fmt::format("You were healed by {:s} for {:d} hitpoints.", attacker->getNameDescription(), realHeal));
 						}
 					} else {
+						// Never reveal hidden (ghost-mode) creatures to observers, and keep
+						// monster self-heals silent as in 8.60 (avoids one packet per viewer).
+						if (!tmpPlayer->canSeeCreature(target) || (attacker && !tmpPlayer->canSeeCreature(attacker)) ||
+						    (!targetPlayer && attacker == target)) {
+							continue;
+						}
 						if (observerMessage.empty()) {
 							if (!attacker) {
 								observerMessage = fmt::format("{} was healed for {} hitpoints.", target->getNameDescription(), realHeal);
 							} else if (attacker == target) {
-								observerMessage = fmt::format("{} healed {} for {} hitpoints.", target->getName(), targetPlayer && targetPlayer->getSex() == PLAYERSEX_FEMALE ? "herself" : "himself", realHeal);
+								observerMessage = fmt::format("{} healed {} for {} hitpoints.", target->getName(), !targetPlayer ? "itself" : (targetPlayer->getSex() == PLAYERSEX_FEMALE ? "herself" : "himself"), realHeal);
 							} else {
 								observerMessage = fmt::format("{} healed {} for {} hitpoints.", attacker->getNameDescription(), target->getNameDescription(), realHeal);
 							}

@@ -41,8 +41,13 @@ bool Party::disband()
 	}
 	disbanding = true;
 	if (!g_events->eventPartyOnDisband(this)) {
-		disbanding = false;
-		return false;
+		// A veto only stands while the party is still viable. The callback may have
+		// force-removed the leader (logout/kick); such a party cannot be kept alive.
+		const auto vetoLeader = leader.lock();
+		if (vetoLeader && !vetoLeader->isRemoved() && vetoLeader->getParty() == this) {
+			disbanding = false;
+			return false;
+		}
 	}
 
 	auto currentLeader = leader.lock();
@@ -110,8 +115,47 @@ bool Party::leaveParty(Player* player, bool forceRemove /* = false */)
 	}
 
 	bool canRemove = player->isPersistenceQuarantined() || g_events->eventPartyOnLeave(this, player);
-	if (disbanding || (!forceRemove && !canRemove)) {
+	if (!forceRemove && (disbanding || !canRemove)) {
 		return false;
+	}
+
+	// The callback can change membership or leadership; re-validate against the
+	// current state instead of the snapshot taken before it ran.
+	currentLeader = leader.lock();
+	if (player->getParty() != this && currentLeader.get() != player) {
+		return false;
+	}
+
+	if (disbanding) {
+		// Forced removal (logout) while a disband callback is running: detach the
+		// player only. The in-flight disband() finishes or re-validates its veto.
+		std::erase_if(memberList, [player](const std::weak_ptr<Player>& weakPlayer) {
+			return weakPlayer.expired() || weakPlayer.lock().get() == player;
+		});
+		if (currentLeader.get() == player) {
+			leader.reset();
+		}
+		player->setParty(nullptr);
+		player->sendClosePrivate(CHANNEL_PARTY);
+		g_game.updatePlayerShield(player);
+		player->sendCreatureSkull(player);
+		clearPlayerPoints(player);
+		analyzerStats.erase(player->getID());
+
+		// The disband may still be vetoed; keep the surviving party consistent.
+		for (auto& memberWeak : memberList) {
+			if (const auto memberRef = memberWeak.lock(); Player* member = memberRef.get()) {
+				member->sendCreatureSkull(player);
+				player->sendPlayerPartyIcons(member);
+			}
+		}
+		if (const auto remainingLeader = leader.lock()) {
+			remainingLeader->sendCreatureSkull(player);
+			player->sendPlayerPartyIcons(remainingLeader.get());
+		}
+		updateSharedExperience();
+		broadcastPartyMessage(MESSAGE_INFO_DESCR, fmt::format("{:s} has left the party.", player->getName()));
+		return true;
 	}
 
 	bool missingLeader = false;
@@ -207,6 +251,12 @@ bool Party::passPartyLeadership(Player* player, bool forceRemove /* = false*/)
 		return false;
 	}
 
+	// Re-validate: the callback may have removed the target or changed the leader
+	// itself (re-entrant pass). Never overwrite a leadership change it completed.
+	if (leader.lock() != currentLeader || player->getParty() != this || player->isRemoved()) {
+		return false;
+	}
+
 	auto it = std::remove_if(memberList.begin(), memberList.end(),
 		[player](const std::weak_ptr<Player>& weakPlayer) {
 			return weakPlayer.expired() || weakPlayer.lock().get() == player;
@@ -257,6 +307,13 @@ bool Party::joinParty(Player& player)
 	if (!currentLeader) return false;
 
 	if (!g_events->eventPartyOnJoin(this, &player) || disbanding) {
+		return false;
+	}
+
+	// Re-validate: the callback may have changed leadership or already placed the
+	// player in a party.
+	currentLeader = leader.lock();
+	if (!currentLeader || player.getParty() != nullptr || player.isRemoved()) {
 		return false;
 	}
 

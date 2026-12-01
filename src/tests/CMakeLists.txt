@@ -20,7 +20,6 @@ foreach(test_src ${tests_SRC})
     add_test(NAME ${test_name} COMMAND ${test_name})
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-        ENVIRONMENT "TFS_TEST_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
     )
 endforeach()
 
