@@ -103,6 +103,9 @@ public:
 	bool is_running() const { return running.load(std::memory_order_acquire); }
 
 private:
+	// Shutdown ordering regression test; no runtime dependency.
+	friend struct ServiceManagerTestAccess;
+
 	void die();
 	void runIoContext() noexcept;
 

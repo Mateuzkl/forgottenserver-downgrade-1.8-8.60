@@ -78,6 +78,8 @@ void ConnectionManager::closeAll()
 
 void ConnectionManager::releaseAllProtocols()
 {
+	// Shutdown caller must first stop I/O and join every network worker.
+	// connectionLock alone cannot exclude unlocked protocol receive/send callbacks.
 	std::vector<Connection_ptr> openConnections;
 	{
 		std::scoped_lock lockClass(connectionManagerLock);

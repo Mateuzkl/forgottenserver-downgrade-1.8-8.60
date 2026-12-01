@@ -17,10 +17,12 @@
 #include "../outputmessage.h"
 #include "../performance_metrics.h"
 #include "../protocol.h"
+#include "../server.h"
 #include "../tools.h"
 #include "test_support.h"
 
 #include <cstring>
+#include <future>
 #include <thread>
 
 // Grants the tests access to Connection internals. Declared as a friend in
@@ -40,6 +42,19 @@ struct ConnectionTestAccess
 	{
 		connection.onWriteOperation(error);
 	}
+	static void receiveFollowUp(Connection& connection)
+	{
+		connection.receivedFirst = true;
+		connection.msg.setLength(NetworkMessage::HEADER_LENGTH + 1);
+		*connection.msg.getBodyBuffer() = 0x1E;
+		connection.parsePacket({});
+	}
+};
+
+struct ServiceManagerTestAccess
+{
+	static asio::io_context& context(ServiceManager& manager) { return manager.io_context; }
+	static void die(ServiceManager& manager) { manager.die(); }
 };
 
 namespace {
@@ -311,7 +326,9 @@ TEST_CASE(test_on_write_operation_releases_connection_lock_during_internal_send)
 
 	const auto firstInFlight = pair.startPendingWrite();
 	CHECK(!firstInFlight.expired());
-	CHECK(proto->sendCount == 1);
+	// startPendingWrite() may retry if a TCP write completes immediately.
+	const auto sendsBeforeDrain = proto->sendCount;
+	CHECK(sendsBeforeDrain >= 1);
 	CHECK(proto->allUnlocked);
 
 	// Queue a second message so it is dispatched from onWriteOperation() -> internalSend().
@@ -323,7 +340,7 @@ TEST_CASE(test_on_write_operation_releases_connection_lock_during_internal_send)
 	std::vector<uint8_t> sink(64 * 1024);
 	// Deadline-based: fixed attempt counts flake under sanitizers and loaded CI.
 	const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (proto->sendCount < 2 && std::chrono::steady_clock::now() < drainDeadline) {
+	while (proto->sendCount < sendsBeforeDrain + 1 && std::chrono::steady_clock::now() < drainDeadline) {
 		asio::error_code readErr;
 		while (pair.peer.read_some(asio::buffer(sink), readErr) > 0 && !readErr) {}
 		pair.ioContext.poll();
@@ -331,7 +348,7 @@ TEST_CASE(test_on_write_operation_releases_connection_lock_during_internal_send)
 		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	}
 
-	CHECK(proto->sendCount == 2);
+	CHECK(proto->sendCount == sendsBeforeDrain + 1);
 	CHECK(proto->allUnlocked);
 
 	connection.close(Connection::FORCE_CLOSE);
@@ -578,6 +595,77 @@ TEST_CASE(test_connection_force_closes_when_packet_rate_limit_is_exceeded)
 	}
 
 	resetConnectionManager();
+}
+
+// The death timer can run on one I/O worker while another is receiving a
+// packet. Stopping io_context is not a barrier; release must wait for run()
+// to join the other worker. Exercise the real follow-up receive path.
+TEST_CASE(shutdown_releases_protocol_after_inflight_receive)
+{
+	class BlockingProtocol final : public Protocol
+	{
+	public:
+		BlockingProtocol(Connection_ptr connection, std::promise<void>& entered, std::future<void>& resume) :
+		    Protocol(std::move(connection)), entered(entered), resume(resume)
+		{
+			disableChecksum();
+		}
+
+		void onRecvFirstMessage(NetworkMessage&) override {}
+		void parsePacket(NetworkMessage&) override
+		{
+			entered.set_value();
+			receiveFinished.store(resume.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+			                      std::memory_order_release);
+		}
+		void release() override
+		{
+			releasedEarly = !receiveFinished.load(std::memory_order_acquire);
+			++releaseCount;
+		}
+
+		std::atomic_bool receiveFinished{false};
+		bool releasedEarly = false;
+		size_t releaseCount = 0;
+
+	private:
+		std::promise<void>& entered;
+		std::future<void>& resume;
+	};
+
+	struct RestoreNetworkThreads
+	{
+		int64_t previous = ConfigManager::getInteger(ConfigManager::NETWORK_THREADS);
+		~RestoreNetworkThreads() { ConfigManager::setInteger(ConfigManager::NETWORK_THREADS, previous); }
+	} restore;
+
+	resetConnectionManager();
+	ConfigManager::setInteger(ConfigManager::NETWORK_THREADS, 2);
+	ServiceManager manager;
+	auto& io = ServiceManagerTestAccess::context(manager);
+	auto connection = ConnectionManager::getInstance().createConnection(io, {});
+	CHECK(connection);
+	std::promise<void> entered;
+	std::promise<void> resume;
+	auto enteredFuture = entered.get_future();
+	auto resumeFuture = resume.get_future();
+	auto proto = std::make_shared<BlockingProtocol>(connection, entered, resumeFuture);
+	ConnectionTestAccess::setProtocol(*connection, proto);
+	bool shutdownSawReceive = false;
+
+	asio::post(io, [connection] { ConnectionTestAccess::receiveFollowUp(*connection); });
+	asio::post(io, [&] {
+		shutdownSawReceive = enteredFuture.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+		ServiceManagerTestAccess::die(manager);
+		resume.set_value();
+	});
+	manager.run();
+
+	CHECK(shutdownSawReceive);
+	CHECK(proto->receiveFinished.load(std::memory_order_acquire));
+	CHECK(!proto->releasedEarly);
+	CHECK(proto->releaseCount == 1);
+	CHECK(ConnectionManager::getInstance().getConnectionCount() == 0);
 }
 
 TFS_TEST_MAIN()

@@ -41,10 +41,8 @@ bool ServiceManager::hasOpenServices() const
 
 void ServiceManager::die()
 {
-	// Release protocols before closing connections — the dispatcher is already
-	// shut down so closeLocked's dispatched release() would be lost.
-	ConnectionManager::getInstance().releaseAllProtocols();
-	ConnectionManager::getInstance().closeAll();
+	// Only stop I/O here. This timer can run on any network thread while
+	// another strand is still inside Protocol::onRecvMessage/onSendMessage.
 	workGuard.reset();
 	LOG_NETWORK("Stopping network io_context.");
 	io_context.stop();
@@ -89,10 +87,15 @@ void ServiceManager::run(std::function<void()> onStarted)
 	runIoContext();
 	running.store(false, std::memory_order_release);
 
-	// After io_context.stop() is called in die(), all io_context.run() calls return.
-	// Now we are back on the main thread (startServer → serviceManager.run()),
-	// so it is safe to join the I/O threads without risk of self-join deadlock.
+	// stop() prevents new handlers from running, but does not interrupt handlers
+	// already executing. Join every other I/O worker from the run() owner before
+	// releasing protocol state. No extra lock is needed on the packet hot path.
 	ioThreads.clear();
+
+	// The dispatcher is shutting down; do not rely on a dispatched release task.
+	// No network callback can now race releaseAllProtocols().
+	ConnectionManager::getInstance().releaseAllProtocols();
+	ConnectionManager::getInstance().closeAll();
 }
 
 void ServiceManager::stop()
