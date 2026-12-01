@@ -394,6 +394,7 @@ TEST_CASE(test_connection_enforces_mandatory_checksum_after_handshake)
 		size_t firstCount = 0;
 		size_t followUpCount = 0;
 		size_t lastFollowUpReadable = 0;
+		void allowOptionalChecksum() { setChecksumOptional(true); }
 	};
 
 	auto buildFrame = [](std::span<const uint8_t> body, bool addChecksum, bool corruptChecksum = false) {
@@ -493,7 +494,7 @@ TEST_CASE(test_connection_enforces_mandatory_checksum_after_handshake)
 	{
 		ConnectedPair pair;
 		auto proto = std::make_shared<RecvCountingProtocol>(pair.connection, false);
-		proto->setChecksumOptional(true);
+		proto->allowOptionalChecksum();
 		pair.connection->accept(proto);
 
 		const std::array<uint8_t, 5> firstBody{0xFE, 1, 2, 3, 4};
