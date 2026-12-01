@@ -1564,7 +1564,10 @@ void ProtocolGame::drainIncomingPacketsOnDispatcher()
 			// Only read the clock when this packet actually needs it.
 			const auto now = std::chrono::steady_clock::now();
 			if (expiring && next.deadline <= now) {
+				// Dropped packets still consume the per-turn budget so one connection
+				// cannot discard an unbounded backlog in a single dispatcher turn.
 				++expiredCount;
+				++processed;
 				if (!hasMore) {
 					break;
 				}

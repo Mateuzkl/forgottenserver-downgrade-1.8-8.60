@@ -244,6 +244,28 @@ TEST_CASE(leader_leave_stops_when_forced_transfer_callback_disbands_party)
 	CHECK(!leader->getParty() && !first->getParty() && !second->getParty());
 }
 
+TEST_CASE(reentrant_leadership_change_from_callback_is_not_overwritten)
+{
+	Fixture f;
+	auto leader = player("Leader"), first = player("First"), second = player("Second");
+	for (const auto& p : {leader, first, second}) f.track(p);
+	auto party = Party::create(leader.get());
+	CHECK(party->invitePlayer(*first) && party->joinParty(*first));
+	CHECK(party->invitePlayer(*second) && party->joinParty(*second));
+	lua_State* L = g_luaEnvironment.getLuaState();
+	Lua::pushUserdata<Player>(L, second.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "auditRedirect");
+	// The callback for a pass to "First" completes its own pass to "Second".
+	PartyLifetimeTestAccess::leadershipHook(*f.events,
+	    "auditRedirected = false; function auditOnPassLeadership(party, player) "
+	    "if not auditRedirected and player:getName() == 'First' then auditRedirected = true; "
+	    "assert(party:setLeader(auditRedirect)) end; return true end");
+	CHECK(!party->passPartyLeadership(first.get()));
+	CHECK(party->getLeader() == second);
+	CHECK(first->getParty() == party.get() && leader->getParty() == party.get());
+}
+
 TEST_CASE(shared_experience_leadership_change_does_not_duplicate_or_lose_a_share)
 {
 	Fixture f;

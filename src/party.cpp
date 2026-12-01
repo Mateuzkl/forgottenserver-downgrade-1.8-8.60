@@ -141,6 +141,20 @@ bool Party::leaveParty(Player* player, bool forceRemove /* = false */)
 		player->sendCreatureSkull(player);
 		clearPlayerPoints(player);
 		analyzerStats.erase(player->getID());
+
+		// The disband may still be vetoed; keep the surviving party consistent.
+		for (auto& memberWeak : memberList) {
+			if (const auto memberRef = memberWeak.lock(); Player* member = memberRef.get()) {
+				member->sendCreatureSkull(player);
+				player->sendPlayerPartyIcons(member);
+			}
+		}
+		if (const auto remainingLeader = leader.lock()) {
+			remainingLeader->sendCreatureSkull(player);
+			player->sendPlayerPartyIcons(remainingLeader.get());
+		}
+		updateSharedExperience();
+		broadcastPartyMessage(MESSAGE_INFO_DESCR, fmt::format("{:s} has left the party.", player->getName()));
 		return true;
 	}
 
@@ -237,9 +251,9 @@ bool Party::passPartyLeadership(Player* player, bool forceRemove /* = false*/)
 		return false;
 	}
 
-	// Re-validate: the callback may have removed the target or changed the leader.
-	currentLeader = leader.lock();
-	if (currentLeader.get() == player || player->getParty() != this || player->isRemoved()) {
+	// Re-validate: the callback may have removed the target or changed the leader
+	// itself (re-entrant pass). Never overwrite a leadership change it completed.
+	if (leader.lock() != currentLeader || player->getParty() != this || player->isRemoved()) {
 		return false;
 	}
 

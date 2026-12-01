@@ -7221,8 +7221,20 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 				map.getSpectators(spectators, targetPos, false, true);
 				InstanceUtils::filterByInstanceInPlace(spectators, target->getInstanceID());
 
-				addAnimatedText(spectators, fmt::format("{:d}", realHeal), targetPos,
-				                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				if (target->isInGhostMode()) {
+					// The animated number would reveal a hidden creature's position.
+					SpectatorVec visibleSpectators;
+					for (const auto& spectator : spectators) {
+						if (static_cast<Player*>(spectator.get())->canSeeCreature(target)) {
+							visibleSpectators.emplace_back(spectator);
+						}
+					}
+					addAnimatedText(visibleSpectators, fmt::format("{:d}", realHeal), targetPos,
+					                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				} else {
+					addAnimatedText(spectators, fmt::format("{:d}", realHeal), targetPos,
+					                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				}
 
 				Player* attackerPlayer = attacker ? attacker->getPlayer() : nullptr;
 				Player* targetPlayer = target->getPlayer();

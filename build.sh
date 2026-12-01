@@ -2083,15 +2083,20 @@ build_tfs() {
   [[ -f "CMakeLists.txt" ]] || die "CMakeLists.txt not found"
 
   if [[ -z "${OUTPUT_BIN}" ]]; then
-    if [[ "${TARGET_DISTRO}" == "debian" ]]; then
-      OUTPUT_BIN="./tfs-debian-${TARGET_VERSION}"
-    elif [[ "${SANITIZER}" != "none" || "${RUN_TESTS}" -eq 1 ]]; then
+    if [[ "${SANITIZER}" != "none" || "${RUN_TESTS}" -eq 1 ]]; then
       # Sanitizer and test builds (Debug/instrumented, stats enabled) must never
-      # silently replace the production ./tfs. Use --output to override.
-      OUTPUT_BIN="./tfs-${RESOLVED_PROFILE}"
+      # silently replace a production binary (./tfs or ./tfs-debian-*).
+      # Use --output to override.
+      if [[ "${TARGET_DISTRO}" == "debian" ]]; then
+        OUTPUT_BIN="./tfs-debian-${TARGET_VERSION}-${RESOLVED_PROFILE}"
+      else
+        OUTPUT_BIN="./tfs-${RESOLVED_PROFILE}"
+      fi
       [[ "${SANITIZER}" == "none" ]] || OUTPUT_BIN+="-${SANITIZER}"
       [[ "${RUN_TESTS}" -eq 0 ]] || OUTPUT_BIN+="-tests"
-      warn "Non-production build (sanitizer=${SANITIZER}, tests=${RUN_TESTS}): binary goes to ${OUTPUT_BIN}, ./tfs is left untouched. Pass --output ./tfs to override."
+      warn "Non-production build (sanitizer=${SANITIZER}, tests=${RUN_TESTS}): binary goes to ${OUTPUT_BIN}; production binaries are left untouched. Pass --output to override."
+    elif [[ "${TARGET_DISTRO}" == "debian" ]]; then
+      OUTPUT_BIN="./tfs-debian-${TARGET_VERSION}"
     else
       OUTPUT_BIN="./tfs"
       if [[ "${RESOLVED_PROFILE}" != "full-performance" ]]; then
