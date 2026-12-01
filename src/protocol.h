@@ -22,6 +22,9 @@ public:
 	virtual void onSendMessage(const OutputMessage_ptr& msg) const;
 	[[nodiscard]] bool validateOutgoingFrame(const OutputMessage& msg) const noexcept;
 	[[nodiscard]] bool isChecksumEnabled() const noexcept { return checksumEnabled; }
+	// Only meaningful when the checksum is disabled: accept an incoming Adler-32
+	// prefix when it happens to be present and valid (legacy admin tools).
+	[[nodiscard]] bool isChecksumOptional() const noexcept { return checksumOptional; }
 	[[nodiscard]] virtual uint32_t getMaxCoalescedBodyLength() const noexcept
 	{
 		return NetworkMessage::MAX_PROTOCOL_BODY_LENGTH;
@@ -64,6 +67,7 @@ protected:
 	void enableXTEAEncryption() { encryptionEnabled = true; }
 	void setXTEAKey(const xtea::key& key) { this->key = xtea::expand_key(key); }
 	void disableChecksum() { checksumEnabled = false; }
+	void setChecksumOptional(bool value) { checksumOptional = value; }
 
 	static bool RSA_decrypt(NetworkMessage& msg);
 
@@ -85,6 +89,7 @@ private:
 	bool inAutosend = false;
 	bool encryptionEnabled = false;
 	bool checksumEnabled = true;
+	bool checksumOptional = false;
 	bool rawMessages = false;
 };
 

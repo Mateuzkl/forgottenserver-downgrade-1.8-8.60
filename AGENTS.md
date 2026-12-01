@@ -10,7 +10,8 @@ This file defines mandatory rules for all AI assistants and automated tooling op
   - `./build.sh` automatically detects WSL2, reserves CPU threads and RAM headroom for Windows + IDE, lowers process priority (`nice` + `ionice`), caps Ninja `compile_pool` / `link_pool` and GCC/Clang LTO workers (`TFS_LTO_JOBS`), and stores build artifacts + `ccache` on native Linux ext4 (`~/.cache/tfs-build/` and `~/.cache/ccache/`) when the repository resides on `/mnt/*` (NTFS/9P).
   - Never create heavy build directories under `/mnt/c/...` when working from WSL2 unless explicitly requested by the user.
 - **Preserve maximum production runtime performance:**
-  - Production engine binaries MUST keep `-O3 -fomit-frame-pointer -DNDEBUG`, LTO (`ENABLE_LTO=ON`), and `USE_MIMALLOC=ON` (and `-march=native -mtune=native` unless `--portable` is requested).
+  - Production engine binaries MUST keep `-O3 -fomit-frame-pointer -DNDEBUG`, LTO (`ENABLE_LTO=ON`), and `USE_MIMALLOC=ON` (and `-march=native -mtune=native` only when the build host is the host that runs the server; pass `--portable` whenever the binary is copied to another machine/VPS, otherwise an older CPU crashes with SIGILL).
+  - `./build.sh` only writes `./tfs` for non-sanitizer, non-test builds. Sanitizer and `--tests` builds go to `./tfs-<profile>[-<sanitizer>][-tests]` so they can never replace the production binary; pass `--output` to choose another path.
   - Use `--profile full-performance` for production binaries; use `--profile balanced` or `--profile low-memory` for incremental development, debugging, sanitizers, and unit tests.
 - **Always use incremental compilation:**
   - Do NOT pass `--clean` unless switching incompatible options/compilers or investigating a cache bug.

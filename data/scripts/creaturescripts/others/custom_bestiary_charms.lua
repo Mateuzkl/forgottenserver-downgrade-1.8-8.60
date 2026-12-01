@@ -502,6 +502,37 @@ function charmSpawn.onSpawn(monster)
 end
 charmSpawn:register()
 
+-- onTargetCombat runs for every target of every hit (including each area target).
+-- Login and spawn already register these events, so this is only a safety net for
+-- creatures created some other way: do the registerEvent calls once per creature id
+-- instead of 3-5 name lookups per hit.
+local ensuredCharmEvents = {}
+local ensuredCharmEventCount = 0
+local ENSURED_CHARM_EVENTS_LIMIT = 20000
+
+local function ensureCharmEvents(creature)
+	local id = creature:getId()
+	if ensuredCharmEvents[id] then
+		return
+	end
+
+	if ensuredCharmEventCount >= ENSURED_CHARM_EVENTS_LIMIT then
+		ensuredCharmEvents = {}
+		ensuredCharmEventCount = 0
+	end
+	ensuredCharmEvents[id] = true
+	ensuredCharmEventCount = ensuredCharmEventCount + 1
+
+	if creature:isPlayer() then
+		creature:registerEvent("CustomBestiaryCharmHealth")
+		creature:registerEvent("CustomBestiaryCharmMana")
+		creature:registerEvent("CustomBestiaryCharmPrepareDeath")
+	elseif creature:isMonster() then
+		creature:registerEvent("CustomBestiaryCharmHealth")
+		creature:registerEvent("CustomBestiaryCharmDeath")
+	end
+end
+
 local charmTarget = Event()
 function charmTarget.onTargetCombat(creature, target)
 	if not isBestiaryEnabled() then
@@ -509,18 +540,10 @@ function charmTarget.onTargetCombat(creature, target)
 	end
 
 	if creature and creature:isPlayer() then
-		creature:registerEvent("CustomBestiaryCharmHealth")
-		creature:registerEvent("CustomBestiaryCharmMana")
-		creature:registerEvent("CustomBestiaryCharmPrepareDeath")
+		ensureCharmEvents(creature)
 	end
-	if target and target:isPlayer() then
-		target:registerEvent("CustomBestiaryCharmHealth")
-		target:registerEvent("CustomBestiaryCharmMana")
-		target:registerEvent("CustomBestiaryCharmPrepareDeath")
-	end
-	if target and target:isMonster() then
-		target:registerEvent("CustomBestiaryCharmHealth")
-		target:registerEvent("CustomBestiaryCharmDeath")
+	if target then
+		ensureCharmEvents(target)
 	end
 	return RETURNVALUE_NOERROR
 end

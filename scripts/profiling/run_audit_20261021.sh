@@ -2,7 +2,10 @@
 # Isolated baseline: never loads the developer's edited world or starts a server.
 set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-baseline=$(git -C "$repo_root" rev-parse origin/main)
+# Pinned to the commit this audit was written against. origin/main moves (and
+# contains these fixes once the PR merges), which would make the "red" baseline
+# runs meaningless. Override with TFS_AUDIT_BASELINE=<commit>.
+baseline=$(git -C "$repo_root" rev-parse "${TFS_AUDIT_BASELINE:-7b06effcd39dd5a77199780c79efee1dfb679df9}^{commit}")
 audit_root=$(mktemp -d "${TFS_AUDIT_PARENT:-${TMPDIR:-/tmp}}/tfs-audit-20261021-XXXXXX")
 printf 'AUDIT_ROOT=%s\nBASELINE=%s\n' "$audit_root" "$baseline"
 mkdir "$audit_root/baseline-source"

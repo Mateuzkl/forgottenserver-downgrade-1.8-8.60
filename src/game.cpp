@@ -7245,11 +7245,17 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 							tmpPlayer->sendTextMessage(MESSAGE_STATUS_DEFAULT, fmt::format("You were healed by {:s} for {:d} hitpoints.", attacker->getNameDescription(), realHeal));
 						}
 					} else {
+						// Never reveal hidden (ghost-mode) creatures to observers, and keep
+						// monster self-heals silent as in 8.60 (avoids one packet per viewer).
+						if (!tmpPlayer->canSeeCreature(target) || (attacker && !tmpPlayer->canSeeCreature(attacker)) ||
+						    (!targetPlayer && attacker == target)) {
+							continue;
+						}
 						if (observerMessage.empty()) {
 							if (!attacker) {
 								observerMessage = fmt::format("{} was healed for {} hitpoints.", target->getNameDescription(), realHeal);
 							} else if (attacker == target) {
-								observerMessage = fmt::format("{} healed {} for {} hitpoints.", target->getName(), targetPlayer && targetPlayer->getSex() == PLAYERSEX_FEMALE ? "herself" : "himself", realHeal);
+								observerMessage = fmt::format("{} healed {} for {} hitpoints.", target->getName(), !targetPlayer ? "itself" : (targetPlayer->getSex() == PLAYERSEX_FEMALE ? "herself" : "himself"), realHeal);
 							} else {
 								observerMessage = fmt::format("{} healed {} for {} hitpoints.", attacker->getNameDescription(), target->getNameDescription(), realHeal);
 							}

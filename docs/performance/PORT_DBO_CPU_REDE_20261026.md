@@ -46,7 +46,7 @@ continuam preservados. Não foi alterada a configuração do servidor em uso.
 
 ## Validação
 
-Build Linux/WSL separado em `/home/mateus/tfs18-pr337-dbo-qa`, Clang 18,
+Build Linux/WSL separado em `$HOME/tfs18-pr337-dbo-qa`, Clang 18,
 C++23, Debug `-O0 -g1`, AddressSanitizer e UndefinedBehaviorSanitizer, sem LTO.
 Compilação Windows fica com o proprietário. Nenhum servidor de jogo foi iniciado
 ou reiniciado por esta validação.
@@ -92,10 +92,10 @@ ctest --test-dir "$QA_BUILD_DIR" \
   --output-on-failure --timeout 120 -j 1
 ```
 
-Logs locais: `/home/mateus/tfs18-pr337-dbo-configure.log`,
-`/home/mateus/tfs18-pr337-dbo-build.log`,
-`/home/mateus/tfs18-pr337-dbo-small-writer.log` e
-`/home/mateus/tfs18-pr337-dbo-tests.log`.
+Logs locais: `$HOME/tfs18-pr337-dbo-configure.log`,
+`$HOME/tfs18-pr337-dbo-build.log`,
+`$HOME/tfs18-pr337-dbo-small-writer.log` e
+`$HOME/tfs18-pr337-dbo-tests.log`.
 
 ## Uso e alcance
 
@@ -159,8 +159,8 @@ foram conferidos sem repetir alterações.
 - `bash -n` aprovado nos dois scripts alterados. Round trip SQL opcional sem
   execução, pois `TFS_TEST_DB_*` não foi fornecido. Nenhum banco vivo foi usado.
 
-Logs locais desta rodada em `/home/mateus/tfs18-pr337-review3-*`: reprodução de
+Logs locais desta rodada em `$HOME/tfs18-pr337-review3-*`: reprodução de
 reentrada, compilação e CTest ASan, compilação/CTest GCC, sintaxe das fixtures de
 baseline e reprodução/correção do macro Windows. O build com sanitizers reutiliza
-`/home/mateus/tfs18-pr337-dbo-qa`; o build GCC reutiliza
-`/home/mateus/tfs18-stress-release`. Nenhum servidor em uso foi reiniciado.
+`$HOME/tfs18-pr337-dbo-qa`; o build GCC reutiliza
+`$HOME/tfs18-stress-release`. Nenhum servidor em uso foi reiniciado.

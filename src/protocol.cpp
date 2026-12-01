@@ -134,6 +134,9 @@ bool Protocol::validateOutgoingFrame(const OutputMessage& msg) const noexcept
 void Protocol::onRecvMessage(NetworkMessage& msg)
 {
 	if (encryptionEnabled && !XTEA_decrypt(msg, key)) {
+		// A frame that fails decryption (bad length/alignment/inner size) means the
+		// stream is corrupt or hostile; keeping the session would only desync it.
+		disconnect();
 		return;
 	}
 

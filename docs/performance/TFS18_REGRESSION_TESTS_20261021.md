@@ -10,7 +10,7 @@ bash scripts/profiling/run_audit_20261021.sh
 ```
 
 Resultado: servidor Release GCC compilado; **59/59 CTest**, 4,57 s.
-Logs em `/home/mateus/tfs-audit-20261021-0sqVGT/baseline-{configure,build,ctest}.log`.
+Logs em `$AUDIT_ROOT/baseline-{configure,build,ctest}.log`.
 
 Os testes novos de B1–B3 foram compilados contra a biblioteca baseline já pronta,
 sem alterar suas fontes/ABI. O harness `check_audit_baseline.sh` usa os headers
@@ -37,8 +37,8 @@ modificar o retorno. Falhas reproduzidas:
 ## Candidato Release GCC
 
 ```bash
-bash scripts/profiling/build_audit_candidate.sh /home/mateus/tfs-audit-20261021-0sqVGT
-cmake --build /home/mateus/tfs-audit-20261021-0sqVGT/candidate-release --target tfs --parallel 2
+bash scripts/profiling/build_audit_candidate.sh $AUDIT_ROOT
+cmake --build $AUDIT_ROOT/candidate-release --target tfs --parallel 2
 ```
 
 Resultado final em série: **64/64 CTest**, 9,88 s, e executável tfs compilado com LTO.
@@ -67,7 +67,7 @@ permaneceu inalterada.
 ```bash
 valgrind --error-exitcode=99 --track-origins=yes --leak-check=full \
   --show-leak-kinds=definite --log-file=network-memcheck.log \
-  /home/mateus/tfs-audit-20261021-0sqVGT/red-tests/test_networkmessage_wire
+  $AUDIT_ROOT/red-tests/test_networkmessage_wire
 ```
 
 Resultado: **0 erros**, 1.234 alocações/1.234 liberações; 0 bytes em uso no

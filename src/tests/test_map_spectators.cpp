@@ -124,8 +124,9 @@ TEST_CASE(spectator_floor_rules_match_surface_and_underground_visibility)
 	map.getSpectators(surfaceMultiFloor, Position{120, 120, 7}, true);
 	CHECK(contains(surfaceMultiFloor, surfaceAbove.get()));
 	CHECK(contains(surfaceMultiFloor, surfaceSame.get()));
-	// A viewer on z8 can see a z7 event; the inverse surface view is not valid.
-	CHECK(contains(surfaceMultiFloor, underground.get()));
+	// Only player viewers on z8 are told about a z7 event (protocol visibility);
+	// monsters and NPCs keep the surface +/-2 range and never cross below z7.
+	CHECK(!contains(surfaceMultiFloor, underground.get()));
 
 	SpectatorVec undergroundMultiFloor;
 	map.getSpectators(undergroundMultiFloor, Position{120, 120, 8}, true);

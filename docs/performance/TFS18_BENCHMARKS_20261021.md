@@ -11,7 +11,7 @@ Baseline: `49db3276becc1d60ce35ee3c4d861fdc49385d77`.
 Release Linux: `-O3 -DNDEBUG`, native optimizations OFF, mimalloc OFF,
 stats compiladas, testes sem LTO e servidor com LTO. Stack-clash protection
 permanece nas flags do GCC. ASan/UBSan não é configuração de performance.
-Fontes e builds separados em `/home/mateus/tfs-audit-20261021-0sqVGT`;
+Fontes e builds separados em `$AUDIT_ROOT`;
 baseline por git archive, não pelo mapa/config sujos do checkout.
 
 ## MICROBENCH MEDIDO — não é ganho do servidor

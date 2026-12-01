@@ -181,6 +181,7 @@ private:
 	std::chrono::steady_clock::time_point firstBufferedAt{};
 	uint64_t sendGeneration = 0;
 	bool sendScheduled = false;
+	bool flushing = false;
 	friend struct OutputMessagePoolTestAccess;
 };
 

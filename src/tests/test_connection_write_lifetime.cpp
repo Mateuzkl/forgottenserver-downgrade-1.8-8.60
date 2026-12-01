@@ -15,6 +15,7 @@
 #include "../configmanager.h"
 #include "../connection.h"
 #include "../outputmessage.h"
+#include "../performance_metrics.h"
 #include "../protocol.h"
 #include "../tools.h"
 #include "test_support.h"
@@ -320,7 +321,9 @@ TEST_CASE(test_on_write_operation_releases_connection_lock_during_internal_send)
 	// Drain peer socket so the first write completes and chains into the second write.
 	pair.peer.non_blocking(true);
 	std::vector<uint8_t> sink(64 * 1024);
-	for (int attempt = 0; attempt < 200 && proto->sendCount < 2; ++attempt) {
+	// Deadline-based: fixed attempt counts flake under sanitizers and loaded CI.
+	const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (proto->sendCount < 2 && std::chrono::steady_clock::now() < drainDeadline) {
 		asio::error_code readErr;
 		while (pair.peer.read_some(asio::buffer(sink), readErr) > 0 && !readErr) {}
 		pair.ioContext.poll();
@@ -383,9 +386,14 @@ TEST_CASE(test_connection_enforces_mandatory_checksum_after_handshake)
 			}
 		}
 		void onRecvFirstMessage(NetworkMessage&) override { ++firstCount; }
-		void parsePacket(NetworkMessage&) override { ++followUpCount; }
+		void parsePacket(NetworkMessage& msg) override
+		{
+			++followUpCount;
+			lastFollowUpReadable = msg.getReadableBytes();
+		}
 		size_t firstCount = 0;
 		size_t followUpCount = 0;
+		size_t lastFollowUpReadable = 0;
 	};
 
 	auto buildFrame = [](std::span<const uint8_t> body, bool addChecksum, bool corruptChecksum = false) {
@@ -408,7 +416,8 @@ TEST_CASE(test_connection_enforces_mandatory_checksum_after_handshake)
 	};
 
 	auto pumpUntil = [](ConnectedPair& pair, auto&& predicate) {
-		for (int i = 0; i < 200 && !predicate(); ++i) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!predicate() && std::chrono::steady_clock::now() < deadline) {
 			pair.ioContext.poll();
 			pair.ioContext.restart();
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -477,6 +486,94 @@ TEST_CASE(test_connection_enforces_mandatory_checksum_after_handshake)
 		pumpUntil(pair, [&] { return proto->followUpCount == 1; });
 		CHECK(proto->followUpCount == 1);
 		CHECK(!ConnectionTestAccess::isClosed(*pair.connection));
+	}
+
+	// Case 4: A checksum-optional protocol (ProtocolAdmin) accepts both framings, so
+	// legacy tools that do prefix an Adler-32 keep working.
+	{
+		ConnectedPair pair;
+		auto proto = std::make_shared<RecvCountingProtocol>(pair.connection, false);
+		proto->setChecksumOptional(true);
+		pair.connection->accept(proto);
+
+		const std::array<uint8_t, 5> firstBody{0xFE, 1, 2, 3, 4};
+		asio::write(pair.peer, asio::buffer(buildFrame(firstBody, true)));
+		pumpUntil(pair, [&] { return proto->firstCount == 1; });
+		CHECK(proto->firstCount == 1);
+
+		const std::array<uint8_t, 4> followBody{0x05, 0x11, 0x22, 0x33};
+		asio::write(pair.peer, asio::buffer(buildFrame(followBody, true)));
+		pumpUntil(pair, [&] { return proto->followUpCount == 1; });
+		CHECK(proto->followUpCount == 1);
+		CHECK(proto->lastFollowUpReadable == followBody.size());
+
+		asio::write(pair.peer, asio::buffer(buildFrame(followBody, false)));
+		pumpUntil(pair, [&] { return proto->followUpCount == 2; });
+		CHECK(proto->followUpCount == 2);
+		CHECK(proto->lastFollowUpReadable == followBody.size());
+		CHECK(!ConnectionTestAccess::isClosed(*pair.connection));
+	}
+
+	resetConnectionManager();
+}
+
+// The token bucket itself is unit tested elsewhere; this covers its integration in
+// Connection::parseHeader(): exceeding MAX_PACKETS_PER_SECOND must force-close the
+// connection, stop delivering packets and record the rejection metric.
+TEST_CASE(test_connection_force_closes_when_packet_rate_limit_is_exceeded)
+{
+	class CountingProtocol final : public Protocol
+	{
+	public:
+		explicit CountingProtocol(Connection_ptr connection) : Protocol(std::move(connection)) { disableChecksum(); }
+		void onRecvFirstMessage(NetworkMessage&) override { ++received; }
+		void parsePacket(NetworkMessage&) override { ++received; }
+		size_t received = 0;
+	};
+
+	struct Restore
+	{
+		int64_t limit = ConfigManager::getInteger(ConfigManager::MAX_PACKETS_PER_SECOND);
+		bool metrics = g_performanceMetrics.isEnabled();
+		~Restore()
+		{
+			ConfigManager::setInteger(ConfigManager::MAX_PACKETS_PER_SECOND, limit);
+			g_performanceMetrics.setEnabled(metrics);
+		}
+	} restore;
+
+	resetConnectionManager();
+	constexpr size_t limit = 3;
+	constexpr size_t sent = 40;
+	ConfigManager::setInteger(ConfigManager::MAX_PACKETS_PER_SECOND, limit);
+	g_performanceMetrics.setEnabled(true);
+	(void)g_performanceMetrics.takeNetworkTrafficSnapshot();
+
+	{
+		ConnectedPair pair;
+		auto proto = std::make_shared<CountingProtocol>(pair.connection);
+		pair.connection->accept(proto);
+
+		// One burst far above the bucket capacity, written in a single syscall.
+		std::vector<uint8_t> burst;
+		for (size_t i = 0; i < sent; ++i) {
+			const std::array<uint8_t, 6> frame{0x04, 0x00, 0x1E, 0x01, 0x02, 0x03};
+			burst.insert(burst.end(), frame.begin(), frame.end());
+		}
+		asio::write(pair.peer, asio::buffer(burst));
+
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!ConnectionTestAccess::isClosed(*pair.connection) && std::chrono::steady_clock::now() < deadline) {
+			pair.ioContext.poll();
+			pair.ioContext.restart();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+
+		CHECK(ConnectionTestAccess::isClosed(*pair.connection));
+		CHECK(!ConnectionTestAccess::isSocketOpen(*pair.connection));
+		CHECK(proto->received >= limit);
+		CHECK(proto->received < sent);
+		CHECK(g_performanceMetrics.takeNetworkTrafficSnapshot().packetRateRejections >= 1);
 	}
 
 	resetConnectionManager();

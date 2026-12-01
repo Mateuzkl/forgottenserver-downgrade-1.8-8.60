@@ -212,7 +212,7 @@ TEST_CASE(packet_rate_limiter_enforces_monotonic_token_bucket_without_boundary_b
 }
 
 // Regression for Points 6 & 7: exercises the REAL ProtocolGame::parsePacket() ->
-// incomingPackets -> drainIncomingPacketsOnDispatcher() -> RescheduleGuard ->
+// incomingPackets -> drainIncomingPacketsOnDispatcher() -> rescheduleIncomingDrain() ->
 // parsePacketOnDispatcher() pipeline for fairness, queue-latency metrics, expiration,
 // release cleanup, and immediate backlog overflow disconnect.
 TEST_CASE(real_protocolgame_pipeline_fairness_metrics_expiration_and_overflow)
@@ -306,11 +306,13 @@ TEST_CASE(real_protocolgame_pipeline_fairness_metrics_expiration_and_overflow)
 	std::this_thread::sleep_for(std::chrono::milliseconds(2));
 
 	// Run exactly ONE reactor cycle with maxTasksPerCycle=2:
-	// flooder drains 1 packet (re-queuing itself behind legit), and legit MUST execute in cycle 1!
+	// flooder drains one bounded batch of 8 packets (re-queuing itself behind legit), and legit
+	// MUST execute in cycle 1!
 	g_reactor.setMaxTasksPerCycle(2);
 	runOneCycle();
 
-	CHECK(ProtocolGameAuditTestAccess::incomingQueueSize(*floodProto) == 19);
+	// One drain turn handles a bounded batch (8), never the whole flood.
+	CHECK(ProtocolGameAuditTestAccess::incomingQueueSize(*floodProto) == 12);
 	CHECK(ProtocolGameAuditTestAccess::incomingQueueSize(*legitProto) == 0);
 	CHECK(ProtocolGameAuditTestAccess::backlogCount(*legitProto) == 0);
 
@@ -324,7 +326,7 @@ TEST_CASE(real_protocolgame_pipeline_fairness_metrics_expiration_and_overflow)
 
 	// Verify flooder's first drained packet was pingId=1 (strict FIFO).
 	const auto& floodOut = floodProto->getCurrentBuffer();
-	CHECK(floodOut != nullptr && floodOut->getLength() == 5);
+	CHECK(floodOut != nullptr && floodOut->getLength() == 8 * 5);
 	uint32_t firstFloodId = 0;
 	std::memcpy(&firstFloodId, floodOut->getBuffer() + NetworkMessage::INITIAL_BUFFER_POSITION + 1, sizeof(uint32_t));
 	CHECK(firstFloodId == 1);
@@ -333,7 +335,7 @@ TEST_CASE(real_protocolgame_pipeline_fairness_metrics_expiration_and_overflow)
 	CHECK(g_performanceMetrics.getMetricCalls(PerformanceMetric::ProtocolGameQueueLatency) >= callsBefore + 2);
 	CHECK(g_performanceMetrics.getMetricTotalNanoseconds(PerformanceMetric::ProtocolGameQueueLatency) > nsBefore);
 
-	// Drain the remaining 19 flooder packets across subsequent cycles and verify strict FIFO ordering.
+	// Drain the remaining 12 flooder packets across subsequent cycles and verify strict FIFO ordering.
 	g_reactor.setMaxTasksPerCycle(0);
 	for (int cycles = 0; cycles < 30 && ProtocolGameAuditTestAccess::incomingQueueSize(*floodProto) > 0; ++cycles) {
 		runOneCycle();

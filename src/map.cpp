@@ -491,6 +491,8 @@ void Map::getSpectatorsInternal(SpectatorVec& spectators, const Position& center
 	auto max_y = centerPos.y + maxRangeY;
 	auto max_x = centerPos.x + maxRangeX;
 
+	const bool surfaceCenter = centerPos.z <= 7 && minRangeZ != maxRangeZ;
+
 	int32_t minoffset = centerPos.getZ() - maxRangeZ;
 	uint16_t x1 = static_cast<uint16_t>(std::min<uint32_t>(0xFFFF, std::max<int32_t>(0, (min_x + minoffset))));
 	uint16_t y1 = static_cast<uint16_t>(std::min<uint32_t>(0xFFFF, std::max<int32_t>(0, (min_y + minoffset))));
@@ -529,6 +531,15 @@ void Map::getSpectatorsInternal(SpectatorVec& spectators, const Position& center
 
 					const Position& cpos = creature->getPosition();
 					if (minRangeZ > cpos.z || maxRangeZ < cpos.z) {
+						continue;
+					}
+
+					// The widened surface range (0..7, plus 8/9 for events on 6/7) only
+					// exists so client packets reach every viewer the protocol can show
+					// the event to. Monsters and NPCs keep the +/-2 surface range: their
+					// canSee() rejects anything farther, so notifying them is wasted work.
+					if (surfaceCenter && !onlyPlayers && !creature->isPlayer() &&
+					    (cpos.z > 7 || std::abs(static_cast<int32_t>(cpos.z) - centerPos.getZ()) > 2)) {
 						continue;
 					}
 
@@ -579,8 +590,14 @@ void Map::getSpectators(SpectatorVec& spectators, const Position& centerPos, boo
 		} else {
 			// This is centered on the event, not on the viewer. Surface clients
 			// see all floors 0..7; viewers on 8/9 can also see events on 6/7.
-			minRangeZ = 0;
-			maxRangeZ = centerPos.z < 6 ? 7 : centerPos.getZ() + 2;
+			if (onlyMonsters || onlyNpcs) {
+				// No client is involved: keep the cheaper +/-2 surface scan.
+				minRangeZ = std::max(centerPos.getZ() - 2, 0);
+				maxRangeZ = std::min(centerPos.getZ() + 2, 7);
+			} else {
+				minRangeZ = 0;
+				maxRangeZ = centerPos.z < 6 ? 7 : centerPos.getZ() + 2;
+			}
 		}
 	} else {
 		minRangeZ = centerPos.z;

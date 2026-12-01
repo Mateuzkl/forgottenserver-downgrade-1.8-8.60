@@ -525,7 +525,7 @@ void PerformanceMetrics::maybeReport()
 		outBytes += traffic.outgoing[i].bytes;
 	}
 	report += fmt::format(
-		"\n[Perf] traffic in_game={} in_body_bytes={} out_chunks={} out_body_bytes={} "
+		"\n[Perf] traffic in_game={} in_body_bytes={} out_messages={} out_body_bytes={} "
 		"write_completions={} written_bytes={} write_errors={} pending_write_max={} "
 		"write_rejected={} backlog_rejected={} packet_rate_rejected={}",
 		inMessages, inBytes, outChunks, outBytes, traffic.writeCompletions, traffic.writtenBytes,
@@ -545,7 +545,7 @@ void PerformanceMetrics::maybeReport()
 		}
 	};
 	appendTop(traffic.incoming, "in_game_opcode_top");
-	appendTop(traffic.outgoing, "out_chunk_first_opcode_top");
+	appendTop(traffic.outgoing, "out_message_opcode_top");
 	LOG_INFO("{}", report);
 }
 
