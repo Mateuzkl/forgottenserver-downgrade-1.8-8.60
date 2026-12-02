@@ -3152,7 +3152,10 @@ int luaPlayerSave(lua_State* L)
 	Player* player = getUserdata<Player>(L, 1);
 	if (player) {
 		player->setLoginPosition(player->getPosition());
-		pushBoolean(L, g_saveManager.savePlayerSync(player));
+		// true: committed, or durably queued in the WAL (will be applied; do NOT roll back).
+		// false: real failure (nothing durable / player quarantined).
+		const auto result = g_saveManager.savePlayerSyncResult(player);
+		pushBoolean(L, result != SaveManager::SyncSaveResult::Failed);
 	} else {
 		lua_pushnil(L);
 	}
@@ -3201,23 +3204,38 @@ int luaPlayerDrainAsyncSave(lua_State* L)
 		return 2;
 	}
 
-	int32_t cbRef = luaL_ref(L, LUA_REGISTRYINDEX);
+	lua_pushvalue(L, 2);
+	const int32_t cbRef = luaL_ref(L, LUA_REGISTRYINDEX);
 	const uint32_t guid = player->getGUID();
 
+	// Releases the registry ref even if the dispatcher drops the task unrun (stopped).
+	struct CallbackRef
+	{
+		int32_t ref;
+		~CallbackRef()
+		{
+			if (ref != LUA_NOREF && g_dispatcher.isDispatcherThread()) {
+				if (lua_State* luaState = g_luaEnvironment.getLuaState()) {
+					luaL_unref(luaState, LUA_REGISTRYINDEX, ref);
+				}
+			}
+		}
+	};
+	auto holder = std::make_shared<CallbackRef>(CallbackRef{cbRef});
+
 	g_saveManager.drainPlayerFlushAsync(guid,
-		[cbRef](bool success) {
-			g_dispatcher.addTask([cbRef, success]() {
+		[holder](bool success) {
+			g_dispatcher.addTask([holder, success]() {
 				lua_State* luaState = g_luaEnvironment.getLuaState();
 				if (!luaState) return;
 
-				lua_rawgeti(luaState, LUA_REGISTRYINDEX, cbRef);
+				lua_rawgeti(luaState, LUA_REGISTRYINDEX, holder->ref);
 				lua_pushboolean(luaState, success ? 1 : 0);
 				if (lua_pcall(luaState, 1, 0, 0) != LUA_OK) {
 					LOG_ERROR(fmt::format("[luaPlayerDrainAsyncSave] callback error: {}",
 						lua_tostring(luaState, -1)));
 					lua_pop(luaState, 1);
 				}
-				luaL_unref(luaState, LUA_REGISTRYINDEX, cbRef);
 			});
 		});
 

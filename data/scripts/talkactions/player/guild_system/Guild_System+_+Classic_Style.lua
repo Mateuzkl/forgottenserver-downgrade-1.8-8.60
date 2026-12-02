@@ -710,6 +710,7 @@ function transferLeadership.onSay(player, words, param, type)
     db.query("UPDATE guild_membership SET rank_id = " .. viceLeaderRankId .. " WHERE player_id = " .. player:getGuid())
     db.query("UPDATE guild_membership SET rank_id = " .. leaderRankId .. " WHERE player_id = " .. targetId)
     db.query("UPDATE guilds SET ownerid = " .. targetId .. " WHERE id = " .. guild:getId())
+    guild:setOwnerGUID(targetId)
     
     GuildUtils.sendMessage(player, string.format("Guild leadership transferred to '%s'.", targetName))
     

@@ -10,6 +10,9 @@ handle SIGPIPE nostop noprint pass
 # Pass Ctrl+C through to the server. Without this, GDB handles SIGINT first
 # and a manual shutdown can be misclassified as a crash.
 handle SIGINT nostop noprint pass
+handle SIGTERM nostop noprint pass
+handle SIGUSR1 nostop noprint pass
+handle SIGHUP nostop noprint pass
 run
 
 if $_exitcode == 999

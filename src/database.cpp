@@ -31,7 +31,9 @@
 #include <algorithm>
 #include <cctype>
 
-static constexpr int MAX_RECONNECT_ATTEMPTS = 10;
+static constexpr int MAX_RECONNECT_ATTEMPTS = 3;
+static constexpr unsigned int MYSQL_CONNECT_TIMEOUT_SECONDS = 5;
+static constexpr auto RECONNECT_BACKOFF = std::chrono::seconds(5);
 static constexpr unsigned int MYSQL_TIMEOUT_SECONDS = 30;
 static constexpr uint64_t DB_INSERT_PACKET_SAFETY_MARGIN = 4096;
 
@@ -181,6 +183,8 @@ static tfs::detail::Mysql_ptr connectToDatabase(const Database::ConnectionParams
 
 		// Set query timeouts to prevent hanging
 		{
+			unsigned int connectTimeout = MYSQL_CONNECT_TIMEOUT_SECONDS;
+			mysql_options(handle.get(), MYSQL_OPT_CONNECT_TIMEOUT, &connectTimeout);
 			unsigned int readTimeout = MYSQL_TIMEOUT_SECONDS;
 			unsigned int writeTimeout = MYSQL_TIMEOUT_SECONDS;
 			mysql_options(handle.get(), MYSQL_OPT_READ_TIMEOUT, &readTimeout);
@@ -231,6 +235,26 @@ static bool isLostConnectionError(const unsigned error)
 {
 	return error == CR_SERVER_LOST || error == CR_SERVER_GONE_ERROR || error == CR_CONN_HOST_ERROR ||
 	       error == 1053 /*ER_SERVER_SHUTDOWN*/ || error == CR_CONNECTION_ERROR;
+}
+
+static bool isReadOnlyStatement(std::string_view query)
+{
+	while (!query.empty() && (query.front() == ' ' || query.front() == '\t' || query.front() == '\n' ||
+	                          query.front() == '\r' || query.front() == '(')) {
+		query.remove_prefix(1);
+	}
+	auto startsWith = [&query](std::string_view word) {
+		if (query.size() < word.size()) {
+			return false;
+		}
+		for (size_t i = 0; i < word.size(); ++i) {
+			if (std::toupper(static_cast<unsigned char>(query[i])) != word[i]) {
+				return false;
+			}
+		}
+		return true;
+	};
+	return startsWith("SELECT") || startsWith("SHOW") || startsWith("DESCRIBE") || startsWith("EXPLAIN");
 }
 
 static bool isValidSqlIdentifier(std::string_view identifier)
@@ -402,9 +426,30 @@ bool Database::reconnect(ConnectionContext& ctx) const
 	ctx.handle.reset();
 	const bool success = establishConnection(ctx, true);
 	if (success) {
+		ctx.nextReconnectAttempt = {};
 		LOG_DATABASE(">> Database: reconnected successfully.");
+	} else {
+		ctx.nextReconnectAttempt = std::chrono::steady_clock::now() + RECONNECT_BACKOFF;
 	}
 	return success;
+}
+
+bool Database::ensureConnected(ConnectionContext& ctx) const
+{
+	if (ctx.handle) {
+		return true;
+	}
+	if (std::chrono::steady_clock::now() < ctx.nextReconnectAttempt) {
+		return false;
+	}
+	// Single quick attempt (bounded by the connect timeout); backoff protects the calling thread.
+	if (establishConnection(ctx, false)) {
+		ctx.nextReconnectAttempt = {};
+		LOG_DATABASE(">> Database: connection re-established.");
+		return true;
+	}
+	ctx.nextReconnectAttempt = std::chrono::steady_clock::now() + RECONNECT_BACKOFF;
+	return false;
 }
 
 void Database::shutdown()
@@ -439,7 +484,7 @@ bool Database::beginTransaction()
 bool Database::rollback()
 {
 	ConnectionContext& ctx = getContext();
-	if (!ctx.handle) {
+	if (!ensureConnected(ctx)) {
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
 	}
@@ -456,7 +501,7 @@ bool Database::rollback()
 bool Database::commit()
 {
 	ConnectionContext& ctx = getContext();
-	if (!ctx.handle) {
+	if (!ensureConnected(ctx)) {
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
 	}
@@ -478,7 +523,7 @@ bool Database::executeQuery(std::string_view query)
 	}
 
 	ConnectionContext& ctx = getContext();
-	if (!ctx.handle) {
+	if (!ensureConnected(ctx)) {
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
 	}
@@ -493,8 +538,13 @@ bool Database::executeQuery(std::string_view query)
 		const unsigned int mysqlError = mysql_errno(ctx.handle.get());
 		ctx.lastErrno = mysqlError;
 		if (!ctx.inTransaction && isLostConnectionError(mysqlError)) {
-			LOG_WARN(fmt::format(">> Database: lost connection during executeQuery (error {}), attempting reconnect...", mysqlError));
-			if (reconnect(ctx)) {
+			if (!isReadOnlyStatement(query)) {
+				// The statement may have been applied before the connection dropped; re-running
+				// non-idempotent DML could apply it twice. Restore the connection, report failure.
+				LOG_ERROR(fmt::format(">> Database: connection lost (error {}) during a write; outcome is INDETERMINATE and the statement was NOT retried.", mysqlError));
+				logQueryError(ctx.handle, query);
+				reconnect(ctx);
+			} else if (reconnect(ctx)) {
 				success = ::executeQuery(ctx.handle, query, false);
 				if (!success) {
 					ctx.lastErrno = mysql_errno(ctx.handle.get());
@@ -574,7 +624,7 @@ bool Database::executeQuery(std::string_view query)
 DBResult_ptr Database::storeQuery(std::string_view query)
 {
 	ConnectionContext& ctx = getContext();
-	if (!ctx.handle) {
+	if (!ensureConnected(ctx)) {
 		LOG_ERROR(">> Database: not initialized.");
 		return nullptr;
 	}
@@ -769,9 +819,13 @@ bool DBInsert::addRow(std::string_view row)
 	// adds new row to buffer
 	const size_t rowLength = row.length();
 	const uint64_t maxPacketSize = Database::getInstance().getMaxPacketSize();
-	const uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    : maxPacketSize;
+	uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
+	                              ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
+	                              : maxPacketSize;
+	if (tlsQueryCapture) {
+		// Captured queries are re-escaped into a WAL row, which can nearly double their size.
+		maxQueryLength /= 2;
+	}
 
 	const bool hasRows = !values.empty();
 	const size_t projectedRowLength = rowLength + (hasRows ? 3 : 2);
@@ -802,9 +856,13 @@ bool DBInsert::appendRowForBatch(std::string_view row)
 {
 	const size_t rowLength = row.length();
 	const uint64_t maxPacketSize = Database::getInstance().getMaxPacketSize();
-	const uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    : maxPacketSize;
+	uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
+	                              ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
+	                              : maxPacketSize;
+	if (tlsQueryCapture) {
+		// Captured queries are re-escaped into a WAL row, which can nearly double their size.
+		maxQueryLength /= 2;
+	}
 
 	const bool hasRows = !values.empty();
 	const size_t projectedRowLength = rowLength + (hasRows ? 3 : 2);

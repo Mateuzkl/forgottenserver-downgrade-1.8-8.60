@@ -176,6 +176,9 @@ local function setPlayerCharmPoints(playerGuid, points)
 	if Game.setBestiaryCharmPoints then
 		Game.setBestiaryCharmPoints(playerGuid, points)
 	else
+		if Game.isPlayerPersistenceBusy(playerGuid) then
+			return points
+		end
 		db.query("UPDATE `players` SET `charmpoints` = " .. points .. " WHERE `id` = " .. playerGuid)
 	end
 	return points

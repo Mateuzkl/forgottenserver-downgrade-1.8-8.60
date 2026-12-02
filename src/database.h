@@ -9,6 +9,7 @@
 #include "logger.h"
 #include <fmt/format.h>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -173,6 +174,8 @@ private:
 		uint64_t maxPacketSize = 1048576;
 		unsigned int lastErrno = 0;
 		bool inTransaction = false;
+		// Circuit breaker: no new connection attempt before this instant after a failure.
+		std::chrono::steady_clock::time_point nextReconnectAttempt{};
 	};
 
 	ConnectionContext& getContext() const;
@@ -184,6 +187,8 @@ private:
 	 * @return true on successful reconnect, false on error.
 	 */
 	bool reconnect(ConnectionContext& ctx) const;
+	/** Returns true if ctx has a live handle, re-establishing it (rate limited) when it is null. */
+	bool ensureConnected(ConnectionContext& ctx) const;
 
 	mutable std::optional<ConnectionParams> connectionParams;
 	mutable std::mutex connectionsMutex;

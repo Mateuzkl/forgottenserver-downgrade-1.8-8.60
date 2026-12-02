@@ -139,7 +139,8 @@ enum class OwnerLookup { Found, Missing, Failed };
 
 OwnerLookup findOwnerPlayer(uint32_t guid, std::shared_ptr<Player>& player)
 {
-	if (g_saveManager.hasFailedRecovery(guid) || g_saveManager.hasPendingPlayerSave(guid)) {
+	if (g_saveManager.hasFailedRecovery(guid) || g_saveManager.hasPendingPlayerSave(guid) ||
+	    g_saveManager.isPlayerPersistenceBusy(guid)) {
 		return OwnerLookup::Failed;
 	}
 	player = g_game.getPlayerByGUID(guid);
@@ -515,6 +516,47 @@ House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price)
 	return persistenceBlocked ? Purchase::Indeterminate : Purchase::Failed;
 }
 
+House::HousePurchase House::purchaseHouse(Player* buyer, uint64_t price)
+{
+	using Purchase = HousePurchase;
+	if (!buyer || type != HOUSE_TYPE_NORMAL || owner || persistenceBlocked || ownerTransitionInProgress) {
+		return Purchase::Failed;
+	}
+
+	const auto cash = std::min(price, buyer->getMoney());
+	const auto balance = buyer->getBankBalance();
+	const auto debit = price - cash;
+	if (balance < debit) {
+		return Purchase::InsufficientFunds;
+	}
+	if (!g_saveManager.canSavePlayersSync({buyer})) {
+		return Purchase::Failed;
+	}
+
+	Database& db = Database::getInstance();
+	const auto verifyBuyer = [&] {
+		auto other = db.storeQuery(fmt::format(
+		    "SELECT `id` FROM `houses` WHERE `owner` = {} AND `type` NOT IN ('2', 'Guildhall') AND `id` <> {} LIMIT 1",
+		    buyer->getGUID(), id));
+		return !other && db.getLastErrno() == 0;
+	};
+
+	HouseItemMoves cashMoves;
+	uint64_t change = 0;
+	if (!g_game.removeMoney(buyer, cash, 0, &cashMoves, &change)) {
+		return Purchase::Failed;
+	}
+	buyer->setBankBalance(balance - debit + change);
+	if (changeOwners({{this, buyer->getGUID(), nullptr}}, {buyer}, &cashMoves, verifyBuyer)) {
+		return Purchase::Purchased;
+	}
+	if (persistenceBlocked) {
+		return Purchase::Indeterminate;
+	}
+	buyer->setBankBalance(balance);
+	return Purchase::Failed;
+}
+
 void House::applyOwner(uint32_t guid_guild, const OwnerData& newOwnerData, bool updateDatabase)
 {
 	isLoaded = true;
@@ -853,6 +895,12 @@ bool House::transferToDepot(Player* player, HouseItemMoves* moves) const
 			if (!item || item->isRemoved() || tile->getThingIndex(item.get()) == -1) {
 				continue;
 			}
+			if (item->getContainer() && item->isPickupable() && item->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
+				if (!move(item.get())) {
+					return false;
+				}
+				continue;
+			}
 			if (Container* container = item->getContainer()) {
 				std::vector<std::shared_ptr<Container>> subContainers = {g_game.getContainerSharedRef(container)};
 				size_t idx = 0;
@@ -871,6 +919,13 @@ bool House::transferToDepot(Player* player, HouseItemMoves* moves) const
 							continue;
 						}
 						auto processedChild = child;
+						// A wrappable pickupable container keeps its contents: move it whole instead of wrapping.
+						if (child->getContainer() && child->isPickupable() && child->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
+							if (!move(child.get())) {
+								return false;
+							}
+							continue;
+						}
 						if (child->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
 							uint16_t wrapId = static_cast<uint16_t>(child->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
 							if (wrapId != 0) {

@@ -280,11 +280,20 @@ function Player.transferMoneyTo(self, target, amount)
 	if targetPlayer then
 		targetPlayer:setBankBalance(targetPlayer:getBankBalance() + amount)
 	else
-		db.query("UPDATE `players` SET `balance` = `balance` + " .. amount .. " WHERE `id` = '" ..
-			         target.guid .. "'")
+		-- Offline target: a direct UPDATE would race with pending/in-flight saves, WAL rows or a
+		-- login in progress (older absolute snapshot overwrites it). Refuse instead.
+		if Game.isPlayerPersistenceBusy(target.guid) then
+			return false
+		end
+		if not db.query("UPDATE `players` SET `balance` = `balance` + " .. amount ..
+			                " WHERE `id` = " .. math.floor(target.guid)) then
+			return false
+		end
 	end
 
 	self:setBankBalance(self:getBankBalance() - amount)
+	-- persist the debit right away so a crash cannot leave the credit without it
+	self:save()
 	return true
 end
 
@@ -564,8 +573,12 @@ do
 			return false, "You don't have enough money."
 		end
 
-		if not guild:setBankBalance(guild:getBankBalance() + amount) then
-			self:addMoney(amount)
+		if not guild:addBankBalance(amount) then
+			-- addBankBalance blocks the bank when the outcome is unknown; refund only when it
+			-- definitely did not apply (bank not blocked)
+			if not guild:isBankBalanceBlocked() then
+				self:addMoney(amount)
+			end
 			return false, "The guild bank is temporarily unavailable."
 		end
 		return true, "Successfully deposited " .. amount .. " gold to guild bank."
@@ -589,7 +602,7 @@ do
 			return false, "Guild doesn't have enough money."
 		end
 
-		if not guild:setBankBalance(guild:getBankBalance() - amount) then
+		if not guild:removeBankBalance(amount) then
 			return false, "The guild bank is temporarily unavailable."
 		end
 		self:addMoney(amount)
@@ -619,7 +632,7 @@ do
 			return false, "Target player not found."
 		end
 
-		if not guild:setBankBalance(guild:getBankBalance() - amount) then
+		if not guild:removeBankBalance(amount) then
 			return false, "The guild bank is temporarily unavailable."
 		end
 		target:setBankBalance(target:getBankBalance() + amount)

@@ -3,6 +3,9 @@
 
 #include "otpch.h"
 
+#include <limits>
+#include <thread>
+
 #include "game.h"
 #include "spell_effect_source.h"
 
@@ -968,6 +971,13 @@ void Game::setGameState(GameState_t newState)
 		return;
 	}
 
+	if (newState == GAME_STATE_SHUTDOWN && isSavingGameState()) {
+		// Called from inside a save (e.g. an onSave global event). Running the shutdown sequence now would hit the
+		// reentrancy guard and skip the mandatory save/drain, so run it after the current save unwinds.
+		g_dispatcher.addTask([this]() { setGameState(GAME_STATE_SHUTDOWN); });
+		return;
+	}
+
 	gameState.store(newState, std::memory_order_release);
 	switch (newState) {
 		case GAME_STATE_INIT: {
@@ -1026,18 +1036,42 @@ void Game::setGameState(GameState_t newState)
 
 			LOG_INFO(">> Starting shutdown sequence...");
 
+			// Shutdown work (kicks, save, drain) runs inside the reactor loop, so the watchdog must start here
+			// rather than after runLoop() returns. Detached: it dies with the process on a normal exit.
+			std::thread([]() {
+				std::this_thread::sleep_for(std::chrono::seconds(90));
+				LOG_ERROR("[Watchdog] Shutdown sequence exceeded 90 seconds. Forcing termination.");
+				std::_Exit(EXIT_FAILURE);
+			}).detach();
+
 			saveGlobalEvents();
 			g_globalEvents->shutdown();
 			LOG_INFO(">> Global events saved and shutdown.");
 			g_echoRaidManager.cleanupAll();
 
 			// kick all players that are still online
-			while (true) {
-				auto onlinePlayers = getPlayers();
-				if (onlinePlayers.empty()) {
-					break;
+			{
+				size_t lastCount = std::numeric_limits<size_t>::max();
+				uint32_t stalled = 0;
+				while (true) {
+					auto onlinePlayers = getPlayers();
+					if (onlinePlayers.empty()) {
+						break;
+					}
+					if (onlinePlayers.size() >= lastCount) {
+						// kickPlayer did not remove anyone last round; bound the retries.
+						if (++stalled > onlinePlayers.size() * 3 + 10) {
+							LOG_ERROR(fmt::format(
+							    "[Game] Shutdown kick made no progress with {} player(s) online; continuing.",
+							    onlinePlayers.size()));
+							break;
+						}
+					} else {
+						stalled = 0;
+					}
+					lastCount = onlinePlayers.size();
+					onlinePlayers.front()->kickPlayer(true);
 				}
-				onlinePlayers.front()->kickPlayer(true);
 			}
 			LOG_INFO(">> All players kicked.");
 
@@ -1096,15 +1130,21 @@ void Game::saveGlobalEvents()
 	g_globalEvents->save();
 }
 
-void Game::saveGameState(bool crash, std::string_view reason, bool notifyGlobalEvents)
+bool Game::saveGameState(bool crash, std::string_view reason, bool notifyGlobalEvents)
 {
 	if (!g_dispatcher.isDispatcherThread()) {
 		LOG_ERROR("[Game::saveGameState] Must be called on the dispatcher thread.");
-		return;
+		return false;
 	}
 	if (saveGameStateInProgress || saveGlobalEventsInProgress) {
 		LOG_WARN("[Game::saveGameState] Reentrant saveGameState call ignored.");
-		return;
+		return false;
+	}
+	if (!crash && gameState != GAME_STATE_SHUTDOWN && gameState != GAME_STATE_CLOSED && g_saveManager.isSaving()) {
+		// An async flush of the previous cycle is still pending: do not fire onSave without saving, and do not
+		// queue a silent second full cycle.
+		LOG_WARN(fmt::format("[Game::saveGameState] Save '{}' skipped: previous save still flushing.", reason));
+		return false;
 	}
 	saveGameStateInProgress = true;
 	struct SaveStateGuard {
@@ -1147,7 +1187,7 @@ void Game::saveGameState(bool crash, std::string_view reason, bool notifyGlobalE
 	} else if (gameState == GAME_STATE_CLOSED) {
 		reason = "scheduled-close";
 	}
-	g_saveManager.saveAll(reason, mandatory);
+	const bool started = g_saveManager.saveAll(reason, mandatory);
 	g_databaseTasks.flush();
 	if (gameState == GAME_STATE_SHUTDOWN || crash) {
 		if (!g_saveManager.drainForShutdown()) {
@@ -1162,6 +1202,7 @@ void Game::saveGameState(bool crash, std::string_view reason, bool notifyGlobalE
 	if (gameState == GAME_STATE_MAINTAIN) {
 		setGameState(GAME_STATE_NORMAL);
 	}
+	return started;
 }
 
 bool Game::loadMainMap(std::string_view filename)

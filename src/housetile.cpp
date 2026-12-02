@@ -79,6 +79,11 @@ ReturnValue HouseTile::queryAdd(int32_t index, const Thing& thing, uint32_t coun
 		return Tile::queryAdd(index, thing, count, flags, actor);
 	}
 
+	// Commit outcome unknown: freeze item movement so nothing diverges from the DB.
+	if (thing.getItem() && house->isPersistenceBlocked()) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
 	if (hasBitSet(FLAG_NOLIMIT, flags)) {
 		return RETURNVALUE_NOERROR;
 	}
@@ -151,6 +156,10 @@ ReturnValue HouseTile::queryRemove(const Thing& thing, uint32_t count, uint32_t 
 {
 	const Item* item = thing.getItem();
 	if (!item) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	if (const auto blockedHouse = getHouse(); blockedHouse && blockedHouse->isPersistenceBlocked()) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 

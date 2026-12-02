@@ -117,13 +117,11 @@ function yesAnswer:callback(npc, player, message, handler)
     if currentState == TOPIC.DEPOSIT_CONSENT then
         local dep = amount[pid] or 0
         if dep > 0 and player:getBankBalance() >= dep then
-            player:setBankBalance(player:getBankBalance() - dep)
-            player:save()
-            db.query("UPDATE `guilds` SET `balance` = `balance` + " .. dep .. " WHERE `id` = " .. guild:getId())
-            db.query(string.format(
-                "INSERT INTO `guild_transactions` (`guild_id`,`player_associated`,`type`,`category`,`balance`,`time`) VALUES (%d,%d,'DEPOSIT','CONTRIBUTION',%d,%d)",
-                guild:getId(), player:getGuid(), dep, os.time()
-            ))
+            if not guild:depositFromPlayer(player, dep) then
+                state[pid] = TOPIC.NONE
+                amount[pid] = nil
+                return true, "The guild bank is temporarily unavailable."
+            end
             state[pid] = TOPIC.NONE
             amount[pid] = nil
             return true, "We have added " .. dep .. " gold to the guild " .. guild:getName() .. "."
@@ -147,13 +145,11 @@ function yesAnswer:callback(npc, player, message, handler)
             amount[pid] = nil
             return true, "Sorry, only Leaders and Vice-leaders may withdraw funds."
         end
-        db.query("UPDATE `guilds` SET `balance` = " .. (bal - wd) .. " WHERE `id` = " .. guild:getId())
-        player:setBankBalance(player:getBankBalance() + wd)
-        player:save()
-        db.query(string.format(
-            "INSERT INTO `guild_transactions` (`guild_id`,`player_associated`,`type`,`balance`,`time`) VALUES (%d,%d,'WITHDRAW',%d,%d)",
-            guild:getId(), player:getGuid(), wd, os.time()
-        ))
+        if not guild:withdrawToPlayer(player, wd) then
+            state[pid] = TOPIC.NONE
+            amount[pid] = nil
+            return true, "The guild bank is temporarily unavailable."
+        end
         state[pid] = TOPIC.NONE
         amount[pid] = nil
         return true, "We removed " .. wd .. " gold from " .. guild:getName() .. " and added it to your personal account."
@@ -318,13 +314,11 @@ function depositYes:callback(npc, player, message, handler)
     end
     local dep = amount[pid] or 0
     if dep > 0 and player:getBankBalance() >= dep then
-        player:setBankBalance(player:getBankBalance() - dep)
-        player:save()
-        db.query("UPDATE `guilds` SET `balance` = `balance` + " .. dep .. " WHERE `id` = " .. guild:getId())
-        db.query(string.format(
-            "INSERT INTO `guild_transactions` (`guild_id`,`player_associated`,`type`,`category`,`balance`,`time`) VALUES (%d,%d,'DEPOSIT','CONTRIBUTION',%d,%d)",
-            guild:getId(), player:getGuid(), dep, os.time()
-        ))
+        if not guild:depositFromPlayer(player, dep) then
+            state[pid] = TOPIC.NONE
+            amount[pid] = nil
+            return true, "The guild bank is temporarily unavailable."
+        end
         state[pid] = TOPIC.NONE
         return true, "We have added " .. dep .. " gold to the guild " .. guild:getName() .. "."
     end
@@ -375,13 +369,11 @@ function withdrawYes:callback(npc, player, message, handler)
         state[pid] = TOPIC.NONE
         return true, "Sorry, only Leaders and Vice-leaders may withdraw funds."
     end
-    db.query("UPDATE `guilds` SET `balance` = " .. (bal - wd) .. " WHERE `id` = " .. guild:getId())
-    player:setBankBalance(player:getBankBalance() + wd)
-    player:save()
-    db.query(string.format(
-        "INSERT INTO `guild_transactions` (`guild_id`,`player_associated`,`type`,`balance`,`time`) VALUES (%d,%d,'WITHDRAW',%d,%d)",
-        guild:getId(), player:getGuid(), wd, os.time()
-    ))
+    if not guild:withdrawToPlayer(player, wd) then
+        state[pid] = TOPIC.NONE
+        amount[pid] = nil
+        return true, "The guild bank is temporarily unavailable."
+    end
     state[pid] = TOPIC.NONE
     return true, "We removed " .. wd .. " gold from " .. guild:getName() .. " and added it to your personal account."
 end
@@ -456,19 +448,11 @@ function transferYes:callback(npc, player, message, handler)
             state[pid] = TOPIC.NONE
             return true, "Your guild account cannot afford this transfer."
         end
-        if not guild:setBankBalance(guild:getBankBalance() - amt) then
+        local tGuild = Guild(t.name)
+        if not tGuild or not guild:transferBankBalanceTo(tGuild, amt, player:getGuid()) then
             state[pid] = TOPIC.NONE
             return true, "The guild bank is temporarily unavailable."
         end
-        local tGuild = Guild(t.name)
-        if tGuild then
-            tGuild:setBankBalance(tGuild:getBankBalance() + amt)
-        else
-            db.query("UPDATE `guilds` SET `balance` = (`balance`+" .. amt .. ") WHERE `id`=" .. t.id)
-        end
-        local now = os.time()
-        db.query(string.format("INSERT INTO `guild_transactions` (`guild_id`,`guild_associated`,`player_associated`,`type`,`balance`,`time`) VALUES (%d,%d,%d,'WITHDRAW',%d,%d)", guild:getId(), t.id, player:getGuid(), amt, now))
-        db.query(string.format("INSERT INTO `guild_transactions` (`guild_id`,`guild_associated`,`player_associated`,`type`,`balance`,`time`) VALUES (%d,%d,%d,'DEPOSIT',%d,%d)", t.id, guild:getId(), player:getGuid(), amt, now))
         target[pid] = nil; state[pid] = TOPIC.NONE
         return true, "You have transferred " .. amt .. " gold to " .. t.name .. "."
 
@@ -477,12 +461,12 @@ function transferYes:callback(npc, player, message, handler)
             state[pid] = TOPIC.NONE
             return true, "Your guild account cannot afford this transfer."
         end
-        if not guild:setBankBalance(guild:getBankBalance() - amt) then
+        if not guild:removeBankBalance(amt) then
             state[pid] = TOPIC.NONE
             return true, "The guild bank is temporarily unavailable."
         end
         if not player:transferMoneyTo(t, amt) then
-            guild:setBankBalance(guild:getBankBalance() + amt)
+            guild:addBankBalance(amt)
             state[pid] = TOPIC.NONE
             return true, "You cannot transfer money to this account."
         end

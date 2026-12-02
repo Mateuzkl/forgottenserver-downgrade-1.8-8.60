@@ -60,7 +60,9 @@ void sigusr1Handler()
 		return;
 	}
 	LOG_INFO("SIGUSR1 received, saving the game state...");
-	g_game.saveGameState(false, "signal-usr1", true);
+	if (!g_game.saveGameState(false, "signal-usr1", true)) {
+		LOG_WARN("SIGUSR1 save skipped: previous save is still flushing.");
+	}
 }
 
 void sighupHandler()

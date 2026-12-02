@@ -192,10 +192,24 @@ void KVStore::flush() {
 	}
 
 	if (allSaved) {
+		// Only drop what was actually saved: a set() racing between the snapshot and
+		// here must stay cached (and pending) so a later flush persists it.
 		std::scoped_lock lock(mutex_);
-		store_.clear();
-		lruQueue_.clear();
-		pendingEvictions_.clear();
+		for (const auto &[k, v] : snapshot) {
+			auto it = store_.find(k);
+			if (it != store_.end() && it->second.first == v) {
+				lruQueue_.erase(it->second.second);
+				store_.erase(it);
+			}
+		}
+		std::erase_if(pendingEvictions_, [&snapshot](const auto &pending) {
+			for (const auto &[k, v] : snapshot) {
+				if (k == pending.first && v == pending.second) {
+					return true;
+				}
+			}
+			return false;
+		});
 	}
 }
 

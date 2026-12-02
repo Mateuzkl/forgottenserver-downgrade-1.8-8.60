@@ -202,6 +202,8 @@ local function persistHirelingReturn(owner, hireling)
 			return
 		end
 
+		-- player:save() is true when the snapshot is committed OR durably queued in the WAL (it will be applied,
+		-- including after a crash). false means a real failure. Never roll back the lamp on a durably queued save.
 		if not owner.save or not owner:save() then
 			return
 		end

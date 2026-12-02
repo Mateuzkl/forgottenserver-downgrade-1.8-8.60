@@ -512,7 +512,7 @@ public:
 
 	GameState_t getGameState() const;
 	void setGameState(GameState_t newState);
-	void saveGameState(bool crash = false, std::string_view reason = "manual", bool notifyGlobalEvents = false);
+	bool saveGameState(bool crash = false, std::string_view reason = "manual", bool notifyGlobalEvents = false);
 	bool isSavingGameState() const noexcept { return saveGameStateInProgress || saveGlobalEventsInProgress; }
 
 	// Events

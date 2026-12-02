@@ -178,12 +178,73 @@ int luaGuildGetBankBalance(lua_State* L)
 	return 1;
 }
 
-int luaGuildSetBankBalance(lua_State* L)
+int luaGuildAddBankBalance(lua_State* L)
 {
-	// guild:setBankBalance(balance)
+	// guild:addBankBalance(amount)
 	if (const auto& guild = getSharedPtr<Guild>(L, 1)) {
-		uint64_t balance = getInteger<uint64_t>(L, 2);
-		pushBoolean(L, guild->setBankBalance(balance));
+		pushBoolean(L, guild->addBankBalance(getInteger<uint64_t>(L, 2)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildRemoveBankBalance(lua_State* L)
+{
+	// guild:removeBankBalance(amount)
+	if (const auto& guild = getSharedPtr<Guild>(L, 1)) {
+		pushBoolean(L, guild->removeBankBalance(getInteger<uint64_t>(L, 2)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildDepositFromPlayer(lua_State* L)
+{
+	// guild:depositFromPlayer(player, amount)
+	const auto& guild = getSharedPtr<Guild>(L, 1);
+	Player* player = getPlayer(L, 2);
+	if (guild && player) {
+		pushBoolean(L, guild->depositFromPlayer(player, getInteger<uint64_t>(L, 3)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildWithdrawToPlayer(lua_State* L)
+{
+	// guild:withdrawToPlayer(player, amount)
+	const auto& guild = getSharedPtr<Guild>(L, 1);
+	Player* player = getPlayer(L, 2);
+	if (guild && player) {
+		pushBoolean(L, guild->withdrawToPlayer(player, getInteger<uint64_t>(L, 3)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildTransferBankBalanceTo(lua_State* L)
+{
+	// guild:transferBankBalanceTo(targetGuild, amount, playerGuid)
+	const auto& guild = getSharedPtr<Guild>(L, 1);
+	const auto& target = getSharedPtr<Guild>(L, 2);
+	if (guild && target) {
+		pushBoolean(L, guild->transferBankBalanceTo(*target, getInteger<uint64_t>(L, 3), getInteger<uint32_t>(L, 4, 0)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildSetOwnerGUID(lua_State* L)
+{
+	// guild:setOwnerGUID(guid) -- RAM cache only, call after the DB ownerid update
+	if (const auto& guild = getSharedPtr<Guild>(L, 1)) {
+		guild->setOwnerGUID(getInteger<uint32_t>(L, 2));
+		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
 	}
@@ -260,7 +321,12 @@ void LuaScriptInterface::registerGuild()
 	registerMethod("Guild", "setMotd", luaGuildSetMotd);
 
 	registerMethod("Guild", "getBankBalance", luaGuildGetBankBalance);
-	registerMethod("Guild", "setBankBalance", luaGuildSetBankBalance);
+	registerMethod("Guild", "addBankBalance", luaGuildAddBankBalance);
+	registerMethod("Guild", "removeBankBalance", luaGuildRemoveBankBalance);
+	registerMethod("Guild", "depositFromPlayer", luaGuildDepositFromPlayer);
+	registerMethod("Guild", "withdrawToPlayer", luaGuildWithdrawToPlayer);
+	registerMethod("Guild", "transferBankBalanceTo", luaGuildTransferBankBalanceTo);
+	registerMethod("Guild", "setOwnerGUID", luaGuildSetOwnerGUID);
 	registerMethod("Guild", "isBankBalanceBlocked", luaGuildIsBankBalanceBlocked);
 	registerMethod("Guild", "getOwnerGUID", luaGuildGetOwnerGUID);
 	registerMethod("Guild", "getHouseId", luaGuildGetHouseId);

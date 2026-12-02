@@ -172,6 +172,8 @@ public:
 	bool setOwner(uint32_t guid_guild, bool updateDatabase = true, Player* previousPlayer = nullptr);
 	enum class GuildhallPurchase { Failed, GuildBank, PersonalFunds, InsufficientFunds, Indeterminate };
 	GuildhallPurchase purchaseGuildhall(Player* buyer, uint64_t price);
+	enum class HousePurchase { Failed, Purchased, InsufficientFunds, Indeterminate };
+	HousePurchase purchaseHouse(Player* buyer, uint64_t price);
 	uint32_t getOwner() const { return owner; }
 	bool isPersistenceBlocked() const { return persistenceBlocked; }
 	uint32_t getOwnerAccountId() const { return ownerAccountId; }
