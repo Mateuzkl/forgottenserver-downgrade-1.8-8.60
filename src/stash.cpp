@@ -108,14 +108,17 @@ ReturnValue Stash::stow(Player& player, const std::vector<Item*>& items)
 
 	auto amounts = *player.supplyStash;
 	std::unordered_set<Item*> seen;
+	std::unordered_set<DepotChest*> affectedDepots;
 	for (Item* item : items) {
 		if (!item || item->isRemoved() || item->getContainer() || !seen.insert(item).second) {
 			return RETURNVALUE_NOTPOSSIBLE;
 		}
 		const Cylinder* parent = item->getParent();
 		for (; parent && parent != &player; parent = parent->getParent()) {
-			if (std::any_of(player.depotChests.begin(), player.depotChests.end(),
-			                [parent](const auto& depot) { return depot.second.get() == parent; })) {
+			const auto depot = std::find_if(player.depotChests.begin(), player.depotChests.end(),
+			                                [parent](const auto& entry) { return entry.second.get() == parent; });
+			if (depot != player.depotChests.end()) {
+				affectedDepots.insert(depot->second.get());
 				break;
 			}
 		}
@@ -137,6 +140,11 @@ ReturnValue Stash::stow(Player& player, const std::vector<Item*>& items)
 		if (moves.remove(item, item->getItemCount()) != RETURNVALUE_NOERROR) {
 			return RETURNVALUE_NOTPOSSIBLE;
 		}
+	}
+	// Staged removals defer notifications until after the WAL is durable.
+	// Include the source depots in that snapshot without firing callbacks.
+	for (DepotChest* depot : affectedDepots) {
+		depot->markForSave();
 	}
 	player.supplyStash->swap(amounts);
 	player.supplyStashMutating = false;

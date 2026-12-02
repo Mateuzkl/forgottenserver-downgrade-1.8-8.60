@@ -19,6 +19,7 @@
 #include "../player.h"
 #include "../save_manager.h"
 #include "../scriptmanager.h"
+#include "../stash.h"
 #include "../tasks.h"
 #include "../thread_pool.h"
 #include "../tile.h"
@@ -317,6 +318,76 @@ TEST_CASE(save_system_audit_database_regressions)
 		CHECK(g_saveManager.savePlayerSync(&depotPlayer));
 		CHECK(queryNumber(fmt::format("SELECT COUNT(*) AS value FROM `player_depotitems` WHERE `player_id`={}", PLAYER_B)) == 0);
 	});
+
+	// The first stow from a clean depot must be fully recoverable before any worker flush.
+	{
+		const uint16_t supplyId = Item::items.getItemIdByName("health potion");
+		CHECK(supplyId != 0);
+		const auto countDepotSupplies = [&] {
+			return queryNumber(fmt::format(
+			    "SELECT COUNT(*) AS value FROM `player_depotitems` WHERE `player_id`={} AND `itemtype`={}",
+			    PLAYER_B, supplyId));
+		};
+		const auto countStowedSupplies = [&] {
+			return queryNumber(fmt::format(
+			    "SELECT COALESCE(SUM(`amount`), 0) AS value FROM `player_supplystash` WHERE `player_id`={} AND `itemtype`={}",
+			    PLAYER_B, supplyId));
+		};
+
+		dispatch([&] {
+			execSql(fmt::format("DELETE FROM `player_supplystash` WHERE `player_id`={}", PLAYER_B));
+			Player seed(nullptr);
+			initPlayer(seed, PLAYER_B, "AuditPlayerB", 1);
+			auto* depot = seed.getDepotChest(1, true);
+			auto supply = Item::CreateItem(supplyId, 1);
+			auto coins = Item::CreateItem(ITEM_GOLD_COIN, 7);
+			CHECK(depot && supply && coins);
+			CHECK(g_game.internalAddItem(depot, supply.get(), INDEX_WHEREEVER, FLAG_NOLIMIT) == RETURNVALUE_NOERROR);
+			CHECK(g_game.internalAddItem(depot, coins.get(), INDEX_WHEREEVER, FLAG_NOLIMIT) == RETURNVALUE_NOERROR);
+			CHECK(g_saveManager.savePlayerSync(&seed));
+			CHECK(countDepotSupplies() == 1);
+		});
+
+		std::promise<void> releaseWorker;
+		auto gate = releaseWorker.get_future().share();
+		auto blocker = g_threadPool.submit_task([gate] { gate.wait(); });
+		{
+			struct ReleaseWorker
+			{
+				std::promise<void>& signal;
+				~ReleaseWorker() { signal.set_value(); }
+			} release{releaseWorker};
+
+			dispatch([&] {
+				{
+					Player session(nullptr);
+					CHECK(IOLoginData::loadPlayerById(&session, PLAYER_B));
+					session.setID();
+					auto* depot = session.getDepotChest(1, false);
+					CHECK(depot && !depot->needsSave());
+					CHECK(!session.getDepotLocker(1)->needsSave());
+					auto* supply = g_game.findItemOfType(depot, supplyId);
+					CHECK(supply);
+					CHECK(Stash::stow(session, {supply}) == RETURNVALUE_NOERROR);
+					CHECK(g_saveManager.hasPendingPlayerSave(PLAYER_B));
+				}
+
+				// Simulate restart from the first stow's WAL while SQL still has the old depot.
+				CHECK(countDepotSupplies() == 1);
+				CHECK(countStowedSupplies() == 0);
+				SaveManager recovered;
+				recovered.recoverPendingFlushes();
+				CHECK(!recovered.hasFailedRecovery(PLAYER_B));
+				CHECK(countDepotSupplies() == 0);
+				CHECK(countStowedSupplies() == 1);
+				CHECK(queryNumber(fmt::format(
+				    "SELECT COALESCE(SUM(`count`),0) AS value FROM `player_depotitems` WHERE `player_id`={} AND `itemtype`={}",
+				    PLAYER_B, static_cast<uint16_t>(ITEM_GOLD_COIN))) == 7);
+			});
+		}
+		blocker.get();
+		drainReactorUntil([&] { return !g_saveManager.hasPendingPlayerSave(PLAYER_B); });
+	}
 
 	// 4b. Game::saveGameState reentrancy guard ignores nested calls cleanly.
 	dispatch([&] {
