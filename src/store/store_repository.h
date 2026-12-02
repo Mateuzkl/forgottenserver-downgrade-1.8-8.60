@@ -27,6 +27,27 @@ public:
 	                              std::string_view title, int64_t price,
 	                              uint16_t count, std::string_view target = "");
 
+	enum class LunarOrbPurchaseStatus : uint8_t
+	{
+		Committed,
+		InsufficientCoins,
+		BalanceFull,
+		DatabaseError,
+		Indeterminate,
+	};
+
+	struct LunarOrbPurchaseResult
+	{
+		LunarOrbPurchaseStatus status = LunarOrbPurchaseStatus::DatabaseError;
+		int64_t newBalance = 0;
+	};
+
+	/// Atomically debit Tibia Coins, credit Lunar Ascension Orbs in player_storage,
+	/// and record the purchase in shop_history inside a single database transaction.
+	[[nodiscard]] LunarOrbPurchaseResult purchaseLunarAscensionOrb(
+	    uint32_t accountId, uint32_t playerGuid, uint32_t price, int64_t orbAmount,
+	    int64_t maxBalance, std::string_view offerTitle);
+
 	/// Transactional character rename with death-table history update.
 	/// Returns true on success. On failure, reason is populated.
 	[[nodiscard]] bool renameCharacter(uint32_t playerId, std::string_view oldName,

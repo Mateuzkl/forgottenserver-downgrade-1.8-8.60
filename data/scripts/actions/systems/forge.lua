@@ -150,6 +150,8 @@ end
 
 function Player:removeForgeDust(amount)
     if not isForgeEnabled() then return false end
+    if type(amount) ~= "number" or amount <= 0 or amount % 1 ~= 0 then return false end
+    if self.isPersistenceQuarantined and self:isPersistenceQuarantined() then return false end
 
     local cur = self:getForgeDust()
     if cur < amount then return false end
@@ -362,23 +364,23 @@ resetStone:id(RESET_STONE_ID)
 resetStone:register()
 
 -- ====== Conversions: /forge dust | /forge sliver | /forge info ======
-local function addConversionReward(player, itemId, count)
-    local added = player:addItem(itemId, count, false)
-    if not added then return false end
-
-    local received = 0
-    if type(added) == "table" then
-        for _, item in ipairs(added) do
-            received = received + item:getCount()
-        end
-    else
-        received = added:getCount()
+local function getForgeConversionErrorMessage(reason, itemLabel, details)
+    if reason == "rollback_failed" or (details and details.rollbackOk == false) then
+        return "[Forge]\n\nConversion failed and automatic recovery was incomplete. Your session has been isolated to protect your character data; please contact an administrator."
+    elseif reason == "locked" then
+        return "[Forge]\n\nForge action already in progress."
+    elseif reason == "quarantined" or reason == "persistence_failed" then
+        return "[Forge]\n\nCharacter persistence failed; conversion cancelled."
+    elseif reason == "not_enough_capacity" then
+        return string.format("[Forge]\n\nNot enough capacity to receive the %s.", itemLabel)
+    elseif reason == "not_enough_room" then
+        return string.format("[Forge]\n\nNot enough room to receive the %s.", itemLabel)
+    elseif reason == "storage_failed" then
+        return "[Forge]\n\nDust debit failed; conversion cancelled."
+    elseif reason == "debit_failed" then
+        return "[Forge]\n\nSliver debit failed; conversion cancelled."
     end
-    if received ~= count then
-        if received > 0 then player:removeItem(itemId, received) end
-        return false
-    end
-    return true
+    return "[Forge]\n\nConversion could not be completed."
 end
 
 local forgeTalk = TalkAction("/forge", "!forge")
@@ -402,46 +404,38 @@ function forgeTalk.onSay(player, words, param)
     if param == "dust" then
         -- Convert 60 dust -> 3 slivers
         local currentDust = player:getForgeDust()
-        local batches = math.floor(currentDust / 60)
+        local batches = math.floor(currentDust / ForgeTransactions.DUST_TO_SLIVERS)
         if batches == 0 then
             player:popupFYI("[Forge]\n\nYou need at least 60 Dust to convert.")
             return false
         end
 
-        local dustUsed = batches * 60
-        local sliversGained = batches * 3
-
-        if not addConversionReward(player, FORGE_ITEM_IDS.sliver, sliversGained) then
-            player:popupFYI("[Forge]\n\nNot enough room to receive the Slivers.")
+        local ok, reason, details = ForgeTransactions.convertDustToSlivers(player, batches)
+        if not ok then
+            player:popupFYI(getForgeConversionErrorMessage(reason, "Slivers", details))
             return false
         end
-        if not player:removeForgeDust(dustUsed) then
-            player:removeItem(FORGE_ITEM_IDS.sliver, sliversGained)
-            player:popupFYI("[Forge]\n\nDust debit failed; conversion cancelled.")
-            return false
-        end
-        player:popupFYI(string.format("[Forge]\n\nConverted %d Dust into %d sliver(s).", dustUsed, sliversGained))
+        player:popupFYI(string.format("[Forge]\n\nConverted %d Dust into %d sliver(s).",
+            details.dustUsed, details.sliversGained))
         return false
     end
 
     if param == "sliver" then
         -- Convert 50 sliver -> 1 exalted core
         local sliver = player:getItemCount(FORGE_ITEM_IDS.sliver)
-        local cores = math.floor(sliver / 50)
+        local cores = math.floor(sliver / ForgeTransactions.SLIVERS_TO_CORE)
         if cores == 0 then
             player:popupFYI("[Forge]\n\nYou need at least 50 sliver to convert.")
             return false
         end
-        if not addConversionReward(player, FORGE_ITEM_IDS.exaltedCore, cores) then
-            player:popupFYI("[Forge]\n\nNot enough room to receive the Exalted Cores.")
+
+        local ok, reason, details = ForgeTransactions.convertSliversToCores(player, cores)
+        if not ok then
+            player:popupFYI(getForgeConversionErrorMessage(reason, "Exalted Cores", details))
             return false
         end
-        if not player:removeItem(FORGE_ITEM_IDS.sliver, cores * 50) then
-            player:removeItem(FORGE_ITEM_IDS.exaltedCore, cores)
-            player:popupFYI("[Forge]\n\nSliver debit failed; conversion cancelled.")
-            return false
-        end
-        player:popupFYI(string.format("[Forge]\n\nConverted %d sliver into %d Exalted Core(s).", cores * 50, cores))
+        player:popupFYI(string.format("[Forge]\n\nConverted %d sliver into %d Exalted Core(s).",
+            details.sliversUsed, details.coresGained))
         return false
     end
 

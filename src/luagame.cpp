@@ -12,6 +12,7 @@
 #include "monster.h"
 #include "monsters.h"
 #include "npc.h"
+#include "save_manager.h"
 #include "script.h"
 #include "scriptmanager.h"
 #include "spells.h"
@@ -1995,6 +1996,44 @@ int luaGameAddBosstiaryPoints(lua_State* L)
 	return 2;
 }
 
+int luaGameQuarantinePlayer(lua_State* L)
+{
+	// Game.quarantinePlayer(guid, stage[, commitUnknown = false])
+	const uint32_t guid = getInteger<uint32_t>(L, 1, 0);
+	if (guid == 0) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	std::string stage = isString(L, 2) ? getString(L, 2) : "lua-persistence-failed";
+	if (stage.empty()) {
+		stage = "lua-persistence-failed";
+	}
+	const bool commitUnknown = getBoolean(L, 3, false);
+	g_saveManager.quarantinePlayer(guid, stage, commitUnknown);
+	pushBoolean(L, true);
+	return 1;
+}
+
+int luaGameIsPlayerQuarantined(lua_State* L)
+{
+	// Game.isPlayerQuarantined(guid)
+	const uint32_t guid = getInteger<uint32_t>(L, 1, 0);
+	if (guid == 0) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	if (g_saveManager.hasFailedRecovery(guid)) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	if (auto player = g_game.getPlayerByGUID(guid)) {
+		pushBoolean(L, player->isPersistenceQuarantined());
+		return 1;
+	}
+	pushBoolean(L, false);
+	return 1;
+}
+
 } // namespace
 
 void LuaScriptInterface::registerGame()
@@ -2128,4 +2167,6 @@ void LuaScriptInterface::registerGame()
 	registerMethod("Game", "stopSpy", luaGameStopSpy);
 	registerMethod("Game", "spyInventory", luaGameSpyInventory);
 	registerMethod("Game", "stopSpyInventory", luaGameStopSpyInventory);
+	registerMethod("Game", "quarantinePlayer", luaGameQuarantinePlayer);
+	registerMethod("Game", "isPlayerQuarantined", luaGameIsPlayerQuarantined);
 }

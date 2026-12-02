@@ -4847,6 +4847,7 @@ int LuaScriptInterface::luaConfigManagerGetFloat(lua_State* L)
 const luaL_Reg LuaScriptInterface::luaDatabaseTable[] = {
     {"query", LuaScriptInterface::luaDatabaseExecute},
     {"asyncQuery", LuaScriptInterface::luaDatabaseAsyncExecute},
+    {"flushAsyncTasks", LuaScriptInterface::luaDatabaseFlushAsyncTasks},
     {"storeQuery", LuaScriptInterface::luaDatabaseStoreQuery},
     {"asyncStoreQuery", LuaScriptInterface::luaDatabaseAsyncStoreQuery},
     {"escapeString", LuaScriptInterface::luaDatabaseEscapeString},
@@ -4898,10 +4899,24 @@ int LuaScriptInterface::luaDatabaseAsyncExecute(lua_State* L)
 	// The worker is not running, so the callback that owns this reference will never
 	// run. Release it here or it — and everything the referenced closure keeps alive —
 	// stays in the registry until shutdown.
-	if (!g_databaseTasks.addTask(Lua::getString(L, -1), callback) && callbackRef != LUA_NOREF) {
+	const bool accepted = g_databaseTasks.addTask(Lua::getString(L, -1), callback);
+	if (!accepted && callbackRef != LUA_NOREF) {
 		luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
 	}
-	return 0;
+	Lua::pushBoolean(L, accepted);
+	return 1;
+}
+
+int LuaScriptInterface::luaDatabaseFlushAsyncTasks(lua_State* L)
+{
+	// db.flushAsyncTasks()
+	if (Database::getInstance().isInTransaction()) {
+		Lua::pushBoolean(L, false);
+		return 1;
+	}
+	g_databaseTasks.flush();
+	Lua::pushBoolean(L, true);
+	return 1;
 }
 
 int LuaScriptInterface::luaDatabaseStoreQuery(lua_State* L)
