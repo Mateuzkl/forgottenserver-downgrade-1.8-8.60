@@ -22,6 +22,7 @@
 #include "npc.h"
 #include "player.h"
 #include "protocolstatus.h"
+#include "save_manager.h"
 #include "scheduler.h"
 #include "script.h"
 #include "scriptmanager.h"
@@ -1660,6 +1661,8 @@ void Lua::pushReflect(lua_State* L, const Reflect& reflect)
  * The function mutates the interface's lua_State by creating globals, registering C functions,
  * and storing metatables/references used by script execution and scheduled timer events.
  */
+static int luaGameIsPlayerPersistenceBusy(lua_State* L);
+
 void LuaScriptInterface::registerFunctions()
 {
 	// doPlayerAddItem(uid, itemid, <optional: default: 1> count/subtype)
@@ -3780,6 +3783,7 @@ void LuaScriptInterface::registerFunctions()
 
 	// lua modules
 	registerGame();
+	registerMethod("Game", "isPlayerPersistenceBusy", luaGameIsPlayerPersistenceBusy);
 	registerVariant();
 	registerPosition();
 	registerZone();
@@ -4700,6 +4704,15 @@ int LuaScriptInterface::luaStopEvent(lua_State* L)
 	return 1;
 }
 
+static int luaGameIsPlayerPersistenceBusy(lua_State* L)
+{
+	// Game.isPlayerPersistenceBusy(guid)
+	// true if an offline write to this player's row is unsafe right now (pending/in-flight flush, WAL row,
+	// quarantine, or login in progress).
+	Lua::pushBoolean(L, g_saveManager.isPlayerPersistenceBusy(Lua::getNumber<uint32_t>(L, 1)));
+	return 1;
+}
+
 int LuaScriptInterface::luaSaveServer(lua_State* L)
 {
 	// saveServer([reason = "manual"])
@@ -4708,8 +4721,8 @@ int LuaScriptInterface::luaSaveServer(lua_State* L)
 		Lua::pushBoolean(L, false);
 		return 1;
 	}
-	g_game.saveGameState(false, lua_isstring(L, 1) ? Lua::getString(L, 1) : "manual", true);
-	Lua::pushBoolean(L, true);
+	// Returns true only if a save cycle actually started (false while a previous async flush is still pending).
+	Lua::pushBoolean(L, g_game.saveGameState(false, lua_isstring(L, 1) ? Lua::getString(L, 1) : "manual", true));
 	return 1;
 }
 

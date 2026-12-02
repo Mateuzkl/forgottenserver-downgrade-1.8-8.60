@@ -220,11 +220,11 @@ void ProtocolAdmin::parsePacket(NetworkMessage& msg)
 				case CMD_SAVE_SERVER:
 				case CMD_SHALLOW_SAVE_SERVER: {
 					addLogLine("saving server");
-					g_game.broadcastMessage("Server is saving...", MESSAGE_STATUS_WARNING);
 					g_dispatcher.addTask([]() {
 						if (g_game.getGameState() == GAME_STATE_SHUTDOWN || g_game.isSavingGameState()) {
 							return;
 						}
+						g_game.broadcastMessage("Server is saving...", MESSAGE_STATUS_WARNING);
 						g_game.saveGameState(false, "admin", true);
 					});
 					output->addByte(AP_MSG_COMMAND_OK);

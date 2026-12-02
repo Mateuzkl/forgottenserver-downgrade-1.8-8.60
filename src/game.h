@@ -4,6 +4,8 @@
 #ifndef FS_GAME_H
 #define FS_GAME_H
 
+#include <atomic>
+#include <chrono>
 #include "account.h"
 #include "combat.h"
 #include "container.h"
@@ -76,6 +78,11 @@ inline constexpr int32_t RANGE_REQUEST_TRADE_INTERVAL = 400;
 inline constexpr int32_t LOOT_HIGHLIGHT_OWNER_MS = 10000;
 inline constexpr int32_t LOOT_HIGHLIGHT_MAX_DURATION_MS = 120000;
 inline constexpr uint32_t LOOT_HIGHLIGHT_PULSE_MS = 2000;
+
+// Shutdown progress heartbeat (steady_clock ms). Watchdogs only force-exit when no step made progress for a while.
+void shutdownWatchdogBeat() noexcept;
+int64_t shutdownWatchdogLastBeatMs() noexcept;
+int64_t shutdownWatchdogNowMs() noexcept;
 
 /**
  * Main Game class.
@@ -512,7 +519,7 @@ public:
 
 	GameState_t getGameState() const;
 	void setGameState(GameState_t newState);
-	void saveGameState(bool crash = false, std::string_view reason = "manual", bool notifyGlobalEvents = false);
+	bool saveGameState(bool crash = false, std::string_view reason = "manual", bool notifyGlobalEvents = false);
 	bool isSavingGameState() const noexcept { return saveGameStateInProgress || saveGlobalEventsInProgress; }
 
 	// Events

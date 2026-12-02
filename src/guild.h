@@ -38,7 +38,17 @@ public:
 	void setMemberCount(uint32_t count) { memberCount = count; }
 
 	uint64_t getBankBalance() const { return bankBalance; }
-	bool setBankBalance(uint64_t balance);
+	// Atomic delta operations (never write an absolute value from the RAM cache)
+	bool addBankBalance(uint64_t amount);
+	bool removeBankBalance(uint64_t amount);
+	bool depositFromPlayer(Player* player, uint64_t amount);
+	bool depositCashFromPlayer(Player* player, uint64_t amount);
+	bool transferBankBalanceToId(uint32_t targetId, uint64_t amount, uint32_t playerGuid);
+	bool withdrawToPlayer(Player* player, uint64_t amount, uint32_t actorGuid = 0);
+	// Guild debit + recipient bank credit (online or offline) in one commit.
+	bool transferToPlayerBank(uint32_t targetGuid, uint64_t amount, uint32_t actorGuid);
+	bool transferBankBalanceTo(Guild& target, uint64_t amount, uint32_t playerGuid);
+	void refreshBankBalance();
 	void loadBankBalance(uint64_t balance) { bankBalance = balance; }
 
 	uint32_t getHouseId() const { return houseId; }

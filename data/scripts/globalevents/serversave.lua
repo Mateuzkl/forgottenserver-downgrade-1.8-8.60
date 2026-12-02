@@ -2,6 +2,21 @@ local config = {
     time = "09:55:00"
 }
 
+local SAVE_RETRY_MAX, SAVE_RETRY_DELAY = 10, 30000
+
+local function RetryServerSave(attempt)
+    addEvent(function()
+        if saveServer("periodic") then
+            print(string.format("[ServerSave] retry %d succeeded.", attempt))
+        elseif attempt < SAVE_RETRY_MAX then
+            print(string.format("[ServerSave] retry %d failed.", attempt))
+            RetryServerSave(attempt + 1)
+        else
+            print("[ServerSave] giving up after " .. SAVE_RETRY_MAX .. " retries.")
+        end
+    end, SAVE_RETRY_DELAY)
+end
+
 local function ServerSave()
     if CustomMarket and CustomMarket.updateStatistics then
         CustomMarket.updateStatistics()
@@ -14,7 +29,10 @@ local function ServerSave()
         if closeAtServerSave then
             Game.setGameState(GAME_STATE_CLOSED)
         else
-            saveServer("periodic")
+            if not saveServer("periodic") then
+                print("[ServerSave] saveServer() failed; will retry.")
+                RetryServerSave(1)
+            end
         end
 
         if configManager.getBoolean(configKeys.SERVER_SAVE_CLEAN_MAP) then

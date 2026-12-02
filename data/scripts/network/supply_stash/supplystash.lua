@@ -59,6 +59,35 @@ end
 -- Checks whether the given player is using OTClient network features.
 -- @param player The player object (may be nil).
 -- @return `true` if `player` exists and `player:isUsingOtClient()` is truthy, `false` otherwise.
+local SAVE_DEBOUNCE_MS = 5000
+local lastSaveAt = {}
+local saveScheduled = {}
+
+-- At most one save per player per SAVE_DEBOUNCE_MS; a trailing save always follows the last change.
+local function saveStashPlayer(player)
+	local guid = player:getGuid()
+	if saveScheduled[guid] then
+		return
+	end
+	local now = os.mtime and os.mtime() or (os.time() * 1000)
+	local wait = SAVE_DEBOUNCE_MS - (now - (lastSaveAt[guid] or -SAVE_DEBOUNCE_MS))
+	if wait <= 0 then
+		lastSaveAt[guid] = now
+		player:saveAsync()
+		return
+	end
+	saveScheduled[guid] = true
+	local playerId = player:getId()
+	addEvent(function()
+		saveScheduled[guid] = nil
+		lastSaveAt[guid] = os.mtime and os.mtime() or (os.time() * 1000)
+		local target = Player(playerId)
+		if target then
+			target:saveAsync()
+		end
+	end, wait)
+end
+
 local function supportsCustomNetwork(player)
 	return player and player.isUsingOtClient and player:isUsingOtClient()
 end
@@ -608,7 +637,7 @@ local function stowAll(player)
 		end
 	end
 
-	player:saveAsync()
+	saveStashPlayer(player)
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Supplies stowed.")
 	sendStash(player)
 	return true
@@ -715,7 +744,7 @@ local function withdraw(player, itemId, amount, tier)
 	end
 
 	cleanupEmptyRows(player)
-	player:saveAsync()
+	saveStashPlayer(player)
 	sendStash(player)
 	return true
 end

@@ -1060,6 +1060,9 @@ local function deliverReward(player, reward, objectId)
 			Game.addBestiaryCharmPoints(player:getGuid(), reward.count)
 			delivered = true
 		else
+			if Game.isPlayerPersistenceBusy(player:getGuid()) then
+				return false, "Please try again in a moment."
+			end
 			delivered = db.query("UPDATE `players` SET `charmpoints` = `charmpoints` + " .. reward.count .. " WHERE `id` = " .. player:getGuid())
 		end
 		if delivered == false then
@@ -1152,6 +1155,9 @@ local function deliverShopEntry(player, entry)
 			Game.addBestiaryCharmPoints(player:getGuid(), count)
 			delivered = true
 		else
+			if Game.isPlayerPersistenceBusy(player:getGuid()) then
+				return false, "Please try again in a moment."
+			end
 			delivered = db.query("UPDATE `players` SET `charmpoints` = `charmpoints` + " .. count .. " WHERE `id` = " .. player:getGuid())
 		end
 		if delivered == false then

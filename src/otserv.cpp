@@ -988,12 +988,14 @@ int startServer()
 	// --- Shutdown Watchdog ---
 	// If shutdown takes longer than 60 seconds, force terminate to prevent hanging forever.
 	std::jthread watchdog([](std::stop_token st) {
-		for (int i = 0; i < 60 && !st.stop_requested(); ++i) {
+		// Progress-based, shares the heartbeat with Game's shutdown watchdog (no fixed deadline).
+		shutdownWatchdogBeat();
+		while (!st.stop_requested()) {
 			std::this_thread::sleep_for(std::chrono::seconds(1));
-		}
-		if (!st.stop_requested()) {
-			LOG_ERROR("[Watchdog] Shutdown exceeded 60 seconds. Forcing termination.");
-			std::_Exit(EXIT_FAILURE);
+			if (!st.stop_requested() && shutdownWatchdogNowMs() - shutdownWatchdogLastBeatMs() >= 60'000) {
+				LOG_ERROR("[Watchdog] Shutdown made no progress for 60 seconds. Forcing termination.");
+				std::_Exit(EXIT_FAILURE);
+			}
 		}
 	});
 

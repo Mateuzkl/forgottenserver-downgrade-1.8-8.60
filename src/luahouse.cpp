@@ -289,6 +289,29 @@ int luaHousePurchaseGuildhall(lua_State* L)
 	return 1;
 }
 
+int luaHousePurchaseHouse(lua_State* L)
+{
+	// house:purchaseHouse(player, price)
+	House* house = getSharedUserdata<House>(L, 1);
+	Player* buyer = getUserdata<Player>(L, 2);
+	const auto price = getInteger<uint64_t>(L, 3);
+	const auto result = house ? house->purchaseHouse(buyer, price) : House::HousePurchase::Failed;
+	switch (result) {
+		case House::HousePurchase::Purchased:
+			lua_pushliteral(L, "purchased");
+			break;
+		case House::HousePurchase::InsufficientFunds:
+			lua_pushliteral(L, "insufficient funds");
+			break;
+		case House::HousePurchase::Indeterminate:
+			lua_pushliteral(L, "pending confirmation");
+			break;
+		default:
+			lua_pushnil(L);
+	}
+	return 1;
+}
+
 int luaHouseStartTrade(lua_State* L)
 {
 	// house:startTrade(player, tradePartner)
@@ -788,6 +811,7 @@ void LuaScriptInterface::registerHouse()
 	registerMethod("House", "getType", luaHouseGetType);
 	registerMethod("House", "getOwnerGuild", luaHouseGetOwnerGuild);
 	registerMethod("House", "purchaseGuildhall", luaHousePurchaseGuildhall);
+	registerMethod("House", "purchaseHouse", luaHousePurchaseHouse);
 	registerMethod("House", "startTrade", luaHouseStartTrade);
 
 	registerMethod("House", "getBeds", luaHouseGetBeds);

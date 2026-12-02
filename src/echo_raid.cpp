@@ -17,6 +17,7 @@
 #include "monster.h"
 #include "monsters.h"
 #include "player.h"
+#include "save_manager.h"
 #include "script.h"
 #include "scriptmanager.h"
 #include "tile.h"
@@ -817,6 +818,11 @@ uint32_t EchoRaidManager::firstWardenCharmPoints(uint8_t stars) const
 bool EchoRaidManager::persistWardenReward(uint32_t playerGuid, uint16_t raceId, uint32_t charmPoints,
 	                                      bool& insertedClaim)
 {
+	insertedClaim = false;
+	// Direct charmpoints UPDATE would race with pending saves/WAL/login: defer (caller retries).
+	if (g_saveManager.isPlayerPersistenceBusy(playerGuid)) {
+		return false;
+	}
 	return DBTransaction::executeWithinTransactionRollbackOnFailure([&] {
 		insertedClaim = false;
 		Database& database = Database::getInstance();
@@ -922,7 +928,10 @@ void EchoRaidManager::grantWardenRewards(Monster& monster,
 	// the authority for first-kill eligibility, while avoiding a transaction and
 	// an unnecessary SELECT ... FOR UPDATE for every damage participant.
 	std::vector<bool> insertedClaims(eligibleRecipients.size(), false);
-	const bool persisted = DBTransaction::executeWithinTransactionRollbackOnFailure([&] {
+	const bool anyBusy = std::any_of(eligibleRecipients.begin(), eligibleRecipients.end(), [](const auto& p) {
+		return g_saveManager.isPlayerPersistenceBusy(p->getGUID());
+	});
+	const bool persisted = !anyBusy && DBTransaction::executeWithinTransactionRollbackOnFailure([&] {
 		Database& database = Database::getInstance();
 		for (size_t index = 0; index < eligibleRecipients.size(); ++index) {
 			const uint32_t playerGuid = eligibleRecipients[index]->getGUID();

@@ -7,6 +7,7 @@
 
 #include "game.h"
 #include "iologindata.h"
+#include "logger.h"
 #include "save_manager.h"
 
 extern Game g_game;
@@ -166,7 +167,8 @@ bool Mailbox::sendItem(Item* item) const
 
 		// Never mutate/save an offline copy while a live async flush or recovery quarantine is active for this GUID.
 		const uint32_t targetGuid = tmpPlayer.getGUID();
-		if (g_saveManager.hasPendingPlayerSave(targetGuid) || g_saveManager.hasFailedRecovery(targetGuid)) {
+		if (g_saveManager.hasPendingPlayerSave(targetGuid) || g_saveManager.hasFailedRecovery(targetGuid) ||
+		    g_saveManager.isPlayerPersistenceBusy(targetGuid) || !g_saveManager.canSavePlayersSync({&tmpPlayer})) {
 			return false;
 		}
 
@@ -181,7 +183,14 @@ bool Mailbox::sendItem(Item* item) const
 		if (g_game.internalMoveItem(originalParent, inbox, INDEX_WHEREEVER, item, item->getItemCount(), nullptr,
 		                            FLAG_NOLIMIT) == RETURNVALUE_NOERROR) {
 			g_game.transformItem(item, originalItemId + 1);
-			if (g_saveManager.savePlayerSync(&tmpPlayer)) {
+			const auto result = g_saveManager.savePlayersAtomic({&tmpPlayer}, [] { return true; });
+			if (result == SaveManager::AtomicSaveResult::Committed) {
+				return true;
+			}
+			if (result == SaveManager::AtomicSaveResult::Indeterminate) {
+				// The parcel may already be committed in the receiver's inbox; do not return it to the sender.
+				LOG_ERROR("[Mailbox] Offline delivery to GUID {} has an unknown commit outcome; parcel not returned.",
+				          targetGuid);
 				return true;
 			}
 

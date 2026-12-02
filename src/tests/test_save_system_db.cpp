@@ -361,6 +361,9 @@ TEST_CASE(save_system_audit_database_regressions)
 
 		// Inject a stuck earlier save cycle and trigger mandatory saveAll.
 		SaveManagerTestAccess::injectStuckSaveCycle(g_saveManager, 999999);
+		// Non-mandatory saveAll must report that no cycle started while a flush is pending.
+		CHECK(!g_saveManager.saveAll("manual", false));
+		CHECK(g_saveManager.isPlayerPersistenceBusy(999999));
 		g_saveManager.saveAll("shutdown", true);
 		SaveManagerTestAccess::clearStuckSaveCycle(g_saveManager, 999999);
 
@@ -435,8 +438,13 @@ TEST_CASE(save_system_audit_database_regressions)
 			auto snap = IOLoginData::buildPlayerSave(playerA.get());
 			CHECK(snap.has_value());
 			CHECK(SaveManagerTestAccess::writeWal(g_saveManager, PLAYER_A, *snap));
+			CHECK(g_saveManager.isPlayerPersistenceBusy(PLAYER_A)); // durable WAL row
 
 			SaveManager recovered;
+			recovered.recoverPendingFlushes();
+			CHECK(!recovered.hasFailedRecovery(PLAYER_A));
+			CHECK(queryNumber(fmt::format("SELECT `balance` AS value FROM `players` WHERE `id`={}", PLAYER_A)) == 99999);
+			// Second recovery run is a no-op (idempotent).
 			recovered.recoverPendingFlushes();
 			CHECK(!recovered.hasFailedRecovery(PLAYER_A));
 			CHECK(queryNumber(fmt::format("SELECT `balance` AS value FROM `players` WHERE `id`={}", PLAYER_A)) == 99999);

@@ -7,6 +7,8 @@
 
 #include "guild.h"
 #include "game.h"
+#include "house.h"
+#include "save_manager.h"
 #include "tools.h"
 
 extern Game g_game;
@@ -238,17 +240,251 @@ bool IOGuild::isBankBalanceBlocked(uint32_t guildId)
 	return blockedGuildBanks.contains(guildId);
 }
 
-bool Guild::setBankBalance(uint64_t balance)
+void Guild::refreshBankBalance()
 {
-	if (IOGuild::isBankBalanceBlocked(id)) {
+	if (DBResult_ptr result = Database::getInstance().storeQuery(
+	        fmt::format("SELECT `balance` FROM `guilds` WHERE `id` = {:d}", id))) {
+		bankBalance = result->getNumber<uint64_t>("balance");
+	}
+}
+
+bool Guild::addBankBalance(uint64_t amount)
+{
+	if (amount == 0 || IOGuild::isBankBalanceBlocked(id)) {
 		return false;
 	}
 	Database& db = Database::getInstance();
-	if (!db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = {} WHERE `id` = {}", balance, id))) {
+	if (!db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, id))) {
+		// block only when the outcome is unknown (connection lost after send); a definite
+		// failure before the statement was sent leaves the bank usable
+		if (db.lastFailureIndeterminate()) {
+			IOGuild::blockBankBalance(id);
+		}
 		return false;
 	}
-	bankBalance = balance;
+	refreshBankBalance();
 	return true;
+}
+
+bool Guild::removeBankBalance(uint64_t amount)
+{
+	if (amount == 0 || IOGuild::isBankBalanceBlocked(id)) {
+		return false;
+	}
+	Database& db = Database::getInstance();
+	if (!db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
+	                                 amount, id, amount))) {
+		if (db.lastFailureIndeterminate()) {
+			IOGuild::blockBankBalance(id);
+		}
+		return false;
+	}
+	const bool applied = db.getAffectedRows() == 1;
+	refreshBankBalance();
+	return applied;
+}
+
+bool Guild::depositFromPlayer(Player* player, uint64_t amount)
+{
+	if (!player || amount == 0 || IOGuild::isBankBalanceBlocked(id)) {
+		return false;
+	}
+	const uint64_t playerBalance = player->getBankBalance();
+	if (playerBalance < amount) {
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	player->setBankBalance(playerBalance - amount);
+	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, id)) &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `category`, `balance`, `time`) "
+		           "VALUES ({}, {}, 'DEPOSIT', 'CONTRIBUTION', {}, {})",
+		           id, player->getGUID(), amount, time(nullptr)));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		refreshBankBalance();
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Failed) {
+		player->setBankBalance(playerBalance);
+	} else {
+		// Indeterminate: never refund, the commit may have happened
+		IOGuild::blockBankBalance(id);
+	}
+	return false;
+}
+
+bool Guild::depositCashFromPlayer(Player* player, uint64_t amount)
+{
+	if (!player || amount == 0 || IOGuild::isBankBalanceBlocked(id) || player->getMoney() < amount ||
+	    !g_saveManager.canSavePlayersSync({player})) {
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	const uint64_t playerBalance = player->getBankBalance();
+	HouseItemMoves cashMoves;
+	uint64_t change = 0;
+	if (!g_game.removeMoney(player, amount, 0, &cashMoves, &change)) {
+		return false;
+	}
+	if (change != 0) {
+		player->setBankBalance(playerBalance + change);
+	}
+	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, id)) &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `category`, `balance`, `time`) "
+		           "VALUES ({}, {}, 'DEPOSIT', 'CONTRIBUTION', {}, {})",
+		           id, player->getGUID(), amount, time(nullptr)));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		cashMoves.commit();
+		refreshBankBalance();
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Failed) {
+		player->setBankBalance(playerBalance); // cashMoves rolls the cash back on scope exit
+	} else {
+		// Indeterminate: never refund, the commit may have happened
+		cashMoves.discard();
+		IOGuild::blockBankBalance(id);
+	}
+	return false;
+}
+
+bool Guild::withdrawToPlayer(Player* player, uint64_t amount, uint32_t actorGuid)
+{
+	if (!player || amount == 0 || IOGuild::isBankBalanceBlocked(id)) {
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	const uint64_t playerBalance = player->getBankBalance();
+	player->setBankBalance(playerBalance + amount);
+	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
+		                                   amount, id, amount)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `balance`, `time`) "
+		           "VALUES ({}, {}, 'WITHDRAW', {}, {})",
+		           id, actorGuid != 0 ? actorGuid : player->getGUID(), amount, time(nullptr)));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		refreshBankBalance();
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Failed) {
+		player->setBankBalance(playerBalance);
+	} else {
+		IOGuild::blockBankBalance(id);
+	}
+	return false;
+}
+
+bool Guild::transferToPlayerBank(uint32_t targetGuid, uint64_t amount, uint32_t actorGuid)
+{
+	if (amount == 0 || targetGuid == 0 || IOGuild::isBankBalanceBlocked(id)) {
+		return false;
+	}
+	if (const auto target = g_game.getPlayerByGUID(targetGuid)) {
+		// online recipient: its snapshot commits together with the guild debit
+		Player& targetPlayer = *target;
+		return withdrawToPlayer(&targetPlayer, amount, actorGuid);
+	}
+	if (g_saveManager.isPlayerPersistenceBusy(targetGuid)) {
+		// logging in or with a pending flush: a direct row update could be overwritten
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	const auto result = g_saveManager.savePlayersAtomic({}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
+		                                   amount, id, amount)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format("UPDATE `players` SET `balance` = `balance` + {} WHERE `id` = {}", amount,
+		                                   targetGuid)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `balance`, `time`) "
+		           "VALUES ({}, {}, 'WITHDRAW', {}, {})",
+		           id, actorGuid, amount, time(nullptr)));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		refreshBankBalance();
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Indeterminate) {
+		// never refund: the commit may have happened
+		IOGuild::blockBankBalance(id);
+	}
+	return false;
+}
+
+bool Guild::transferBankBalanceTo(Guild& target, uint64_t amount, uint32_t playerGuid)
+{
+	if (amount == 0 || id == target.id || IOGuild::isBankBalanceBlocked(id) || IOGuild::isBankBalanceBlocked(target.id)) {
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	const time_t now = time(nullptr);
+	const auto result = g_saveManager.savePlayersAtomic({}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
+		                                   amount, id, amount)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, target.id)) &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `guild_associated`, `player_associated`, `type`, `balance`, `time`) "
+		           "VALUES ({}, {}, {}, 'WITHDRAW', {}, {}), ({}, {}, {}, 'DEPOSIT', {}, {})",
+		           id, target.id, playerGuid, amount, now, target.id, id, playerGuid, amount, now));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		refreshBankBalance();
+		target.refreshBankBalance();
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Indeterminate) {
+		IOGuild::blockBankBalance(id);
+		IOGuild::blockBankBalance(target.id);
+	}
+	return false;
+}
+
+bool Guild::transferBankBalanceToId(uint32_t targetId, uint64_t amount, uint32_t playerGuid)
+{
+	if (amount == 0 || id == targetId || IOGuild::isBankBalanceBlocked(id) || IOGuild::isBankBalanceBlocked(targetId)) {
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	const time_t now = time(nullptr);
+	const auto result = g_saveManager.savePlayersAtomic({}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
+		                                   amount, id, amount)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, targetId)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `guild_associated`, `player_associated`, `type`, `balance`, `time`) "
+		           "VALUES ({}, {}, {}, 'WITHDRAW', {}, {}), ({}, {}, {}, 'DEPOSIT', {}, {})",
+		           id, targetId, playerGuid, amount, now, targetId, id, playerGuid, amount, now));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		refreshBankBalance();
+		if (auto loaded = g_game.getGuild(targetId)) {
+			loaded->refreshBankBalance();
+		}
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Indeterminate) {
+		IOGuild::blockBankBalance(id);
+		IOGuild::blockBankBalance(targetId);
+	}
+	return false;
 }
 
 Guild_ptr IOGuild::loadGuild(uint32_t guildId)
@@ -528,11 +764,10 @@ void IOGuild::guildBalance(Player* player, const std::string& param)
 			return;
 		}
 
-		if (!guild->setBankBalance(guild->getBankBalance() + amount)) {
+		if (!guild->depositFromPlayer(player, amount)) {
 			player->sendChannelMessage("", "The guild bank is temporarily unavailable.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 			return;
 		}
-		player->setBankBalance(player->getBankBalance() - amount);
 		player->sendChannelMessage("", fmt::format("You have donated {:d} gold to the guild balance.", amount), TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 		
 	} else if (action == "pick") {
@@ -552,11 +787,10 @@ void IOGuild::guildBalance(Player* player, const std::string& param)
 			return;
 		}
 
-		if (!guild->setBankBalance(guild->getBankBalance() - amount)) {
+		if (!guild->withdrawToPlayer(player, amount)) {
 			player->sendChannelMessage("", "The guild bank is temporarily unavailable.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 			return;
 		}
-		player->setBankBalance(player->getBankBalance() + amount);
 		player->sendChannelMessage("", fmt::format("You have picked {:d} gold from the guild balance.", amount), TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 
 	} else {

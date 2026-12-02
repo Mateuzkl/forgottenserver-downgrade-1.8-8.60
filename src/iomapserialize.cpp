@@ -242,6 +242,7 @@ bool IOMapSerialize::saveHouseItems()
 		for (const auto& it : g_game.map.houses.getHouses()) {
 			// save house items
 			House* house = it.second.get();
+			shutdownWatchdogBeat();
 			if (house->isPersistenceBlocked()) {
 				continue;
 			}

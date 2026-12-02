@@ -176,6 +176,9 @@ local function setPlayerCharmPoints(playerGuid, points)
 	if Game.setBestiaryCharmPoints then
 		Game.setBestiaryCharmPoints(playerGuid, points)
 	else
+		if Game.isPlayerPersistenceBusy(playerGuid) then
+			return nil
+		end
 		db.query("UPDATE `players` SET `charmpoints` = " .. points .. " WHERE `id` = " .. playerGuid)
 	end
 	return points
@@ -501,7 +504,7 @@ local function getStoredCharmBalance(playerGuid, kills, charms)
 
 	local legacyBalance = getCharmBalance(playerGuid, kills, charms)
 	if legacyBalance > 0 then
-		return setPlayerCharmPoints(playerGuid, legacyBalance)
+		return setPlayerCharmPoints(playerGuid, legacyBalance) or 0
 	end
 	return 0
 end

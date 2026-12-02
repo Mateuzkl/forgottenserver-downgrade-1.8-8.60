@@ -25,10 +25,15 @@ class SaveManager
 public:
 	SaveManager() = default;
 
-	void saveAll(std::string_view reason = "manual", bool mandatory = false);
+	// Returns true if a save cycle actually ran/started (false: skipped, throttled, or already in progress).
+	bool saveAll(std::string_view reason = "manual", bool mandatory = false);
 	bool savePlayer(Player* player);
 	void saveMapAsync();
-	bool savePlayerSync(Player* player);
+	enum class SyncSaveResult { Failed, Committed, Queued };
+	// Queued: online player's latest state durably queued behind an in-flight flush (WAL); will be applied.
+	SyncSaveResult savePlayerSyncResult(Player* player);
+	// true only when Committed.
+	bool savePlayerSync(Player* player) { return savePlayerSyncResult(player) == SyncSaveResult::Committed; }
 	enum class PersistenceState { Healthy, Quarantined };
 	PersistenceState getPersistenceState(uint32_t guid) const noexcept
 	{
@@ -50,6 +55,10 @@ public:
 	{
 		return flushInFlight.contains(guid) || pendingFlushes.contains(guid);
 	}
+
+	// Dispatcher thread. True when an offline write to this GUID's row is unsafe: pending/in-flight flush, WAL row
+	// persisted in the DB, failed-recovery quarantine, or login in progress.
+	[[nodiscard]] bool isPlayerPersistenceBusy(uint32_t guid) const;
 
 	/**
 	 * @brief Non-blocking: invokes callback(bool) when pending save operations for
@@ -115,6 +124,8 @@ private:
 	std::atomic<uint32_t> lastPlayersSaved{0};
 	std::atomic<int64_t> lastSaveTimestamp{0};
 	bool followupSaveRequested = false;
+	bool followupPlayersOnly = false;
+	bool hasWalRow(uint32_t guid) const;
 	std::chrono::steady_clock::time_point cycleStarted;
 	uint64_t cycleSnapshotUs = 0, cycleWalUs = 0;
 	uint32_t cycleFailures = 0;
