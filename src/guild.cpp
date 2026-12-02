@@ -355,7 +355,7 @@ bool Guild::depositCashFromPlayer(Player* player, uint64_t amount)
 	return false;
 }
 
-bool Guild::withdrawToPlayer(Player* player, uint64_t amount)
+bool Guild::withdrawToPlayer(Player* player, uint64_t amount, uint32_t actorGuid)
 {
 	if (!player || amount == 0 || IOGuild::isBankBalanceBlocked(id)) {
 		return false;
@@ -371,7 +371,7 @@ bool Guild::withdrawToPlayer(Player* player, uint64_t amount)
 		       db.executeQuery(fmt::format(
 		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `balance`, `time`) "
 		           "VALUES ({}, {}, 'WITHDRAW', {}, {})",
-		           id, player->getGUID(), amount, time(nullptr)));
+		           id, actorGuid != 0 ? actorGuid : player->getGUID(), amount, time(nullptr)));
 	});
 	if (result == SaveManager::AtomicSaveResult::Committed) {
 		refreshBankBalance();
@@ -380,6 +380,45 @@ bool Guild::withdrawToPlayer(Player* player, uint64_t amount)
 	if (result == SaveManager::AtomicSaveResult::Failed) {
 		player->setBankBalance(playerBalance);
 	} else {
+		IOGuild::blockBankBalance(id);
+	}
+	return false;
+}
+
+bool Guild::transferToPlayerBank(uint32_t targetGuid, uint64_t amount, uint32_t actorGuid)
+{
+	if (amount == 0 || targetGuid == 0 || IOGuild::isBankBalanceBlocked(id)) {
+		return false;
+	}
+	if (const auto target = g_game.getPlayerByGUID(targetGuid)) {
+		// online recipient: its snapshot commits together with the guild debit
+		Player& targetPlayer = *target;
+		return withdrawToPlayer(&targetPlayer, amount, actorGuid);
+	}
+	if (g_saveManager.isPlayerPersistenceBusy(targetGuid)) {
+		// logging in or with a pending flush: a direct row update could be overwritten
+		return false;
+	}
+
+	Database& db = Database::getInstance();
+	const auto result = g_saveManager.savePlayersAtomic({}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
+		                                   amount, id, amount)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format("UPDATE `players` SET `balance` = `balance` + {} WHERE `id` = {}", amount,
+		                                   targetGuid)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format(
+		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `balance`, `time`) "
+		           "VALUES ({}, {}, 'WITHDRAW', {}, {})",
+		           id, actorGuid, amount, time(nullptr)));
+	});
+	if (result == SaveManager::AtomicSaveResult::Committed) {
+		refreshBankBalance();
+		return true;
+	}
+	if (result == SaveManager::AtomicSaveResult::Indeterminate) {
+		// never refund: the commit may have happened
 		IOGuild::blockBankBalance(id);
 	}
 	return false;

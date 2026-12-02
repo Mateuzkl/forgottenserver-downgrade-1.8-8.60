@@ -460,16 +460,11 @@ function transferYes:callback(npc, player, message, handler)
             state[pid] = TOPIC.NONE
             return true, "Your guild account cannot afford this transfer."
         end
-        if not guild:removeBankBalance(amt) then
+        -- native atomic path: guild debit + recipient bank credit + log in one commit
+        if not t.guid or not guild:transferToPlayerBank(t.guid, amt, player:getGuid()) then
             state[pid] = TOPIC.NONE
             return true, "The guild bank is temporarily unavailable."
         end
-        if not Player.creditBankByGuid(t.guid, amt) then
-            guild:addBankBalance(amt)
-            state[pid] = TOPIC.NONE
-            return true, "You cannot transfer money to this account."
-        end
-        db.query(string.format("INSERT INTO `guild_transactions` (`guild_id`,`player_associated`,`type`,`balance`,`time`) VALUES (%d,%d,'WITHDRAW',%d,%d)", guild:getId(), player:getGuid(), amt, os.time()))
         target[pid] = nil; state[pid] = TOPIC.NONE
         return true, "You have transferred " .. amt .. " gold to " .. t.name .. "."
     end

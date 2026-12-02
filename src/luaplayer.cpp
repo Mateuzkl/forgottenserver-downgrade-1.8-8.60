@@ -3241,8 +3241,12 @@ int luaPlayerDrainAsyncSave(lua_State* L)
 	const uint32_t guid = player->getGUID();
 
 	// Releases the registry ref even if the dispatcher drops the task unrun (stopped).
+	// Sole owner of the registry ref: non-copyable so no temporary can release it early.
 	struct CallbackRef
 	{
+		explicit CallbackRef(int32_t r) : ref(r) {}
+		CallbackRef(const CallbackRef&) = delete;
+		CallbackRef& operator=(const CallbackRef&) = delete;
 		int32_t ref;
 		~CallbackRef()
 		{
@@ -3253,7 +3257,7 @@ int luaPlayerDrainAsyncSave(lua_State* L)
 			}
 		}
 	};
-	auto holder = std::make_shared<CallbackRef>(CallbackRef{cbRef});
+	auto holder = std::make_shared<CallbackRef>(cbRef);
 
 	g_saveManager.drainPlayerFlushAsync(guid,
 		[holder](bool success) {

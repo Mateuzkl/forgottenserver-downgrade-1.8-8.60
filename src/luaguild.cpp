@@ -239,6 +239,19 @@ int luaGuildWithdrawToPlayer(lua_State* L)
 	return 1;
 }
 
+int luaGuildTransferToPlayerBank(lua_State* L)
+{
+	// guild:transferToPlayerBank(targetGuid, amount, actorGuid) -- guild debit + recipient bank credit, one commit
+	const auto& guild = getSharedPtr<Guild>(L, 1);
+	if (guild) {
+		pushBoolean(L, guild->transferToPlayerBank(getInteger<uint32_t>(L, 2), getInteger<uint64_t>(L, 3),
+		                                           getInteger<uint32_t>(L, 4, 0)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
 int luaGuildTransferBankBalanceTo(lua_State* L)
 {
 	// guild:transferBankBalanceTo(targetGuild | targetGuildId, amount, playerGuid)
@@ -345,6 +358,7 @@ void LuaScriptInterface::registerGuild()
 	registerMethod("Guild", "depositCashFromPlayer", luaGuildDepositCashFromPlayer);
 	registerMethod("Guild", "withdrawToPlayer", luaGuildWithdrawToPlayer);
 	registerMethod("Guild", "transferBankBalanceTo", luaGuildTransferBankBalanceTo);
+	registerMethod("Guild", "transferToPlayerBank", luaGuildTransferToPlayerBank);
 	registerMethod("Guild", "setOwnerGUID", luaGuildSetOwnerGUID);
 	registerMethod("Guild", "isBankBalanceBlocked", luaGuildIsBankBalanceBlocked);
 	registerMethod("Guild", "getOwnerGUID", luaGuildGetOwnerGUID);

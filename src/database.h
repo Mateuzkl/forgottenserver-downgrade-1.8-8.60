@@ -178,12 +178,18 @@ private:
 		bool inTransaction = false;
 		// True when the last executeQuery lost the connection after sending a non-retried write.
 		bool lastIndeterminate = false;
+		// The connection died inside an open transaction: the server rolls it back, so every
+		// further statement of that transaction is refused until commit()/rollback() discards it.
+		bool connectionBroken = false;
 		std::chrono::steady_clock::time_point lastUsed{};
 		// Circuit breaker: no new connection attempt before this instant after a failure.
 		std::chrono::steady_clock::time_point nextReconnectAttempt{};
 	};
 
 	ConnectionContext& getContext() const;
+	// Drops a handle whose connection died so the next statement reconnects immediately
+	// instead of failing (and being reported as indeterminate) on the dead socket.
+	void resetBrokenConnection(ConnectionContext& ctx) const;
 	bool establishConnection(ConnectionContext& ctx, bool retryIfError, bool logConnectionError = true) const;
 	void setLastConnectionError(ConnectionError error) const;
 	/**

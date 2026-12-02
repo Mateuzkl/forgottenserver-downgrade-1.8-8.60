@@ -37,6 +37,7 @@ void SaveManager::saveWorldState(uint32_t& failures)
 	}
 
 	// Save KV store
+	shutdownWatchdogBeat();
 	if (!KVStore::getInstance().saveAll()) {
 		++failures;
 		LOG_ERROR("[SaveManager] Failed to save KV store.");
@@ -46,6 +47,7 @@ void SaveManager::saveWorldState(uint32_t& failures)
 	const auto mapStart = std::chrono::steady_clock::now();
 	bool mapSaved = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {
+		shutdownWatchdogBeat(); // map serialization also reports progress per house
 		if (IOMapSerialize::saveHouseInfo() && IOMapSerialize::saveHouseItems()) {
 			mapSaved = true;
 			break;
@@ -764,6 +766,7 @@ void SaveManager::saveMapAsync()
 
 	bool mapSaved = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {
+		shutdownWatchdogBeat(); // map serialization also reports progress per house
 		if (IOMapSerialize::saveHouseInfo() && IOMapSerialize::saveHouseItems()) {
 			mapSaved = true;
 			break;
