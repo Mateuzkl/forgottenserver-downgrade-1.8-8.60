@@ -7,6 +7,7 @@
 
 #include "bed.h"
 #include "configmanager.h"
+#include "depotlocker.h"
 #include "game.h"
 #include "iologindata.h"
 #include "iomapserialize.h"
@@ -777,15 +778,24 @@ HouseItemMoves::Change HouseItemMoves::record(const std::shared_ptr<Item>& item)
 {
 	Cylinder* source = item->getParent();
 	std::shared_ptr<Thing> sourceRef;
-	if (auto* container = source->getItem()) {
-		sourceRef = container->weak_from_this().lock();
+	std::shared_ptr<Tile> sourceTile;
+	if (auto* sourceItem = source->getItem()) {
+		sourceRef = sourceItem->weak_from_this().lock();
+		if (sourceItem->getContainer()) {
+			const auto* topParent = sourceItem->getTopParent();
+			if (topParent && !topParent->getCreature() && !dynamic_cast<const DepotLocker*>(topParent)) {
+				if (auto* tile = dynamic_cast<Tile*>(topParent->getParent())) {
+					sourceTile = tile->weak_from_this().lock();
+				}
+			}
+		}
 	} else if (auto* creature = source->getCreature()) {
 		sourceRef = creature->weak_from_this().lock();
 	} else if (auto* tile = dynamic_cast<Tile*>(source)) {
 		sourceRef = tile->weak_from_this().lock();
 	}
 	return {item, item, std::move(sourceRef), source, source->getThingIndex(item.get()),
-	        item->getInstanceID(), item->getID(), item->getSubType()};
+	        item->getInstanceID(), item->getID(), item->getSubType(), false, false, std::move(sourceTile)};
 }
 
 ReturnValue HouseItemMoves::move(Item* item, Cylinder* destination, uint32_t flags, Item* tradeItem)
@@ -866,7 +876,13 @@ void HouseItemMoves::commit()
 		const auto instanceId = item->getInstanceID();
 		if (change.source) {
 			item->setInstanceID(change.instanceId);
-			change.source->postRemoveNotification(item, destination, change.index);
+			// The source container may now be in the depot. Notify the tile it
+			// would have reached before the items were moved.
+			if (change.sourceTile) {
+				change.sourceTile->postRemoveNotification(item, destination, change.index, LINK_NEAR);
+			} else {
+				change.source->postRemoveNotification(item, destination, change.index);
+			}
 			if (item->getParent() == destination && item->getInstanceID() == change.instanceId) {
 				item->setInstanceID(instanceId);
 			}

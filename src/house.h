@@ -38,6 +38,7 @@ private:
 		uint16_t subtype;
 		bool notify = false;
 		bool moved = false;
+		std::shared_ptr<Tile> sourceTile{};
 	};
 	Change record(const std::shared_ptr<Item>& item) const;
 	std::vector<Change> changes;
