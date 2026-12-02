@@ -4,6 +4,8 @@
 #include "otpch.h"
 
 #include <limits>
+#include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "game.h"
@@ -1038,10 +1040,18 @@ void Game::setGameState(GameState_t newState)
 
 			// Shutdown work (kicks, save, drain) runs inside the reactor loop, so the watchdog must start here
 			// rather than after runLoop() returns. Detached: it dies with the process on a normal exit.
+			// Progress-based: only fires after 120 s without any shutdown step (kick, save, drain) reporting a beat,
+			// so a slow but advancing save is never killed mid-commit. Uses only static atomics (detached-safe).
+			shutdownWatchdogBeat();
 			std::thread([]() {
-				std::this_thread::sleep_for(std::chrono::seconds(90));
-				LOG_ERROR("[Watchdog] Shutdown sequence exceeded 90 seconds. Forcing termination.");
-				std::_Exit(EXIT_FAILURE);
+				constexpr int64_t stallLimitMs = 120'000;
+				while (true) {
+					std::this_thread::sleep_for(std::chrono::seconds(1));
+					if (shutdownWatchdogNowMs() - shutdownWatchdogLastBeatMs() >= stallLimitMs) {
+						LOG_ERROR("[Watchdog] Shutdown made no progress for 120 seconds. Forcing termination.");
+						std::_Exit(EXIT_FAILURE);
+					}
+				}
 			}).detach();
 
 			saveGlobalEvents();
@@ -1070,7 +1080,9 @@ void Game::setGameState(GameState_t newState)
 						stalled = 0;
 					}
 					lastCount = onlinePlayers.size();
+					shutdownWatchdogBeat();
 					onlinePlayers.front()->kickPlayer(true);
+					shutdownWatchdogBeat();
 				}
 			}
 			LOG_INFO(">> All players kicked.");
@@ -1187,12 +1199,16 @@ bool Game::saveGameState(bool crash, std::string_view reason, bool notifyGlobalE
 	} else if (gameState == GAME_STATE_CLOSED) {
 		reason = "scheduled-close";
 	}
+	shutdownWatchdogBeat();
 	const bool started = g_saveManager.saveAll(reason, mandatory);
+	shutdownWatchdogBeat();
 	g_databaseTasks.flush();
+	shutdownWatchdogBeat();
 	if (gameState == GAME_STATE_SHUTDOWN || crash) {
 		if (!g_saveManager.drainForShutdown()) {
 			LOG_CRITICAL("[Game] Final player flush incomplete; unresolved WAL must be recovered before login.");
 		}
+		shutdownWatchdogBeat();
 	}
 
 	if (crash && savedCount > 0) {
@@ -8578,6 +8594,17 @@ void Game::setWorldTime(int16_t time)
 	worldTimeOffset = (time - baseTime) % 1440;
 	updateWorldTime();
 }
+
+namespace {
+std::atomic<int64_t> g_shutdownHeartbeatMs{0};
+}
+
+int64_t shutdownWatchdogNowMs() noexcept
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+int64_t shutdownWatchdogLastBeatMs() noexcept { return g_shutdownHeartbeatMs.load(std::memory_order_relaxed); }
+void shutdownWatchdogBeat() noexcept { g_shutdownHeartbeatMs.store(shutdownWatchdogNowMs(), std::memory_order_relaxed); }
 
 void Game::shutdown()
 {

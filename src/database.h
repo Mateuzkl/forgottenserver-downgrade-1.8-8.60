@@ -131,6 +131,8 @@ public:
 	uint64_t getMaxPacketSize() const;
 
 	unsigned int getLastErrno() const { return getContext().lastErrno; }
+	/** True if the last executeQuery on this thread lost the connection after sending a non-retried write. */
+	bool lastFailureIndeterminate() const { return getContext().lastIndeterminate; }
 
 	uint64_t getAffectedRows() const;
 
@@ -174,6 +176,9 @@ private:
 		uint64_t maxPacketSize = 1048576;
 		unsigned int lastErrno = 0;
 		bool inTransaction = false;
+		// True when the last executeQuery lost the connection after sending a non-retried write.
+		bool lastIndeterminate = false;
+		std::chrono::steady_clock::time_point lastUsed{};
 		// Circuit breaker: no new connection attempt before this instant after a failure.
 		std::chrono::steady_clock::time_point nextReconnectAttempt{};
 	};

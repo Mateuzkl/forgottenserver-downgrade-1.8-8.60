@@ -448,8 +448,7 @@ function transferYes:callback(npc, player, message, handler)
             state[pid] = TOPIC.NONE
             return true, "Your guild account cannot afford this transfer."
         end
-        local tGuild = Guild(t.name)
-        if not tGuild or not guild:transferBankBalanceTo(tGuild, amt, player:getGuid()) then
+        if not t.id or not guild:transferBankBalanceTo(t.id, amt, player:getGuid()) then
             state[pid] = TOPIC.NONE
             return true, "The guild bank is temporarily unavailable."
         end
@@ -465,7 +464,7 @@ function transferYes:callback(npc, player, message, handler)
             state[pid] = TOPIC.NONE
             return true, "The guild bank is temporarily unavailable."
         end
-        if not player:transferMoneyTo(t, amt) then
+        if not Player.creditBankByGuid(t.guid, amt) then
             guild:addBankBalance(amt)
             state[pid] = TOPIC.NONE
             return true, "You cannot transfer money to this account."

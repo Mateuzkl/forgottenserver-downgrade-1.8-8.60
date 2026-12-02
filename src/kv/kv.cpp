@@ -7,6 +7,8 @@
 #include "logger.h"
 #include "thread_pool.h"
 #include <fmt/format.h>
+#include <string_view>
+#include <unordered_map>
 
 int64_t KV::lastTimestamp_ = 0;
 uint64_t KV::counter_ = 0;
@@ -202,9 +204,15 @@ void KVStore::flush() {
 				store_.erase(it);
 			}
 		}
-		std::erase_if(pendingEvictions_, [&snapshot](const auto &pending) {
-			for (const auto &[k, v] : snapshot) {
-				if (k == pending.first && v == pending.second) {
+		std::unordered_multimap<std::string_view, const ValueWrapper *> savedByKey;
+		savedByKey.reserve(snapshot.size());
+		for (const auto &[k, v] : snapshot) {
+			savedByKey.emplace(std::string_view{k}, &v);
+		}
+		std::erase_if(pendingEvictions_, [&savedByKey](const auto &pending) {
+			auto range = savedByKey.equal_range(std::string_view{pending.first});
+			for (auto it = range.first; it != range.second; ++it) {
+				if (*it->second == pending.second) {
 					return true;
 				}
 			}

@@ -2247,6 +2247,38 @@ int luaPlayerRemoveMoney(lua_State* L)
 	return 1;
 }
 
+int luaPlayerTransferBankToOffline(lua_State* L)
+{
+	// player:transferBankToOffline(targetGuid, amount) -- atomic: sender debit + offline target credit
+	Player* player = getUserdata<Player>(L, 1);
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto targetGuid = getInteger<uint32_t>(L, 2);
+	const auto amount = getInteger<uint64_t>(L, 3);
+	const uint64_t balance = player->getBankBalance();
+	if (amount == 0 || targetGuid == 0 || targetGuid == player->getGUID() || balance < amount ||
+	    g_game.getPlayerByGUID(targetGuid) || g_saveManager.isPlayerPersistenceBusy(targetGuid) ||
+	    !g_saveManager.canSavePlayersSync({player})) {
+		pushBoolean(L, false);
+		return 1;
+	}
+
+	Database& db = Database::getInstance();
+	player->setBankBalance(balance - amount);
+	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `players` SET `balance` = `balance` + {} WHERE `id` = {}", amount, targetGuid)) &&
+		       db.getAffectedRows() == 1;
+	});
+	if (result == SaveManager::AtomicSaveResult::Failed) {
+		player->setBankBalance(balance);
+	}
+	// Indeterminate: the commit may have happened, never refund
+	pushBoolean(L, result == SaveManager::AtomicSaveResult::Committed);
+	return 1;
+}
+
 int luaPlayerShowTextDialog(lua_State* L)
 {
 	// player:showTextDialog(id or name or userdata[, text[, canWrite[, length]]])
@@ -5154,6 +5186,7 @@ void LuaScriptInterface::registerPlayer()
 	registerMethod("Player", "getMoney", luaPlayerGetMoney);
 	registerMethod("Player", "addMoney", luaPlayerAddMoney);
 	registerMethod("Player", "removeMoney", luaPlayerRemoveMoney);
+	registerMethod("Player", "transferBankToOffline", luaPlayerTransferBankToOffline);
 
 	registerMethod("Player", "showTextDialog", luaPlayerShowTextDialog);
 

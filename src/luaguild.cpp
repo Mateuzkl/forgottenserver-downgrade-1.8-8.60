@@ -213,6 +213,19 @@ int luaGuildDepositFromPlayer(lua_State* L)
 	return 1;
 }
 
+int luaGuildDepositCashFromPlayer(lua_State* L)
+{
+	// guild:depositCashFromPlayer(player, amount) -- atomically removes carried money and credits the guild bank
+	const auto& guild = getSharedPtr<Guild>(L, 1);
+	Player* player = getPlayer(L, 2);
+	if (guild && player) {
+		pushBoolean(L, guild->depositCashFromPlayer(player, getInteger<uint64_t>(L, 3)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
 int luaGuildWithdrawToPlayer(lua_State* L)
 {
 	// guild:withdrawToPlayer(player, amount)
@@ -228,8 +241,13 @@ int luaGuildWithdrawToPlayer(lua_State* L)
 
 int luaGuildTransferBankBalanceTo(lua_State* L)
 {
-	// guild:transferBankBalanceTo(targetGuild, amount, playerGuid)
+	// guild:transferBankBalanceTo(targetGuild | targetGuildId, amount, playerGuid)
 	const auto& guild = getSharedPtr<Guild>(L, 1);
+	if (guild && lua_isinteger(L, 2)) {
+		pushBoolean(L, guild->transferBankBalanceToId(getInteger<uint32_t>(L, 2), getInteger<uint64_t>(L, 3),
+		                                              getInteger<uint32_t>(L, 4, 0)));
+		return 1;
+	}
 	const auto& target = getSharedPtr<Guild>(L, 2);
 	if (guild && target) {
 		pushBoolean(L, guild->transferBankBalanceTo(*target, getInteger<uint64_t>(L, 3), getInteger<uint32_t>(L, 4, 0)));
@@ -324,6 +342,7 @@ void LuaScriptInterface::registerGuild()
 	registerMethod("Guild", "addBankBalance", luaGuildAddBankBalance);
 	registerMethod("Guild", "removeBankBalance", luaGuildRemoveBankBalance);
 	registerMethod("Guild", "depositFromPlayer", luaGuildDepositFromPlayer);
+	registerMethod("Guild", "depositCashFromPlayer", luaGuildDepositCashFromPlayer);
 	registerMethod("Guild", "withdrawToPlayer", luaGuildWithdrawToPlayer);
 	registerMethod("Guild", "transferBankBalanceTo", luaGuildTransferBankBalanceTo);
 	registerMethod("Guild", "setOwnerGUID", luaGuildSetOwnerGUID);

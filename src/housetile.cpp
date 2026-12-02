@@ -80,7 +80,7 @@ ReturnValue HouseTile::queryAdd(int32_t index, const Thing& thing, uint32_t coun
 	}
 
 	// Commit outcome unknown: freeze item movement so nothing diverges from the DB.
-	if (thing.getItem() && house->isPersistenceBlocked()) {
+	if (thing.getItem() && actor && house->isPersistenceBlocked()) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
@@ -159,7 +159,7 @@ ReturnValue HouseTile::queryRemove(const Thing& thing, uint32_t count, uint32_t 
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
-	if (const auto blockedHouse = getHouse(); blockedHouse && blockedHouse->isPersistenceBlocked()) {
+	if (const auto blockedHouse = getHouse(); actor && blockedHouse && blockedHouse->isPersistenceBlocked()) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 

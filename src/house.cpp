@@ -919,8 +919,8 @@ bool House::transferToDepot(Player* player, HouseItemMoves* moves) const
 							continue;
 						}
 						auto processedChild = child;
-						// A wrappable pickupable container keeps its contents: move it whole instead of wrapping.
-						if (child->getContainer() && child->isPickupable() && child->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
+						// Any pickupable child container keeps its contents: move it whole so the parent can be wrapped.
+						if (child->getContainer() && child->isPickupable()) {
 							if (!move(child.get())) {
 								return false;
 							}

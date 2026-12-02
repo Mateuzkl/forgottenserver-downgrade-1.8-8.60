@@ -1661,6 +1661,8 @@ void Lua::pushReflect(lua_State* L, const Reflect& reflect)
  * The function mutates the interface's lua_State by creating globals, registering C functions,
  * and storing metatables/references used by script execution and scheduled timer events.
  */
+static int luaGameIsPlayerPersistenceBusy(lua_State* L);
+
 void LuaScriptInterface::registerFunctions()
 {
 	// doPlayerAddItem(uid, itemid, <optional: default: 1> count/subtype)

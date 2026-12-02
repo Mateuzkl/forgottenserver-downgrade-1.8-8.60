@@ -262,6 +262,7 @@ bool SaveManager::drainForShutdown()
 			return false;
 		}
 		onPlayerFlushed(guid, active.completion.get(), active.save);
+		shutdownWatchdogBeat();
 	}
 	const bool complete = pendingFlushes.empty() && failedRecoveryGuids.empty();
 	LOG_INFO(fmt::format("[SaveManager] shutdown_drain={} pending={} quarantined={}",

@@ -254,7 +254,10 @@ static bool isReadOnlyStatement(std::string_view query)
 		}
 		return true;
 	};
-	return startsWith("SELECT") || startsWith("SHOW") || startsWith("DESCRIBE") || startsWith("EXPLAIN");
+	// Also covers session/transaction-control statements, which are safe to re-run on a fresh connection
+	// when issued outside a transaction (nothing is applied that could be duplicated).
+	return startsWith("SELECT") || startsWith("SHOW") || startsWith("DESCRIBE") || startsWith("EXPLAIN") ||
+	       startsWith("START TRANSACTION") || startsWith("BEGIN") || startsWith("ROLLBACK") || startsWith("SET ");
 }
 
 static bool isValidSqlIdentifier(std::string_view identifier)
@@ -437,6 +440,21 @@ bool Database::reconnect(ConnectionContext& ctx) const
 bool Database::ensureConnected(ConnectionContext& ctx) const
 {
 	if (ctx.handle) {
+		const auto now = std::chrono::steady_clock::now();
+		// Detect a connection silently dropped by wait_timeout BEFORE sending DML on it.
+		if (!ctx.inTransaction && now - ctx.lastUsed > std::chrono::seconds(30)) {
+			if (mysql_ping(ctx.handle.get()) != 0) {
+				LOG_WARN(">> Database: idle connection is dead, reconnecting before use.");
+				ctx.handle.reset();
+				if (establishConnection(ctx, false)) {
+					ctx.nextReconnectAttempt = {};
+				} else {
+					ctx.nextReconnectAttempt = now + RECONNECT_BACKOFF;
+					return false;
+				}
+			}
+		}
+		ctx.lastUsed = now;
 		return true;
 	}
 	if (std::chrono::steady_clock::now() < ctx.nextReconnectAttempt) {
@@ -474,6 +492,7 @@ bool Database::beginTransaction()
 {
 	ConnectionContext& ctx = getContext();
 	ctx.lastErrno = 0;
+	ctx.lastIndeterminate = false;
 	const bool result = executeQuery("START TRANSACTION");
 	if (result) {
 		ctx.inTransaction = true;
@@ -523,6 +542,7 @@ bool Database::executeQuery(std::string_view query)
 	}
 
 	ConnectionContext& ctx = getContext();
+	ctx.lastIndeterminate = false;
 	if (!ensureConnected(ctx)) {
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
@@ -532,6 +552,7 @@ bool Database::executeQuery(std::string_view query)
 	auto time_point = std::chrono::steady_clock::now();
 #endif
 
+	ctx.lastIndeterminate = false;
 	bool success = ::executeQuery(ctx.handle, query, false);
 
 	if (!success) {
@@ -539,6 +560,7 @@ bool Database::executeQuery(std::string_view query)
 		ctx.lastErrno = mysqlError;
 		if (!ctx.inTransaction && isLostConnectionError(mysqlError)) {
 			if (!isReadOnlyStatement(query)) {
+				ctx.lastIndeterminate = true;
 				// The statement may have been applied before the connection dropped; re-running
 				// non-idempotent DML could apply it twice. Restore the connection, report failure.
 				LOG_ERROR(fmt::format(">> Database: connection lost (error {}) during a write; outcome is INDETERMINATE and the statement was NOT retried.", mysqlError));

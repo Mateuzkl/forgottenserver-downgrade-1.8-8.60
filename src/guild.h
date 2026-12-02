@@ -42,6 +42,8 @@ public:
 	bool addBankBalance(uint64_t amount);
 	bool removeBankBalance(uint64_t amount);
 	bool depositFromPlayer(Player* player, uint64_t amount);
+	bool depositCashFromPlayer(Player* player, uint64_t amount);
+	bool transferBankBalanceToId(uint32_t targetId, uint64_t amount, uint32_t playerGuid);
 	bool withdrawToPlayer(Player* player, uint64_t amount);
 	bool transferBankBalanceTo(Guild& target, uint64_t amount, uint32_t playerGuid);
 	void refreshBankBalance();
