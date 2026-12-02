@@ -66,6 +66,7 @@ public:
 		std::unordered_set<uint16_t> snapshotModifiedBestiaryRaceIds;
 		// Executed in the same commit as the snapshot; matches this WAL generation.
 		std::string walClearQuery;
+		uint64_t supplyStashRevision = 0;
 	};
 	enum class FlushResult { Failed, Committed, Indeterminate };
 	static FlushResult flushPlayerSaveChecked(const PlayerSaveSnapshot& snapshot);

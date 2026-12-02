@@ -9,6 +9,7 @@
 #include "logger.h"
 #include <fmt/format.h>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -130,6 +131,8 @@ public:
 	uint64_t getMaxPacketSize() const;
 
 	unsigned int getLastErrno() const { return getContext().lastErrno; }
+	/** True if the last executeQuery on this thread lost the connection after sending a non-retried write. */
+	bool lastFailureIndeterminate() const { return getContext().lastIndeterminate; }
 
 	uint64_t getAffectedRows() const;
 
@@ -173,9 +176,20 @@ private:
 		uint64_t maxPacketSize = 1048576;
 		unsigned int lastErrno = 0;
 		bool inTransaction = false;
+		// True when the last executeQuery lost the connection after sending a non-retried write.
+		bool lastIndeterminate = false;
+		// The connection died inside an open transaction: the server rolls it back, so every
+		// further statement of that transaction is refused until commit()/rollback() discards it.
+		bool connectionBroken = false;
+		std::chrono::steady_clock::time_point lastUsed{};
+		// Circuit breaker: no new connection attempt before this instant after a failure.
+		std::chrono::steady_clock::time_point nextReconnectAttempt{};
 	};
 
 	ConnectionContext& getContext() const;
+	// Drops a handle whose connection died so the next statement reconnects immediately
+	// instead of failing (and being reported as indeterminate) on the dead socket.
+	void resetBrokenConnection(ConnectionContext& ctx) const;
 	bool establishConnection(ConnectionContext& ctx, bool retryIfError, bool logConnectionError = true) const;
 	void setLastConnectionError(ConnectionError error) const;
 	/**
@@ -184,6 +198,8 @@ private:
 	 * @return true on successful reconnect, false on error.
 	 */
 	bool reconnect(ConnectionContext& ctx) const;
+	/** Returns true if ctx has a live handle, re-establishing it (rate limited) when it is null. */
+	bool ensureConnected(ConnectionContext& ctx) const;
 
 	mutable std::optional<ConnectionParams> connectionParams;
 	mutable std::mutex connectionsMutex;
@@ -329,6 +345,7 @@ public:
 		}
 
 		if (!Database::getInstance().commit()) {
+			state = STATE_NO_START; // Database::commit closes or rolls back the original context.
 			return false;
 		}
 

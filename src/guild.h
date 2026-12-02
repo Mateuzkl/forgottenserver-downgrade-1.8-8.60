@@ -4,6 +4,8 @@
 #ifndef FS_GUILD_H
 #define FS_GUILD_H
 
+#include <optional>
+
 class Player;
 
 using GuildWarVector = std::vector<uint32_t>;
@@ -37,8 +39,19 @@ public:
 	uint32_t getMemberCount() const { return memberCount; }
 	void setMemberCount(uint32_t count) { memberCount = count; }
 
-	uint64_t getBankBalance() const { return bankBalance; }
-	void setBankBalance(uint64_t balance);
+	uint64_t getBankBalance() const;
+	bool transferLeadership(Player& leader, uint32_t targetGuid);
+	// Atomic delta operations (never write an absolute value from the RAM cache)
+	bool addBankBalance(uint64_t amount);
+	bool removeBankBalance(uint64_t amount);
+	bool depositFromPlayer(Player* player, uint64_t amount);
+	bool depositCashFromPlayer(Player* player, uint64_t amount);
+	bool transferBankBalanceToId(uint32_t targetId, uint64_t amount, uint32_t playerGuid);
+	bool withdrawToPlayer(Player* player, uint64_t amount, uint32_t actorGuid = 0);
+	// Guild debit + recipient bank credit (online or offline) in one commit.
+	bool transferToPlayerBank(uint32_t targetGuid, uint64_t amount, uint32_t actorGuid);
+	bool transferBankBalanceTo(Guild& target, uint64_t amount, uint32_t playerGuid);
+	void refreshBankBalance() const;
 	void loadBankBalance(uint64_t balance) { bankBalance = balance; }
 
 	uint32_t getHouseId() const { return houseId; }
@@ -64,7 +77,7 @@ private:
 	std::string motd;
 	uint32_t id;
 	uint32_t memberCount = 0;
-	uint64_t bankBalance = 0;
+	mutable std::optional<uint64_t> bankBalance;
 	uint32_t ownerGUID = 0;
 	uint32_t houseId = 0;
 };
@@ -72,6 +85,8 @@ private:
 using Guild_ptr = std::shared_ptr<Guild>;
 
 namespace IOGuild {
+void blockBankBalance(uint32_t guildId);
+bool isBankBalanceBlocked(uint32_t guildId);
 Guild_ptr loadGuild(uint32_t guildId);
 uint32_t getGuildIdByName(std::string_view name);
 std::string getGuildNameById(uint32_t id);

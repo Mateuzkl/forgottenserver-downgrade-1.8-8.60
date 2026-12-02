@@ -178,13 +178,138 @@ int luaGuildGetBankBalance(lua_State* L)
 	return 1;
 }
 
-int luaGuildSetBankBalance(lua_State* L)
+uint64_t getGuildBankAmount(lua_State* L, int index)
 {
-	// guild:setBankBalance(balance)
+	if (!lua_isinteger(L, index)) {
+		return 0;
+	}
+	const auto amount = lua_tointeger(L, index);
+	return amount > 0 ? static_cast<uint64_t>(amount) : 0;
+}
+
+int luaGuildAddBankBalance(lua_State* L)
+{
+	// guild:addBankBalance(amount)
+	if (const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr) {
+		pushBoolean(L, guild->addBankBalance(getGuildBankAmount(L, 2)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildRemoveBankBalance(lua_State* L)
+{
+	// guild:removeBankBalance(amount)
+	if (const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr) {
+		pushBoolean(L, guild->removeBankBalance(getGuildBankAmount(L, 2)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildDepositFromPlayer(lua_State* L)
+{
+	// guild:depositFromPlayer(player, amount)
+	const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr;
+	Player* player = !isUserdata(L, 2) || isType<Player>(L, 2) ? getPlayer(L, 2) : nullptr;
+	if (guild && player) {
+		pushBoolean(L, guild->depositFromPlayer(player, getGuildBankAmount(L, 3)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildDepositCashFromPlayer(lua_State* L)
+{
+	// guild:depositCashFromPlayer(player, amount) -- atomically removes carried money and credits the guild bank
+	const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr;
+	Player* player = !isUserdata(L, 2) || isType<Player>(L, 2) ? getPlayer(L, 2) : nullptr;
+	if (guild && player) {
+		pushBoolean(L, guild->depositCashFromPlayer(player, getGuildBankAmount(L, 3)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildWithdrawToPlayer(lua_State* L)
+{
+	// guild:withdrawToPlayer(player, amount)
+	const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr;
+	Player* player = !isUserdata(L, 2) || isType<Player>(L, 2) ? getPlayer(L, 2) : nullptr;
+	if (guild && player) {
+		pushBoolean(L, guild->withdrawToPlayer(player, getGuildBankAmount(L, 3)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildTransferToPlayerBank(lua_State* L)
+{
+	// guild:transferToPlayerBank(targetGuid, amount, actorGuid) -- guild debit + recipient bank credit, one commit
+	const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr;
+	if (guild) {
+		pushBoolean(L, guild->transferToPlayerBank(getInteger<uint32_t>(L, 2), getGuildBankAmount(L, 3),
+		                                           getInteger<uint32_t>(L, 4, 0)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildTransferBankBalanceTo(lua_State* L)
+{
+	// guild:transferBankBalanceTo(targetGuild | targetGuildId, amount, playerGuid)
+	const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr;
+	if (guild && lua_isinteger(L, 2)) {
+		pushBoolean(L, guild->transferBankBalanceToId(getInteger<uint32_t>(L, 2), getGuildBankAmount(L, 3),
+		                                              getInteger<uint32_t>(L, 4, 0)));
+		return 1;
+	}
+	if (!isType<Guild>(L, 2)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto& target = getSharedPtr<Guild>(L, 2);
+	if (guild && target) {
+		pushBoolean(L, guild->transferBankBalanceTo(*target, getGuildBankAmount(L, 3), getInteger<uint32_t>(L, 4, 0)));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildTransferLeadership(lua_State* L)
+{
+	const auto guild = isType<Guild>(L, 1) ? getSharedPtr<Guild>(L, 1) : nullptr;
+	auto* leader = isType<Player>(L, 2) ? getUserdata<Player>(L, 2) : nullptr;
+	pushBoolean(L, guild && leader && guild->transferLeadership(*leader, getInteger<uint32_t>(L, 3)));
+	return 1;
+}
+
+int luaGuildSetOwnerGUID(lua_State* L)
+{
+	// guild:setOwnerGUID(guid) -- RAM cache only, call after the DB ownerid update
 	if (const auto& guild = getSharedPtr<Guild>(L, 1)) {
-		uint64_t balance = getInteger<uint64_t>(L, 2);
-		guild->setBankBalance(balance);
+		guild->setOwnerGUID(getInteger<uint32_t>(L, 2));
 		pushBoolean(L, true);
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaGuildIsBankBalanceBlocked(lua_State* L)
+{
+	// guild:isBankBalanceBlocked() or Guild.isBankBalanceBlocked(id)
+	if (lua_type(L, 1) == LUA_TNUMBER) {
+		pushBoolean(L, IOGuild::isBankBalanceBlocked(getInteger<uint32_t>(L, 1)));
+	} else if (const auto& guild = getSharedPtr<const Guild>(L, 1)) {
+		pushBoolean(L, IOGuild::isBankBalanceBlocked(guild->getId()));
 	} else {
 		lua_pushnil(L);
 	}
@@ -248,7 +373,16 @@ void LuaScriptInterface::registerGuild()
 	registerMethod("Guild", "setMotd", luaGuildSetMotd);
 
 	registerMethod("Guild", "getBankBalance", luaGuildGetBankBalance);
-	registerMethod("Guild", "setBankBalance", luaGuildSetBankBalance);
+	registerMethod("Guild", "addBankBalance", luaGuildAddBankBalance);
+	registerMethod("Guild", "removeBankBalance", luaGuildRemoveBankBalance);
+	registerMethod("Guild", "depositFromPlayer", luaGuildDepositFromPlayer);
+	registerMethod("Guild", "depositCashFromPlayer", luaGuildDepositCashFromPlayer);
+	registerMethod("Guild", "withdrawToPlayer", luaGuildWithdrawToPlayer);
+	registerMethod("Guild", "transferBankBalanceTo", luaGuildTransferBankBalanceTo);
+	registerMethod("Guild", "transferToPlayerBank", luaGuildTransferToPlayerBank);
+	registerMethod("Guild", "setOwnerGUID", luaGuildSetOwnerGUID);
+	registerMethod("Guild", "transferLeadership", luaGuildTransferLeadership);
+	registerMethod("Guild", "isBankBalanceBlocked", luaGuildIsBankBalanceBlocked);
 	registerMethod("Guild", "getOwnerGUID", luaGuildGetOwnerGUID);
 	registerMethod("Guild", "getHouseId", luaGuildGetHouseId);
 }

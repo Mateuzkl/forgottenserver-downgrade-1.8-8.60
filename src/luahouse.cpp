@@ -263,6 +263,56 @@ int luaHouseSetOwnerGuid(lua_State* L)
 	return 1;
 }
 
+int luaHousePurchaseGuildhall(lua_State* L)
+{
+	// house:purchaseGuildhall(player, price, receipt)
+	House* house = getSharedUserdata<House>(L, 1);
+	Player* buyer = getUserdata<Player>(L, 2);
+	const auto price = getInteger<uint64_t>(L, 3);
+	Item* receipt = isType<Item>(L, 4) ? getUserdata<Item>(L, 4) : nullptr;
+	const auto result = house ? house->purchaseGuildhall(buyer, price, receipt) : House::GuildhallPurchase::Failed;
+	switch (result) {
+		case House::GuildhallPurchase::GuildBank:
+			lua_pushliteral(L, "guild bank");
+			break;
+		case House::GuildhallPurchase::PersonalFunds:
+			lua_pushliteral(L, "your personal funds");
+			break;
+		case House::GuildhallPurchase::InsufficientFunds:
+			lua_pushliteral(L, "insufficient funds");
+			break;
+		case House::GuildhallPurchase::Indeterminate:
+			lua_pushliteral(L, "pending confirmation");
+			break;
+		default:
+			lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaHousePurchaseHouse(lua_State* L)
+{
+	// house:purchaseHouse(player, price)
+	House* house = getSharedUserdata<House>(L, 1);
+	Player* buyer = getUserdata<Player>(L, 2);
+	const auto price = getInteger<uint64_t>(L, 3);
+	const auto result = house ? house->purchaseHouse(buyer, price) : House::HousePurchase::Failed;
+	switch (result) {
+		case House::HousePurchase::Purchased:
+			lua_pushliteral(L, "purchased");
+			break;
+		case House::HousePurchase::InsufficientFunds:
+			lua_pushliteral(L, "insufficient funds");
+			break;
+		case House::HousePurchase::Indeterminate:
+			lua_pushliteral(L, "pending confirmation");
+			break;
+		default:
+			lua_pushnil(L);
+	}
+	return 1;
+}
+
 int luaHouseStartTrade(lua_State* L)
 {
 	// house:startTrade(player, tradePartner)
@@ -761,6 +811,8 @@ void LuaScriptInterface::registerHouse()
 	registerMethod("House", "getOwnerAccountId", luaHouseGetOwnerAccountId);
 	registerMethod("House", "getType", luaHouseGetType);
 	registerMethod("House", "getOwnerGuild", luaHouseGetOwnerGuild);
+	registerMethod("House", "purchaseGuildhall", luaHousePurchaseGuildhall);
+	registerMethod("House", "purchaseHouse", luaHousePurchaseHouse);
 	registerMethod("House", "startTrade", luaHouseStartTrade);
 
 	registerMethod("House", "getBeds", luaHouseGetBeds);

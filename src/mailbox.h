@@ -40,6 +40,7 @@ public:
 	                            cylinderlink_t link = LINK_OWNER) override;
 
 private:
+	friend class Game;
 	bool getReceiver(Item* item, std::string& receiver, std::string& townName) const;
 	bool sendItem(Item* item) const;
 

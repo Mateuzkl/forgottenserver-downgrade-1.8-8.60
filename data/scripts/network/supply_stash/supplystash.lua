@@ -10,7 +10,6 @@ local ACTION_WITHDRAW = 3
 local SUPPLY_STASH_MAX_UNIQUE_ITEMS = 1000
 local SUPPLY_STASH_MAX_WITHDRAW = 100000
 local SUPPLY_STASH_MAX_WITHDRAW_NON_STACKABLE = 100
-local SUPPLY_STACK_SIZE = 100
 local SUPPLY_STASH_DEPOT_BOX_FIRST = 1
 local SUPPLY_STASH_DEPOT_BOX_LAST = 15
 local SUPPLY_STASH_DETAILS_MARKER = 0x5354
@@ -56,9 +55,6 @@ for _, itemId in ipairs({
 	end
 end
 
--- Checks whether the given player is using OTClient network features.
--- @param player The player object (may be nil).
--- @return `true` if `player` exists and `player:isUsingOtClient()` is truthy, `false` otherwise.
 local function supportsCustomNetwork(player)
 	return player and player.isUsingOtClient and player:isUsingOtClient()
 end
@@ -343,14 +339,6 @@ local function isPristineSupplyItem(item)
 	return true
 end
 
-local function getSupplyItemAmount(item)
-	local itemType = getItemType(item:getId())
-	if itemType and itemType:isStackable() then
-		return math.max(1, tonumber(item:getCount()) or 0)
-	end
-	return 1
-end
-
 local function normalizeDepotId(depotId)
 	depotId = tonumber(depotId) or 0
 	if depotId < 0 then
@@ -459,30 +447,6 @@ local function sendStash(player)
 	return msg:sendToPlayer(player)
 end
 
--- Adds `amount` to the stored quantity for the given player's item and tier, creating a row if none exists.
--- @param player The player whose stash will be modified.
--- @param itemId The item type id to increment.
--- @param amount The amount to add to the stored quantity.
--- @param tier The item tier; values are clamped to the range 0..10.
--- @return The database query result on success, `false` on failure.
-local function addStoredAmount(player, itemId, amount, tier)
-	return Game.addSupplyStashAmount(player:getGuid(), itemId, amount, tier)
-end
-
--- Decrease the stored quantity for a specific item and tier in a player's supply stash.
--- @param player The player whose stash is modified.
--- @param itemId The item type id to decrement.
--- @param amount The quantity to subtract.
--- @param tier The item tier; coerced to an integer in the range 0..10.
--- @return The result of the database update query.
-local function removeStoredAmount(player, itemId, amount, tier)
-	return Game.removeSupplyStashAmount(player:getGuid(), itemId, amount, tier)
-end
-
-local function cleanupEmptyRows(player)
-	return Game.cleanupSupplyStash(player:getGuid())
-end
-
 local function collectSupplyItems(container, list)
 	for _, item in ipairs(container:getItems(false)) do
 		if item:isContainer() then
@@ -535,7 +499,7 @@ local function canAddUniqueTypes(player, amounts)
 end
 
 -- Stores all eligible supply items found in the player's depot boxes (1–15) and worn/backpack inventory into the player's supply stash.
--- Aggregates amounts by item ID and tier, validates capacity, persists amounts, removes the source items, and rolls back on any failure.
+-- Validates capacity, then records the stash change and source removals in the same player save.
 -- @param player The player whose items will be collected and stowed.
 -- @return `true` on completion (operation succeeds or is cancelled and the stash UI is refreshed).
 local function stowAll(player)
@@ -554,12 +518,7 @@ local function stowAll(player)
 		local itemId = item:getId()
 		local tier = getItemTier(item)
 		local key = itemId .. ":" .. tier
-		local entry = amounts[key]
-		if not entry then
-			entry = { itemId = itemId, tier = tier, amount = 0 }
-			amounts[key] = entry
-		end
-		entry.amount = entry.amount + getSupplyItemAmount(item)
+		amounts[key] = true
 	end
 
 	if not canAddUniqueTypes(player, amounts) then
@@ -568,44 +527,10 @@ local function stowAll(player)
 		return true
 	end
 
-	local addedAmounts = {}
-	for key, entry in pairs(amounts) do
-		if not addStoredAmount(player, entry.itemId, entry.amount, entry.tier) then
-			for _, addedEntry in pairs(addedAmounts) do
-				removeStoredAmount(player, addedEntry.itemId, addedEntry.amount, addedEntry.tier)
-			end
-			cleanupEmptyRows(player)
-			player:sendCancelMessage("Could not store these items in your supply stash.")
-			sendStash(player)
-			return true
-		end
-		addedAmounts[key] = entry
-	end
-
-	local remainingAmounts = {}
-	for key, entry in pairs(amounts) do
-		remainingAmounts[key] = { itemId = entry.itemId, tier = entry.tier, amount = entry.amount }
-	end
-
-	for _, item in ipairs(items) do
-		local itemId = item:getId()
-		local tier = getItemTier(item)
-		local key = itemId .. ":" .. tier
-		local amount = getSupplyItemAmount(item)
-		if not item:remove() then
-			for _, remainingEntry in pairs(remainingAmounts) do
-				if remainingEntry.amount > 0 then
-					removeStoredAmount(player, remainingEntry.itemId, remainingEntry.amount, remainingEntry.tier)
-				end
-			end
-			cleanupEmptyRows(player)
-			player:sendCancelMessage("Could not remove one of the items from its source.")
-			sendStash(player)
-			return true
-		end
-		if remainingAmounts[key] then
-			remainingAmounts[key].amount = (remainingAmounts[key].amount or 0) - amount
-		end
+	if Game.stowSupplyStash(player:getGuid(), items) ~= RETURNVALUE_NOERROR then
+		player:sendCancelMessage("Could not store these items in your supply stash.")
+		sendStash(player)
+		return true
 	end
 
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Supplies stowed.")
@@ -621,53 +546,6 @@ end
 local function canCarry(player, itemType, amount)
 	local weight = itemType:getWeight(amount)
 	return player:getFreeCapacity() >= weight
-end
-
--- Attempts to create and add the requested amount of the specified item (with an optional tier) to the player's inventory.
--- @param player The player who will receive the items.
--- @param itemId The numeric item type identifier to deliver.
--- @param amount The total quantity to deliver; stackable items may be split into multiple stacks.
--- @param tier The tier to apply to created items; values are clamped to the range 0..10.
--- @return `true` on success, `false` and an error message string on failure.
-local function deliverToPlayer(player, itemId, amount, tier)
-	local itemType = getItemType(itemId)
-	if not itemType then
-		return false, "This item does not exist."
-	end
-	if not canCarry(player, itemType, amount) then
-		return false, "You do not have enough capacity."
-	end
-
-	local createdItems = {}
-	local remaining = amount
-	tier = math.max(0, math.min(10, tonumber(tier) or 0))
-	local stackSize = itemType:isStackable() and math.max(1, itemType:getStackSize()) or 1
-	while remaining > 0 do
-		local count = itemType:isStackable() and math.min(remaining, stackSize, SUPPLY_STACK_SIZE) or 1
-		local item = Game.createItem(itemId, count)
-		if not item then
-			for _, created in ipairs(createdItems) do
-				created:remove()
-			end
-			return false, "Could not create item."
-		end
-
-		if tier > 0 and item.setTier then
-			item:setTier(tier)
-		end
-
-		createdItems[#createdItems + 1] = item
-		local ret = player:addItemEx(item, false)
-		if ret ~= RETURNVALUE_NOERROR then
-			for _, created in ipairs(createdItems) do
-				created:remove()
-			end
-			return false, "You do not have enough room."
-		end
-		remaining = remaining - count
-	end
-
-	return true
 end
 
 -- Withdraws a specified quantity of an item (optionally a tier) from the player's supply stash and delivers it to the player.
@@ -699,21 +577,18 @@ local function withdraw(player, itemId, amount, tier)
 		return true
 	end
 
-	if not removeStoredAmount(player, itemId, amount, tier) then
-		player:sendCancelMessage("You do not have enough items in your supply stash.")
+	if not canCarry(player, itemType, amount) then
+		player:sendCancelMessage("You do not have enough capacity.")
 		sendStash(player)
 		return true
 	end
 
-	local delivered, reason = deliverToPlayer(player, itemId, amount, tier)
-	if not delivered then
-		addStoredAmount(player, itemId, amount, tier)
-		player:sendCancelMessage(reason)
-		sendStash(player)
-		return true
+	local result = Game.withdrawSupplyStash(player:getGuid(), itemId, amount, tier)
+	if result == RETURNVALUE_NOTENOUGHROOM or result == RETURNVALUE_CONTAINERNOTENOUGHROOM then
+		player:sendCancelMessage("You do not have enough room.")
+	elseif result ~= RETURNVALUE_NOERROR then
+		player:sendCancelMessage("Could not complete the supply stash withdrawal.")
 	end
-
-	cleanupEmptyRows(player)
 	sendStash(player)
 	return true
 end

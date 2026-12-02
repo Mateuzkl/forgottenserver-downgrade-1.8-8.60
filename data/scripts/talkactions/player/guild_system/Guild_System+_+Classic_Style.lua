@@ -684,33 +684,11 @@ function transferLeadership.onSay(player, words, param, type)
     local targetId = result.getNumber(query, "id")
     result.free(query)
     
-    -- Get rank IDs
-    local leaderRankId = 0
-    local viceLeaderRankId = 0
-    
-    query = db.storeQuery("SELECT id FROM guild_ranks WHERE guild_id = " .. guild:getId() .. " AND level = 3")
-    if query then
-        leaderRankId = result.getNumber(query, "id")
-        result.free(query)
-    else
-        GuildUtils.sendMessage(player, "Error obtaining leader rank. Please try again.")
+    if not guild:transferLeadership(player, targetId) then
+        GuildUtils.sendMessage(player, "Guild leadership transfer could not be confirmed.")
         return false
     end
-    
-    query = db.storeQuery("SELECT id FROM guild_ranks WHERE guild_id = " .. guild:getId() .. " AND level = 2")
-    if query then
-        viceLeaderRankId = result.getNumber(query, "id")
-        result.free(query)
-    else
-        GuildUtils.sendMessage(player, "Error obtaining vice-leader rank. Please try again.")
-        return false
-    end
-    
-    -- Update leadership
-    db.query("UPDATE guild_membership SET rank_id = " .. viceLeaderRankId .. " WHERE player_id = " .. player:getGuid())
-    db.query("UPDATE guild_membership SET rank_id = " .. leaderRankId .. " WHERE player_id = " .. targetId)
-    db.query("UPDATE guilds SET ownerid = " .. targetId .. " WHERE id = " .. guild:getId())
-    
+
     GuildUtils.sendMessage(player, string.format("Guild leadership transferred to '%s'.", targetName))
     
     local targetPlayer = Player(targetName)

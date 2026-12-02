@@ -3,6 +3,11 @@
 
 #include "otpch.h"
 
+#include <limits>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #include "game.h"
 #include "spell_effect_source.h"
 
@@ -41,6 +46,7 @@
 #include "tools.h"
 #include "weapons.h"
 #include "logger.h"
+#include "mailbox.h"
 #include <fmt/format.h>
 #include <fmt/color.h>
 #include "luascript.h"
@@ -984,6 +990,13 @@ void Game::setGameState(GameState_t newState)
 		return;
 	}
 
+	if (newState == GAME_STATE_SHUTDOWN && isSavingGameState()) {
+		// Called from inside a save (e.g. an onSave global event). Running the shutdown sequence now would hit the
+		// reentrancy guard and skip the mandatory save/drain, so run it after the current save unwinds.
+		g_dispatcher.addTask([this]() { setGameState(GAME_STATE_SHUTDOWN); });
+		return;
+	}
+
 	gameState.store(newState, std::memory_order_release);
 	switch (newState) {
 		case GAME_STATE_INIT: {
@@ -1025,6 +1038,7 @@ void Game::setGameState(GameState_t newState)
 			startupProgress().update(5, 6, "storage");
 
 			phaseStart = std::chrono::steady_clock::now();
+			map.houses.settleAuctions();
 			g_globalEvents->startup();
 			logStartupPhase("global events", phaseStart);
 			startupProgress().update(6, 6, "global events");
@@ -1041,18 +1055,52 @@ void Game::setGameState(GameState_t newState)
 
 			LOG_INFO(">> Starting shutdown sequence...");
 
-			g_globalEvents->save();
+			// Shutdown work (kicks, save, drain) runs inside the reactor loop, so the watchdog must start here
+			// rather than after runLoop() returns. Detached: it dies with the process on a normal exit.
+			// Progress-based: only fires after 120 s without any shutdown step (kick, save, drain) reporting a beat,
+			// so a slow but advancing save is never killed mid-commit. Uses only static atomics (detached-safe).
+			shutdownWatchdogBeat();
+			std::thread([]() {
+				constexpr int64_t stallLimitMs = 120'000;
+				while (true) {
+					std::this_thread::sleep_for(std::chrono::seconds(1));
+					if (shutdownWatchdogNowMs() - shutdownWatchdogLastBeatMs() >= stallLimitMs) {
+						LOG_ERROR("[Watchdog] Shutdown made no progress for 120 seconds. Forcing termination.");
+						std::_Exit(EXIT_FAILURE);
+					}
+				}
+			}).detach();
+
+			saveGlobalEvents();
 			g_globalEvents->shutdown();
 			LOG_INFO(">> Global events saved and shutdown.");
 			g_echoRaidManager.cleanupAll();
 
 			// kick all players that are still online
-			while (true) {
-				auto onlinePlayers = getPlayers();
-				if (onlinePlayers.empty()) {
-					break;
+			{
+				size_t lastCount = std::numeric_limits<size_t>::max();
+				uint32_t stalled = 0;
+				while (true) {
+					auto onlinePlayers = getPlayers();
+					if (onlinePlayers.empty()) {
+						break;
+					}
+					if (onlinePlayers.size() >= lastCount) {
+						// kickPlayer did not remove anyone last round; bound the retries.
+						if (++stalled > onlinePlayers.size() * 3 + 10) {
+							LOG_ERROR(fmt::format(
+							    "[Game] Shutdown kick made no progress with {} player(s) online; continuing.",
+							    onlinePlayers.size()));
+							break;
+						}
+					} else {
+						stalled = 0;
+					}
+					lastCount = onlinePlayers.size();
+					shutdownWatchdogBeat();
+					onlinePlayers.front()->kickPlayer(true);
+					shutdownWatchdogBeat();
 				}
-				onlinePlayers.front()->kickPlayer(true);
 			}
 			LOG_INFO(">> All players kicked.");
 
@@ -1080,7 +1128,7 @@ void Game::setGameState(GameState_t newState)
 		}
 
 		case GAME_STATE_CLOSED: {
-			g_globalEvents->save();
+			saveGlobalEvents();
 
 			/* kick all players without the CanAlwaysLogin flag */
 			for (const auto& player : getPlayers()) {
@@ -1098,8 +1146,44 @@ void Game::setGameState(GameState_t newState)
 	}
 }
 
-void Game::saveGameState(bool crash /* = false */, std::string_view reason)
+void Game::saveGlobalEvents()
 {
+	if (saveGlobalEventsInProgress) {
+		return;
+	}
+	saveGlobalEventsInProgress = true;
+	struct SaveEventsGuard {
+		bool& active;
+		~SaveEventsGuard() { active = false; }
+	} guard{saveGlobalEventsInProgress};
+	g_globalEvents->save();
+}
+
+bool Game::saveGameState(bool crash, std::string_view reason, bool notifyGlobalEvents)
+{
+	if (!g_dispatcher.isDispatcherThread()) {
+		LOG_ERROR("[Game::saveGameState] Must be called on the dispatcher thread.");
+		return false;
+	}
+	if (saveGameStateInProgress || saveGlobalEventsInProgress) {
+		LOG_WARN("[Game::saveGameState] Reentrant saveGameState call ignored.");
+		return false;
+	}
+	if (!crash && gameState != GAME_STATE_SHUTDOWN && gameState != GAME_STATE_CLOSED && g_saveManager.isSaving()) {
+		// An async flush of the previous cycle is still pending: do not fire onSave without saving, and do not
+		// queue a silent second full cycle.
+		LOG_WARN(fmt::format("[Game::saveGameState] Save '{}' skipped: previous save still flushing.", reason));
+		return false;
+	}
+	saveGameStateInProgress = true;
+	struct SaveStateGuard {
+		bool& active;
+		~SaveStateGuard() { active = false; }
+	} saveGuard{saveGameStateInProgress};
+	if (notifyGlobalEvents) {
+		saveGlobalEvents();
+	}
+
 	AutoStat stat("Game::saveGameState", crash ? "crash" : "full");
 	if (gameState == GAME_STATE_NORMAL) {
 		setGameState(GAME_STATE_MAINTAIN);
@@ -1132,12 +1216,16 @@ void Game::saveGameState(bool crash /* = false */, std::string_view reason)
 	} else if (gameState == GAME_STATE_CLOSED) {
 		reason = "scheduled-close";
 	}
-	g_saveManager.saveAll(reason, mandatory);
+	shutdownWatchdogBeat();
+	const bool started = g_saveManager.saveAll(reason, mandatory);
+	shutdownWatchdogBeat();
 	g_databaseTasks.flush();
+	shutdownWatchdogBeat();
 	if (gameState == GAME_STATE_SHUTDOWN || crash) {
 		if (!g_saveManager.drainForShutdown()) {
 			LOG_CRITICAL("[Game] Final player flush incomplete; unresolved WAL must be recovered before login.");
 		}
+		shutdownWatchdogBeat();
 	}
 
 	if (crash && savedCount > 0) {
@@ -1147,6 +1235,7 @@ void Game::saveGameState(bool crash /* = false */, std::string_view reason)
 	if (gameState == GAME_STATE_MAINTAIN) {
 		setGameState(GAME_STATE_NORMAL);
 	}
+	return started;
 }
 
 bool Game::loadMainMap(std::string_view filename)
@@ -2531,7 +2620,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 	while ((subCylinder = toCylinder->queryDestination(index, *item, &toItem, flags,
 	                                                    destinationInstanceId)) != toCylinder) {
 		toCylinder = subCylinder;
-		flags = 0;
+		flags = hasBitSet(FLAG_MOVEWHOLE, flags) ? FLAG_MOVEWHOLE | FLAG_IGNOREAUTOSTACK : 0;
 		destinationInstanceId = getDestinationInstanceId(actorPlayer, toCylinder, sourceInstanceId);
 
 		// to prevent infinite loop
@@ -2612,8 +2701,9 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 	}
 
 	// check if we can add this item
+	const bool moveWhole = hasBitSet(FLAG_MOVEWHOLE, flags);
 	ReturnValue ret = toCylinder->queryAdd(index, *item, count, flags, actor);
-	if (ret == RETURNVALUE_NEEDEXCHANGE) {
+	if (ret == RETURNVALUE_NEEDEXCHANGE && !moveWhole) {
 		// Reward containers are read-only destinations. An equipment swap would
 		// otherwise move the currently equipped item back into the reward container.
 		if (isInsideRewardContainer(fromCylinder)) {
@@ -2681,11 +2771,16 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		return retMaxCount;
 	}
 
+	if (moveWhole && (count != item->getItemCount() || maxQueryCount < count ||
+	                  (item->isStackable() && toItem))) {
+		return retMaxCount != RETURNVALUE_NOERROR ? retMaxCount : RETURNVALUE_NOTENOUGHROOM;
+	}
+
 	uint32_t m;
-	if (item->isStackable()) {
+	if (item->isStackable() && !moveWhole) {
 		m = std::min<uint32_t>(count, maxQueryCount);
 	} else {
-		m = maxQueryCount;
+		m = moveWhole ? count : maxQueryCount;
 	}
 
 	Item* moveItem = item;
@@ -2711,6 +2806,18 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		}
 	}
 
+	// The mailbox must stage the delivery while the original cylinder still
+	// owns the parcel, so a rejected delivery leaves the source untouched.
+	if (auto* mailbox = dynamic_cast<Mailbox*>(toCylinder)) {
+		if (!mailbox->sendItem(item)) {
+			return RETURNVALUE_NOTPOSSIBLE;
+		}
+		if (_moveItem) {
+			*_moveItem = item;
+		}
+		return RETURNVALUE_NOERROR;
+	}
+
 	// remove the item
 	int32_t itemIndex = fromCylinder->getThingIndex(item);
 	Item* updateItem = nullptr;
@@ -2718,7 +2825,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 	fromCylinder->removeThing(item, m);
 
 	// update item(s)
-	if (item->isStackable()) {
+	if (item->isStackable() && !moveWhole) {
 		uint32_t n;
 
 		if (toItem && toItem->getInstanceID() == destinationInstanceId &&
@@ -2751,7 +2858,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		toCylinder->addThing(index, moveItem);
 	}
 
-	if (itemIndex != -1) {
+	if (!moveWhole && itemIndex != -1) {
 		if (moveItem == item) {
 			item->setInstanceID(sourceInstanceId);
 			fromCylinder->postRemoveNotification(item, toCylinder, itemIndex);
@@ -2761,7 +2868,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		}
 	}
 
-	if (moveItem) {
+	if (moveItem && !moveWhole) {
 		int32_t moveItemIndex = toCylinder->getThingIndex(moveItem);
 		if (moveItemIndex != -1) {
 			toCylinder->postAddNotification(moveItem, fromCylinder, moveItemIndex);
@@ -3009,7 +3116,9 @@ ReturnValue Game::internalRemoveItem(Item* item, int32_t count /*= -1*/, bool te
 			ReleaseItem(item);
 		}
 
-		cylinder->postRemoveNotification(item, nullptr, index);
+		if (!hasBitSet(FLAG_MOVEWHOLE, flags)) {
+			cylinder->postRemoveNotification(item, nullptr, index);
+		}
 	}
 
 	return RETURNVALUE_NOERROR;
@@ -3222,7 +3331,7 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 }
 
 ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count,
-                                              int32_t subType /*= -1*/)
+                                              int32_t subType, uint8_t tier)
 {
 	if (!player || count == 0 || player->isPersistenceQuarantined()) {
 		return RETURNVALUE_NOTPOSSIBLE;
@@ -3244,6 +3353,13 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
+	if (tier != 0) {
+		probeItem->setTier(tier);
+		if (probeItem->getTier() != tier) {
+			return RETURNVALUE_NOTPOSSIBLE;
+		}
+	}
+
 	uint32_t maxQueryCount = 0;
 	const ReturnValue capacityRet = player->queryMaxCount(INDEX_WHEREEVER, *probeItem, count, maxQueryCount, 0);
 	if (capacityRet != RETURNVALUE_NOERROR || maxQueryCount < count) {
@@ -3263,6 +3379,9 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 				failureRet = RETURNVALUE_NOTPOSSIBLE;
 				break;
 			}
+			if (tier != 0) {
+				itemPtr->setTier(tier);
+			}
 			uint32_t batchRemainder = 0;
 			const ReturnValue addRet =
 			    internalPlayerAddItemCore(*this, player, itemPtr.get(), false, CONST_SLOT_WHEREEVER, false, batchRemainder);
@@ -3278,6 +3397,9 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 			if (!itemPtr) {
 				failureRet = RETURNVALUE_NOTPOSSIBLE;
 				break;
+			}
+			if (tier != 0) {
+				itemPtr->setTier(tier);
 			}
 			uint32_t batchRemainder = 0;
 			const ReturnValue addRet =
@@ -3604,7 +3726,13 @@ Item* Game::findItemOfType(Cylinder* cylinder, uint16_t itemId, bool depthSearch
 	return nullptr;
 }
 
-bool Game::removeMoney(Cylinder* cylinder, uint64_t money, uint32_t flags /*= 0*/)
+bool Game::removeMoney(Cylinder* cylinder, uint64_t money, uint32_t flags)
+{
+	return removeMoney(cylinder, money, flags, nullptr, nullptr);
+}
+
+bool Game::removeMoney(Cylinder* cylinder, uint64_t money, uint32_t flags, HouseItemMoves* moves,
+                      uint64_t* bankChange)
 {
 	if (cylinder == nullptr) {
 		return false;
@@ -3663,21 +3791,32 @@ bool Game::removeMoney(Cylinder* cylinder, uint64_t money, uint32_t flags /*= 0*
 		return false;
 	}
 
+	const auto remove = [&](Item* item, uint32_t count) {
+		return (moves ? moves->remove(item, count) : internalRemoveItem(item, count)) == RETURNVALUE_NOERROR;
+	};
 	for (const auto& moneyEntry : moneyMap) {
 		Item* item = moneyEntry.second;
 		if (moneyEntry.first < money) {
-			internalRemoveItem(item);
+			if (!remove(item, item->getItemCount())) {
+				return false;
+			}
 			money -= moneyEntry.first;
 		} else if (moneyEntry.first > money) {
 			const uint32_t worth = moneyEntry.first / item->getItemCount();
 			const uint32_t removeCount = std::ceil(money / static_cast<double>(worth));
 
-			addMoney(cylinder, static_cast<uint64_t>(worth * removeCount) - money, flags);
-			internalRemoveItem(item, removeCount);
+			const auto change = static_cast<uint64_t>(worth) * removeCount - money;
+			if (!remove(item, removeCount)) {
+				return false;
+			}
+			if (bankChange) {
+				*bankChange = change;
+			} else {
+				addMoney(cylinder, change, flags);
+			}
 			break;
 		} else {
-			internalRemoveItem(item);
-			break;
+			return remove(item, item->getItemCount());
 		}
 	}
 	return true;
@@ -3713,7 +3852,7 @@ void Game::addMoney(Cylinder* cylinder, uint64_t money, uint32_t flags /*= 0*/)
 	}
 }
 
-Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount /*= -1*/)
+Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount, bool notify)
 {
 	if (item->getID() == newId && (newCount == -1 || (newCount == item->getSubType() &&
 	                                                  newCount != 0))) { // chargeless item placed on map = infinite
@@ -3754,7 +3893,9 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount /*= -1*/)
 		// This only occurs when you transform items on tiles from a downItem to a topItem (or vice versa)
 		// Remove the old, and add the new
 		cylinder->removeThing(item, item->getItemCount());
-		cylinder->postRemoveNotification(item, cylinder, itemIndex);
+		if (notify) {
+			cylinder->postRemoveNotification(item, cylinder, itemIndex);
+		}
 
 		item->setID(newId);
 		if (newCount != -1) {
@@ -3769,7 +3910,9 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount /*= -1*/)
 			return nullptr;
 		}
 
-		newParent->postAddNotification(item, cylinder, newParent->getThingIndex(item));
+		if (notify) {
+			newParent->postAddNotification(item, cylinder, newParent->getThingIndex(item));
+		}
 		if (!item->isRemoved()) {
 			// Same Container/itemlist safety as the updateThing branch below.
 			if (item->getContainer()) {
@@ -3828,7 +3971,9 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount /*= -1*/)
 				return transformItem(item, static_cast<uint16_t>(newItemId));
 			}
 		} else {
-			cylinder->postRemoveNotification(item, cylinder, itemIndex);
+			if (notify) {
+				cylinder->postRemoveNotification(item, cylinder, itemIndex);
+			}
 			uint16_t itemId = item->getID();
 			int32_t count = item->getSubType();
 
@@ -3845,7 +3990,9 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount /*= -1*/)
 			}
 
 			cylinder->updateThing(item, itemId, count);
-			cylinder->postAddNotification(item, cylinder, itemIndex);
+			if (notify) {
+				cylinder->postAddNotification(item, cylinder, itemIndex);
+			}
 			if (!item->isRemoved()) {
 				if (item->getContainer()) {
 					g_game.startDecay(item);
@@ -3870,10 +4017,14 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount /*= -1*/)
 	}
 
 	cylinder->replaceThing(itemIndex, newItem.get());
-	cylinder->postAddNotification(newItem.get(), cylinder, itemIndex);
+	if (notify) {
+		cylinder->postAddNotification(newItem.get(), cylinder, itemIndex);
+	}
 
 	item->setParent(nullptr);
-	cylinder->postRemoveNotification(item, cylinder, itemIndex);
+	if (notify) {
+		cylinder->postRemoveNotification(item, cylinder, itemIndex);
+	}
 	item->stopDecaying();
 	ReleaseItem(item);
 
@@ -5922,6 +6073,7 @@ void Game::playerAcceptTrade(uint32_t playerId)
 		eraseTradeItem(partnerTradeItem);
 
 		bool isSuccess = false;
+		bool persistenceUnconfirmed = false;
 
 		ReturnValue tradePartnerRet = RETURNVALUE_NOERROR;
 		ReturnValue playerRet = RETURNVALUE_NOERROR;
@@ -5946,27 +6098,54 @@ void Game::playerAcceptTrade(uint32_t playerId)
 		}
 
 		if (tradePartnerRet == RETURNVALUE_NOERROR && playerRet == RETURNVALUE_NOERROR) {
-			tradePartnerRet = internalAddItem(tradePartner, playerTradeItem, INDEX_WHEREEVER, 0, true);
-			playerRet = internalAddItem(player, partnerTradeItem, INDEX_WHEREEVER, 0, true);
+			auto* playerDeed = dynamic_cast<HouseTransferItem*>(playerTradeItem);
+			auto* partnerDeed = dynamic_cast<HouseTransferItem*>(partnerTradeItem);
+			constexpr uint32_t tradeFlags = FLAG_IGNOREAUTOSTACK;
+			if (!playerDeed) {
+				tradePartnerRet = internalAddItem(tradePartner, playerTradeItem, INDEX_WHEREEVER, tradeFlags, true);
+			}
+			if (!partnerDeed) {
+				playerRet = internalAddItem(player, partnerTradeItem, INDEX_WHEREEVER, tradeFlags, true);
+			}
 			if (tradePartnerRet == RETURNVALUE_NOERROR && playerRet == RETURNVALUE_NOERROR) {
 				playerRet = internalRemoveItem(playerTradeItem, playerTradeItem->getItemCount(), true);
 				tradePartnerRet = internalRemoveItem(partnerTradeItem, partnerTradeItem->getItemCount(), true);
+			}
+			if (tradePartnerRet == RETURNVALUE_NOERROR && playerRet == RETURNVALUE_NOERROR) {
+				HouseItemMoves moves;
+				if (!playerDeed) {
+					tradePartnerRet = moves.move(playerTradeItem, tradePartner, tradeFlags, partnerTradeItem);
+				}
+				if (tradePartnerRet == RETURNVALUE_NOERROR && !partnerDeed) {
+					playerRet = moves.move(partnerTradeItem, player, tradeFlags);
+				}
 				if (tradePartnerRet == RETURNVALUE_NOERROR && playerRet == RETURNVALUE_NOERROR) {
-					tradePartnerRet = internalMoveItem(playerTradeItem->getParent(), tradePartner, INDEX_WHEREEVER,
-					                                   playerTradeItem, playerTradeItem->getItemCount(), nullptr,
-					                                   FLAG_IGNOREAUTOSTACK, nullptr, partnerTradeItem);
-					if (tradePartnerRet == RETURNVALUE_NOERROR) {
-						internalMoveItem(partnerTradeItem->getParent(), player, INDEX_WHEREEVER, partnerTradeItem,
-						                 partnerTradeItem->getItemCount(), nullptr, FLAG_IGNOREAUTOSTACK);
+					if ((!playerDeed && !partnerDeed) ||
+					    HouseTransferItem::executeTrade(playerDeed, partnerDeed, player, tradePartner, moves)) {
+						moves.commit();
 						playerTradeItem->onTradeEvent(ON_TRADE_TRANSFER, tradePartner);
 						partnerTradeItem->onTradeEvent(ON_TRADE_TRANSFER, player);
 						isSuccess = true;
+					} else {
+						persistenceUnconfirmed = player->isPersistenceQuarantined() ||
+						                         tradePartner->isPersistenceQuarantined();
+						tradePartnerRet = playerRet = RETURNVALUE_NOTPOSSIBLE;
 					}
 				}
 			}
 		}
 
-		if (!isSuccess) {
+		if (persistenceUnconfirmed) {
+			constexpr auto message = "The house trade could not be confirmed. Contact an administrator.";
+			player->sendTextMessage(MESSAGE_EVENT_ADVANCE, message);
+			tradePartner->sendTextMessage(MESSAGE_EVENT_ADVANCE, message);
+			if (auto* deed = dynamic_cast<HouseTransferItem*>(playerTradeItem)) {
+				deed->onTradeEvent(ON_TRADE_CANCEL, player);
+			}
+			if (auto* deed = dynamic_cast<HouseTransferItem*>(partnerTradeItem)) {
+				deed->onTradeEvent(ON_TRADE_CANCEL, tradePartner);
+			}
+		} else if (!isSuccess) {
 			std::string errorDescription;
 
 			if (partnerTradeItem) {
@@ -5982,7 +6161,9 @@ void Game::playerAcceptTrade(uint32_t playerId)
 			}
 		}
 
-		g_events->eventPlayerOnTradeCompleted(player, tradePartner, playerTradeItem, partnerTradeItem, isSuccess);
+		if (!persistenceUnconfirmed) {
+			g_events->eventPlayerOnTradeCompleted(player, tradePartner, playerTradeItem, partnerTradeItem, isSuccess);
+		}
 
 		player->setTradeState(TRADE_NONE);
 		player->tradeItem.reset();
@@ -8653,7 +8834,7 @@ bool Game::saveAccountStorageValues() const
 
 	for (const auto& accountIt : g_game.accountStorageMap) {
 		if (accountIt.second.empty()) {
-			break;
+			continue;
 		}
 
 		DBInsert accountStorageQuery("INSERT INTO `account_storage` (`account_id`, `key`, `value`) VALUES");
@@ -9028,6 +9209,17 @@ void Game::setWorldTime(int16_t time)
 	worldTimeOffset = (time - baseTime) % 1440;
 	updateWorldTime();
 }
+
+namespace {
+std::atomic<int64_t> g_shutdownHeartbeatMs{0};
+}
+
+int64_t shutdownWatchdogNowMs() noexcept
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+int64_t shutdownWatchdogLastBeatMs() noexcept { return g_shutdownHeartbeatMs.load(std::memory_order_relaxed); }
+void shutdownWatchdogBeat() noexcept { g_shutdownHeartbeatMs.store(shutdownWatchdogNowMs(), std::memory_order_relaxed); }
 
 void Game::shutdown()
 {
@@ -10204,15 +10396,15 @@ bool Game::saveGameStorageValues() const
 		return false;
 	}
 
+	DBInsert gameStorageQuery("INSERT INTO `game_storage` (`key`, `value`) VALUES");
 	for (const auto& [key, value] : g_game.storageMap) {
-		DBInsert gameStorageQuery("INSERT INTO `game_storage` (`key`, `value`) VALUES");
 		if (!gameStorageQuery.addRow(fmt::format("{:d}, {:d}", key, value))) {
 			return false;
 		}
+	}
 
-		if (!gameStorageQuery.execute()) {
-			return false;
-		}
+	if (!gameStorageQuery.execute()) {
+		return false;
 	}
 
 	return transaction.commit();

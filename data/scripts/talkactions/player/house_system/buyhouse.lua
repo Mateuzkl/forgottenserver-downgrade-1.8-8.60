@@ -60,21 +60,17 @@ function talkaction.onSay(player, words, param)
         return false
     end
 
-    if inventoryMoney >= price then
-        if not player:removeMoney(price) then
-            player:sendCancelMessage("Error removing money from inventory.")
-            return false
-        end
-    else
-        if not player:removeMoney(inventoryMoney) then
-            player:sendCancelMessage("Error removing money from inventory.")
-            return false
-        end
-        local remaining = price - inventoryMoney
-        player:setBankBalance(bankBalance - remaining)
+    local result = house:purchaseHouse(player, price)
+    if result == "insufficient funds" then
+        player:sendCancelMessage("You do not have enough money. Price: " .. price .. " gold.")
+        return false
+    elseif result == "pending confirmation" then
+        player:sendCancelMessage("The purchase could not be confirmed. Contact an administrator before trying again.")
+        return false
+    elseif not result then
+        player:sendCancelMessage("Could not complete the house purchase. Your gold has not been charged.")
+        return false
     end
-
-    house:setOwnerGuid(player:getGuid())
     player:sendTextMessage(MESSAGE_INFO_DESCR, "You have successfully bought this house for " .. price .. " gold. Be sure to have the money for rent in the bank.")
     return false
 end

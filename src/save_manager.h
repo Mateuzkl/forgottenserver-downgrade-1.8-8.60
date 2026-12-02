@@ -10,6 +10,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,10 +26,18 @@ class SaveManager
 public:
 	SaveManager() = default;
 
-	void saveAll(std::string_view reason = "manual", bool mandatory = false);
+	// Returns true if a save cycle actually ran/started (false: skipped, throttled, or already in progress).
+	bool saveAll(std::string_view reason = "manual", bool mandatory = false);
+	// Accessed by the dispatcher, including the periodic Lua save event.
+	uint64_t getPeriodicSaveCycle() const noexcept { return periodicSaveCycle; }
+	std::optional<bool> getPeriodicSaveOutcome(uint64_t cycle) const noexcept;
 	bool savePlayer(Player* player);
 	void saveMapAsync();
-	bool savePlayerSync(Player* player);
+	enum class SyncSaveResult { Failed, Committed, Queued };
+	// Queued: online player's latest state durably queued behind an in-flight flush (WAL); will be applied.
+	SyncSaveResult savePlayerSyncResult(Player* player);
+	// true only when Committed.
+	bool savePlayerSync(Player* player) { return savePlayerSyncResult(player) == SyncSaveResult::Committed; }
 	enum class PersistenceState { Healthy, Quarantined };
 	PersistenceState getPersistenceState(uint32_t guid) const noexcept
 	{
@@ -40,6 +49,9 @@ public:
 	bool savePlayersSync(const std::vector<Player*>& players);
 
 	enum class AtomicSaveResult { Failed, Committed, Indeterminate };
+	enum class DeliverySaveResult { Failed, Queued, Indeterminate };
+	// Delivery is accepted once the affected player snapshots are durable in the WAL.
+	DeliverySaveResult queuePlayerDelivery(const std::vector<Player*>& players);
 	// Dispatcher only. Refuses stale snapshots/WAL; the callback must contain SQL only.
 	[[nodiscard]] bool canSavePlayersSync(const std::vector<Player*>& players) const;
 	AtomicSaveResult savePlayersAtomic(const std::vector<Player*>& players,
@@ -50,6 +62,10 @@ public:
 	{
 		return flushInFlight.contains(guid) || pendingFlushes.contains(guid);
 	}
+
+	// Dispatcher thread. True when an offline write to this GUID's row is unsafe: pending/in-flight flush, WAL row
+	// persisted in the DB, failed-recovery quarantine, or login in progress.
+	[[nodiscard]] bool isPlayerPersistenceBusy(uint32_t guid) const;
 
 	/**
 	 * @brief Non-blocking: invokes callback(bool) when pending save operations for
@@ -90,11 +106,13 @@ private:
 		std::string name;
 		IOLoginData::PlayerSaveSnapshot save;
 		bool trackedBySaveAll = false;
+		bool walPersisted = false;
 	};
 
 	using FlushCallback = std::function<void(bool)>;
 
 	// Player state snapshots and flush queue bookkeeping must run on the dispatcher thread.
+	void saveWorldState(uint32_t& failures);
 	bool schedulePlayerFlush(Player* player, bool trackSaveAll = false);
 	void onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result,
 	                     const std::shared_ptr<IOLoginData::PlayerSaveSnapshot>& save);
@@ -105,6 +123,7 @@ private:
 
 	// WAL helpers for crash-safe async saves
 	bool savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
+	bool writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
 	void preserveRejectedSnapshot(uint32_t guid, IOLoginData::PlayerSaveSnapshot save);
 
 	std::atomic<bool> saving{false};
@@ -113,9 +132,14 @@ private:
 	std::atomic<uint32_t> lastPlayersSaved{0};
 	std::atomic<int64_t> lastSaveTimestamp{0};
 	bool followupSaveRequested = false;
+	bool currentCyclePeriodic = false;
+	uint64_t periodicSaveCycle = 0;
+	std::optional<bool> periodicSaveOutcome;
+	bool hasWalRow(uint32_t guid) const;
 	std::chrono::steady_clock::time_point cycleStarted;
 	uint64_t cycleSnapshotUs = 0, cycleWalUs = 0;
 	uint32_t cycleFailures = 0;
+	uint64_t nextWalGeneration = 0;
 	std::unordered_set<uint32_t> flushInFlight;
 	std::unordered_map<uint32_t, PendingPlayerFlush> pendingFlushes;
 	struct ActiveFlush {

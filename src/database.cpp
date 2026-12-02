@@ -31,7 +31,9 @@
 #include <algorithm>
 #include <cctype>
 
-static constexpr int MAX_RECONNECT_ATTEMPTS = 10;
+static constexpr int MAX_RECONNECT_ATTEMPTS = 3;
+static constexpr unsigned int MYSQL_CONNECT_TIMEOUT_SECONDS = 5;
+static constexpr auto RECONNECT_BACKOFF = std::chrono::seconds(5);
 static constexpr unsigned int MYSQL_TIMEOUT_SECONDS = 30;
 static constexpr uint64_t DB_INSERT_PACKET_SAFETY_MARGIN = 4096;
 
@@ -181,6 +183,8 @@ static tfs::detail::Mysql_ptr connectToDatabase(const Database::ConnectionParams
 
 		// Set query timeouts to prevent hanging
 		{
+			unsigned int connectTimeout = MYSQL_CONNECT_TIMEOUT_SECONDS;
+			mysql_options(handle.get(), MYSQL_OPT_CONNECT_TIMEOUT, &connectTimeout);
 			unsigned int readTimeout = MYSQL_TIMEOUT_SECONDS;
 			unsigned int writeTimeout = MYSQL_TIMEOUT_SECONDS;
 			mysql_options(handle.get(), MYSQL_OPT_READ_TIMEOUT, &readTimeout);
@@ -231,6 +235,72 @@ static bool isLostConnectionError(const unsigned error)
 {
 	return error == CR_SERVER_LOST || error == CR_SERVER_GONE_ERROR || error == CR_CONN_HOST_ERROR ||
 	       error == 1053 /*ER_SERVER_SHUTDOWN*/ || error == CR_CONNECTION_ERROR;
+}
+
+// Statement verb and target only (stops before column lists, assignments and literals).
+static std::string_view queryHeadForLog(std::string_view query)
+{
+	const size_t end = query.find_first_of("(='\"");
+	return query.substr(0, std::min<size_t>(end == std::string_view::npos ? query.size() : end, 64));
+}
+
+enum class TransactionEnd { None, Commit, Rollback };
+
+// Classifies raw-SQL statements that end a transaction (ROLLBACK TO SAVEPOINT does not).
+static TransactionEnd transactionEndOf(std::string_view query)
+{
+	const auto isDelim = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';'; };
+	const auto nextWord = [&isDelim](std::string_view& q) {
+		while (!q.empty() && isDelim(q.front())) {
+			q.remove_prefix(1);
+		}
+		size_t len = 0;
+		while (len < q.size() && !isDelim(q[len])) {
+			++len;
+		}
+		std::string word;
+		for (size_t i = 0; i < len; ++i) {
+			word.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(q[i]))));
+		}
+		q.remove_prefix(len);
+		return word;
+	};
+	std::string_view q = query;
+	const std::string verb = nextWord(q);
+	if (verb == "COMMIT") {
+		return TransactionEnd::Commit;
+	}
+	if (verb == "ROLLBACK") {
+		std::string next = nextWord(q);
+		if (next == "WORK") {
+			next = nextWord(q);
+		}
+		return next == "TO" ? TransactionEnd::None : TransactionEnd::Rollback;
+	}
+	return TransactionEnd::None;
+}
+
+static bool isReadOnlyStatement(std::string_view query)
+{
+	while (!query.empty() && (query.front() == ' ' || query.front() == '\t' || query.front() == '\n' ||
+	                          query.front() == '\r' || query.front() == '(')) {
+		query.remove_prefix(1);
+	}
+	auto startsWith = [&query](std::string_view word) {
+		if (query.size() < word.size()) {
+			return false;
+		}
+		for (size_t i = 0; i < word.size(); ++i) {
+			if (std::toupper(static_cast<unsigned char>(query[i])) != word[i]) {
+				return false;
+			}
+		}
+		return true;
+	};
+	// Also covers session/transaction-control statements, which are safe to re-run on a fresh connection
+	// when issued outside a transaction (nothing is applied that could be duplicated).
+	return startsWith("SELECT") || startsWith("SHOW") || startsWith("DESCRIBE") || startsWith("EXPLAIN") ||
+	       startsWith("START TRANSACTION") || startsWith("BEGIN") || startsWith("ROLLBACK") || startsWith("SET ");
 }
 
 static bool isValidSqlIdentifier(std::string_view identifier)
@@ -347,6 +417,7 @@ bool Database::establishConnection(ConnectionContext& ctx, const bool retryIfErr
 	ctx.handle = connectToDatabase(*connectionParams, retryIfError, logConnectionError, connectionError);
 	ctx.lastErrno = connectionError.code;
 	ctx.inTransaction = false;
+	ctx.connectionBroken = false;
 	if (!ctx.handle) {
 		setLastConnectionError(std::move(connectionError));
 		return false;
@@ -376,12 +447,30 @@ Database::ConnectionContext& Database::getContext() const
 		return *tlsContext;
 	}
 
-	auto context = std::make_unique<ConnectionContext>();
-	ConnectionContext* contextPtr = context.get();
-	if (!establishConnection(*contextPtr, false, !tlsSuppressConnectionErrorLogging)) {
-		failedContext = std::move(context);
-		return *failedContext;
+	std::unique_ptr<ConnectionContext> context;
+	if (failedContext) {
+		// Reuse the failed context so its reconnect backoff survives between calls.
+		if (!failedContext->handle) {
+			const auto now = std::chrono::steady_clock::now();
+			if (now < failedContext->nextReconnectAttempt ||
+			    !establishConnection(*failedContext, false, !tlsSuppressConnectionErrorLogging)) {
+				if (now >= failedContext->nextReconnectAttempt) {
+					failedContext->nextReconnectAttempt = now + RECONNECT_BACKOFF;
+				}
+				return *failedContext;
+			}
+		}
+		failedContext->nextReconnectAttempt = {};
+		context = std::move(failedContext);
+	} else {
+		context = std::make_unique<ConnectionContext>();
+		if (!establishConnection(*context, false, !tlsSuppressConnectionErrorLogging)) {
+			context->nextReconnectAttempt = std::chrono::steady_clock::now() + RECONNECT_BACKOFF;
+			failedContext = std::move(context);
+			return *failedContext;
+		}
 	}
+	ConnectionContext* contextPtr = context.get();
 
 	size_t connectionNumber = 0;
 	{
@@ -402,9 +491,49 @@ bool Database::reconnect(ConnectionContext& ctx) const
 	ctx.handle.reset();
 	const bool success = establishConnection(ctx, true);
 	if (success) {
+		ctx.nextReconnectAttempt = {};
 		LOG_DATABASE(">> Database: reconnected successfully.");
+	} else {
+		ctx.nextReconnectAttempt = std::chrono::steady_clock::now() + RECONNECT_BACKOFF;
 	}
 	return success;
+}
+
+bool Database::ensureConnected(ConnectionContext& ctx) const
+{
+	if (ctx.handle) {
+		const auto now = std::chrono::steady_clock::now();
+		// Detect a connection silently dropped by wait_timeout BEFORE sending DML on it.
+		if (!ctx.inTransaction && now - ctx.lastUsed > std::chrono::seconds(30)) {
+			if (mysql_ping(ctx.handle.get()) != 0) {
+				LOG_WARN(">> Database: idle connection is dead, reconnecting before use.");
+				ctx.handle.reset();
+				if (establishConnection(ctx, false)) {
+					ctx.nextReconnectAttempt = {};
+				} else {
+					ctx.nextReconnectAttempt = now + RECONNECT_BACKOFF;
+					return false;
+				}
+			}
+		}
+		ctx.lastUsed = now;
+		return true;
+	}
+	if (ctx.inTransaction) {
+		// A fresh connection would run the rest of the transaction in autocommit mode.
+		return false;
+	}
+	if (std::chrono::steady_clock::now() < ctx.nextReconnectAttempt) {
+		return false;
+	}
+	// Single quick attempt (bounded by the connect timeout); backoff protects the calling thread.
+	if (establishConnection(ctx, false)) {
+		ctx.nextReconnectAttempt = {};
+		LOG_DATABASE(">> Database: connection re-established.");
+		return true;
+	}
+	ctx.nextReconnectAttempt = std::chrono::steady_clock::now() + RECONNECT_BACKOFF;
+	return false;
 }
 
 void Database::shutdown()
@@ -428,7 +557,12 @@ void Database::shutdown()
 bool Database::beginTransaction()
 {
 	ConnectionContext& ctx = getContext();
+	if (ctx.inTransaction || tlsQueryCapture) {
+		LOG_ERROR(">> Database: nested or captured transaction refused.");
+		return false;
+	}
 	ctx.lastErrno = 0;
+	ctx.lastIndeterminate = false;
 	const bool result = executeQuery("START TRANSACTION");
 	if (result) {
 		ctx.inTransaction = true;
@@ -439,7 +573,14 @@ bool Database::beginTransaction()
 bool Database::rollback()
 {
 	ConnectionContext& ctx = getContext();
+	if (ctx.connectionBroken) {
+		// The connection died before COMMIT was sent: the server already rolled the transaction back.
+		LOG_WARN(">> Database: transaction connection was lost; server-side rollback assumed, reconnecting on next use.");
+		resetBrokenConnection(ctx);
+		return true;
+	}
 	if (!ctx.handle) {
+		ctx.inTransaction = false;
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
 	}
@@ -448,15 +589,27 @@ bool Database::rollback()
 	if (!result) {
 		ctx.lastErrno = mysql_errno(ctx.handle.get());
 		LOG_ERROR(fmt::format("[Error - mysql_rollback] Message: {}", mysql_error(ctx.handle.get())));
+		// End any still-open transaction before this context can execute more
+		// statements. No COMMIT was sent on this rollback path.
+		resetBrokenConnection(ctx);
+		return true;
 	}
 	ctx.inTransaction = false;
-	return result;
+	return true;
 }
 
 bool Database::commit()
 {
 	ConnectionContext& ctx = getContext();
+	ctx.lastIndeterminate = false;
+	if (ctx.connectionBroken) {
+		// COMMIT was never sent; the server rolled the transaction back.
+		LOG_ERROR(">> Database: cannot commit, the transaction connection was lost (rolled back by the server).");
+		resetBrokenConnection(ctx);
+		return false;
+	}
 	if (!ctx.handle) {
+		ctx.inTransaction = false;
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
 	}
@@ -465,9 +618,27 @@ bool Database::commit()
 	if (!result) {
 		ctx.lastErrno = mysql_errno(ctx.handle.get());
 		LOG_ERROR(fmt::format("[Error - mysql_commit] Message: {}", mysql_error(ctx.handle.get())));
+		if (isLostConnectionError(ctx.lastErrno)) {
+			// COMMIT may have been applied before the acknowledgement was lost.
+			ctx.lastIndeterminate = true;
+			resetBrokenConnection(ctx);
+		} else {
+			// A rejected COMMIT can leave the transaction open. Roll back
+			// before returning the context to Lua or another statement.
+			rollback();
+		}
+		return false;
 	}
 	ctx.inTransaction = false;
-	return result;
+	return true;
+}
+
+void Database::resetBrokenConnection(ConnectionContext& ctx) const
+{
+	ctx.handle.reset();
+	ctx.inTransaction = false;
+	ctx.connectionBroken = false;
+	ctx.nextReconnectAttempt = {};
 }
 
 bool Database::executeQuery(std::string_view query)
@@ -478,7 +649,18 @@ bool Database::executeQuery(std::string_view query)
 	}
 
 	ConnectionContext& ctx = getContext();
-	if (!ctx.handle) {
+	ctx.lastIndeterminate = false;
+	if (ctx.inTransaction && ctx.connectionBroken) {
+		// A raw-SQL COMMIT/ROLLBACK still has to end the broken transaction, or the
+		// connection would refuse every later statement.
+		if (const TransactionEnd end = transactionEndOf(query); end != TransactionEnd::None) {
+			resetBrokenConnection(ctx);
+			return end == TransactionEnd::Rollback; // the server already discarded the transaction
+		}
+		LOG_ERROR(">> Database: statement refused, the transaction connection was lost.");
+		return false;
+	}
+	if (!ensureConnected(ctx)) {
 		LOG_ERROR(">> Database: not initialized.");
 		return false;
 	}
@@ -487,14 +669,34 @@ bool Database::executeQuery(std::string_view query)
 	auto time_point = std::chrono::steady_clock::now();
 #endif
 
+	ctx.lastIndeterminate = false;
 	bool success = ::executeQuery(ctx.handle, query, false);
 
 	if (!success) {
 		const unsigned int mysqlError = mysql_errno(ctx.handle.get());
 		ctx.lastErrno = mysqlError;
-		if (!ctx.inTransaction && isLostConnectionError(mysqlError)) {
-			LOG_WARN(fmt::format(">> Database: lost connection during executeQuery (error {}), attempting reconnect...", mysqlError));
-			if (reconnect(ctx)) {
+		if (ctx.inTransaction && isLostConnectionError(mysqlError)) {
+			// The server rolls the open transaction back; refuse the rest of it and let
+			// commit()/rollback() discard the dead handle.
+			ctx.connectionBroken = true;
+			LOG_ERROR(fmt::format(">> Database: connection lost (error {}) inside a transaction: {}", mysqlError,
+			                      queryHeadForLog(query)));
+			if (const TransactionEnd end = transactionEndOf(query); end != TransactionEnd::None) {
+				// The statement that ends the transaction failed: discard the dead handle now.
+				// A lost COMMIT acknowledgement does not prove a rollback.
+				ctx.lastIndeterminate = end == TransactionEnd::Commit;
+				resetBrokenConnection(ctx);
+			}
+		} else if (!ctx.inTransaction && isLostConnectionError(mysqlError)) {
+			if (!isReadOnlyStatement(query)) {
+				ctx.lastIndeterminate = true;
+				// The statement may have been applied before the connection dropped; re-running
+				// non-idempotent DML could apply it twice. Restore the connection, report failure.
+				// Only the statement head is logged: values may hold secrets (e.g. cast passwords).
+				LOG_ERROR(fmt::format(">> Database: connection lost (error {}) during a write; outcome is INDETERMINATE and the statement was NOT retried: {}",
+				                      mysqlError, queryHeadForLog(query)));
+				reconnect(ctx);
+			} else if (reconnect(ctx)) {
 				success = ::executeQuery(ctx.handle, query, false);
 				if (!success) {
 					ctx.lastErrno = mysql_errno(ctx.handle.get());
@@ -574,8 +776,9 @@ bool Database::executeQuery(std::string_view query)
 DBResult_ptr Database::storeQuery(std::string_view query)
 {
 	ConnectionContext& ctx = getContext();
-	if (!ctx.handle) {
-		LOG_ERROR(">> Database: not initialized.");
+	if (ctx.connectionBroken || !ensureConnected(ctx)) {
+		ctx.lastErrno = CR_SERVER_GONE_ERROR;
+		LOG_ERROR(">> Database: read refused without a live connection.");
 		return nullptr;
 	}
 
@@ -588,6 +791,12 @@ DBResult_ptr Database::storeQuery(std::string_view query)
 	if (!::executeQuery(ctx.handle, query, false)) {
 		const unsigned int mysqlError = mysql_errno(ctx.handle.get());
 		ctx.lastErrno = mysqlError;
+		if (ctx.inTransaction && isLostConnectionError(mysqlError)) {
+			ctx.connectionBroken = true;
+			LOG_ERROR(fmt::format(">> Database: connection lost (error {}) inside a transaction: {}", mysqlError,
+			                      queryHeadForLog(query)));
+			return nullptr;
+		}
 		if (ctx.inTransaction || !isLostConnectionError(mysqlError)) {
 			logQueryError(ctx.handle, query);
 			return nullptr;
@@ -612,6 +821,7 @@ DBResult_ptr Database::storeQuery(std::string_view query)
 	res.reset(mysql_store_result(ctx.handle.get()));
 
 	if (!res) {
+		ctx.lastErrno = mysql_errno(ctx.handle.get());
 		logQueryError(ctx.handle, query, "mysql_store_result");
 		return nullptr;
 	}
@@ -768,9 +978,13 @@ bool DBInsert::addRow(std::string_view row)
 	// adds new row to buffer
 	const size_t rowLength = row.length();
 	const uint64_t maxPacketSize = Database::getInstance().getMaxPacketSize();
-	const uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    : maxPacketSize;
+	uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
+	                              ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
+	                              : maxPacketSize;
+	if (tlsQueryCapture) {
+		// Captured queries are re-escaped into a WAL row, which can nearly double their size.
+		maxQueryLength /= 2;
+	}
 
 	const bool hasRows = !values.empty();
 	const size_t projectedRowLength = rowLength + (hasRows ? 3 : 2);
@@ -801,9 +1015,13 @@ bool DBInsert::appendRowForBatch(std::string_view row)
 {
 	const size_t rowLength = row.length();
 	const uint64_t maxPacketSize = Database::getInstance().getMaxPacketSize();
-	const uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
-	                                    : maxPacketSize;
+	uint64_t maxQueryLength = maxPacketSize > DB_INSERT_PACKET_SAFETY_MARGIN
+	                              ? maxPacketSize - DB_INSERT_PACKET_SAFETY_MARGIN
+	                              : maxPacketSize;
+	if (tlsQueryCapture) {
+		// Captured queries are re-escaped into a WAL row, which can nearly double their size.
+		maxQueryLength /= 2;
+	}
 
 	const bool hasRows = !values.empty();
 	const size_t projectedRowLength = rowLength + (hasRows ? 3 : 2);

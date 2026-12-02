@@ -246,3 +246,5 @@ compile_commands.json
 /tfs-balanced*
 /tfs-full-performance*
 /build-tsan-linux-tests/
+
+/data/echo-warden-pending/

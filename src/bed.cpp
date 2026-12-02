@@ -309,7 +309,7 @@ bool BedItem::loadOfflineSleeper(Player* player, uint32_t guid) const
 	// check and saveOfflineSleepers(). Do not load stale state while an older
 	// save is still in flight; the batch save also rejects pending flushes.
 	if (!g_dispatcher.isDispatcherThread() || g_saveManager.hasPendingPlayerSave(guid) ||
-	    g_saveManager.hasFailedRecovery(guid)) {
+	    g_saveManager.hasFailedRecovery(guid) || g_saveManager.isPlayerPersistenceBusy(guid)) {
 		return false;
 	}
 	return IOLoginData::loadPlayerById(player, guid);

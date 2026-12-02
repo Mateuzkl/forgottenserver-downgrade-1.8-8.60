@@ -739,7 +739,7 @@ int startServer()
 	g_dispatcher.start();
 	g_scheduler.start();
 
-	const bool startupLoaded = mainLoader(serviceManager, runtimeState);
+	const bool startupLoaded = g_reactor.runStartup([&] { return mainLoader(serviceManager, runtimeState); });
 
 	std::jthread serviceThread;
 
@@ -991,12 +991,14 @@ int startServer()
 	// --- Shutdown Watchdog ---
 	// If shutdown takes longer than 60 seconds, force terminate to prevent hanging forever.
 	std::jthread watchdog([](std::stop_token st) {
-		for (int i = 0; i < 60 && !st.stop_requested(); ++i) {
+		// Progress-based, shares the heartbeat with Game's shutdown watchdog (no fixed deadline).
+		shutdownWatchdogBeat();
+		while (!st.stop_requested()) {
 			std::this_thread::sleep_for(std::chrono::seconds(1));
-		}
-		if (!st.stop_requested()) {
-			LOG_ERROR("[Watchdog] Shutdown exceeded 60 seconds. Forcing termination.");
-			std::_Exit(EXIT_FAILURE);
+			if (!st.stop_requested() && shutdownWatchdogNowMs() - shutdownWatchdogLastBeatMs() >= 60'000) {
+				LOG_ERROR("[Watchdog] Shutdown made no progress for 60 seconds. Forcing termination.");
+				std::_Exit(EXIT_FAILURE);
+			}
 		}
 	});
 
@@ -1129,9 +1131,18 @@ void printServerVersion()
 }
 
 #ifndef _WIN32
-// Called by GDB on crash — must be extern "C" and __attribute__((used)) to prevent stripping
+// Retained for compatibility with external tooling, but never executes an unsafe
+// save from a crashed or non-dispatcher thread. Durable recovery relies on
+// player_save_async_pending WAL + SaveManager::recoverPendingFlushes() on restart.
 extern "C" __attribute__((used)) void saveServer()
 {
+	if (!g_dispatcher.isDispatcherThread()) {
+		LOG_CRITICAL("[CrashSafety] Refused saveServer() call outside dispatcher thread; rely on WAL recovery on restart.");
+		return;
+	}
+	if (g_game.getGameState() == GAME_STATE_SHUTDOWN || g_game.isSavingGameState()) {
+		return;
+	}
 	if (g_game.getPlayersOnline() > 0) {
 		g_game.saveGameState(true);
 	}

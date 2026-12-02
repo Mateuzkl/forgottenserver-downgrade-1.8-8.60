@@ -16,6 +16,7 @@
 #include "logger.h"
 #include "thread_pool.h"
 #include "tasks.h"
+#include "stash.h"
 #include "tools.h"
 #include "kv/kv.h"
 
@@ -23,21 +24,89 @@ extern Game g_game;
 
 SaveManager g_saveManager;
 
-void SaveManager::saveAll(std::string_view reason, bool mandatory)
+void SaveManager::saveWorldState(uint32_t& failures)
 {
-	if (mandatory && !drainForShutdown() && isSaving()) {
-		// A timeout cannot justify skipping the final state. Register each live
-		// player's latest generation in WAL before the dispatcher stops.
-		for (const auto& player : g_game.getPlayers()) { (void)schedulePlayerFlush(player.get(), true); }
-		LOG_CRITICAL("[SaveManager] mandatory save: latest player snapshots queued; earlier workers still unresolved");
-		return;
+	// Save game storage values (on dispatcher thread - fast)
+	if (!g_game.saveGameStorageValues()) {
+		++failures;
+		LOG_ERROR("[SaveManager] Failed to save game storage values.");
+	}
+
+	if (!g_game.saveAccountStorageValues()) {
+		++failures;
+		LOG_ERROR("[SaveManager] Failed to save account storage values.");
+	}
+
+	// Save KV store
+	shutdownWatchdogBeat();
+	if (!KVStore::getInstance().saveAll()) {
+		++failures;
+		LOG_ERROR("[SaveManager] Failed to save KV store.");
+	}
+
+	// Save map synchronously on the dispatcher thread (reads g_game.map.houses — not thread-safe).
+	const auto mapStart = std::chrono::steady_clock::now();
+	bool mapSaved = false;
+	for (uint32_t tries = 0; tries < 3; tries++) {
+		shutdownWatchdogBeat(); // map serialization also reports progress per house
+		if (IOMapSerialize::saveHouseInfo() && IOMapSerialize::saveHouseItems()) {
+			mapSaved = true;
+			break;
+		}
+	}
+	if (!mapSaved) {
+		++failures;
+		LOG_ERROR("[SaveManager] Failed to save map data after 3 retries.");
+	}
+	LOG_INFO(fmt::format("[SaveManager] stage=map elapsed_ms={} result={}",
+	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-mapStart).count(), mapSaved));
+}
+
+std::optional<bool> SaveManager::getPeriodicSaveOutcome(uint64_t cycle) const noexcept
+{
+	if (cycle == 0 || cycle != periodicSaveCycle) {
+		return false;
+	}
+	return periodicSaveOutcome;
+}
+
+bool SaveManager::saveAll(std::string_view reason, bool mandatory)
+{
+	if (!g_dispatcher.isDispatcherThread()) {
+		LOG_ERROR("[SaveManager] saveAll must be called on the dispatcher thread.");
+		return false;
+	}
+	if (mandatory) {
+		(void)drainForShutdown();
+		if (isSaving()) {
+			// Earlier cycle is still unresolved even after drainForShutdown(), so we cannot
+			// start a fresh tracked cycle. Still persist synchronous world state (storages,
+			// KV, houses/map) and record every live player's latest generation in durable WAL.
+			// Players already tracked by the unresolved cycle stay tracked (schedulePlayerFlush
+			// inherits tracking for them); no new tracked flushes are begun for the rest.
+			uint32_t degradedFailures = 0;
+			saveWorldState(degradedFailures);
+			uint32_t queuedCount = 0;
+			uint32_t rejectedCount = 0;
+			for (const auto& player : g_game.getPlayers()) {
+				if (schedulePlayerFlush(player.get(), false)) {
+					++queuedCount;
+				} else {
+					++rejectedCount;
+				}
+			}
+			LOG_CRITICAL(fmt::format(
+			    "[SaveManager] mandatory save (degraded): world_failures={} queued_players={} rejected_players={}; earlier cycle still unresolved",
+			    degradedFailures, queuedCount, rejectedCount));
+			return true;
+		}
 	}
 	if (isSaving() || saving.exchange(true)) {
 		followupSaveRequested |= reason != "periodic";
 		LOG_INFO(fmt::format(">> {}: {}",
 			fmt::format(fg(fmt::color::magenta), "SaveManager"),
 			fmt::format(fg(fmt::color::yellow), "Save already in progress, skipping.")));
-		return;
+		return false;
 	}
 
 	auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -49,9 +118,14 @@ void SaveManager::saveAll(std::string_view reason, bool mandatory)
 			fmt::format(fg(fmt::color::magenta), "SaveManager"),
 			fmt::format(fg(fmt::color::yellow), "Save throttled (min {}ms interval).", MIN_SAVE_INTERVAL_MS)));
 		saving.store(false);
-		return;
+		return false;
 	}
 
+	currentCyclePeriodic = reason == "periodic";
+	if (currentCyclePeriodic) {
+		++periodicSaveCycle;
+		periodicSaveOutcome.reset();
+	}
 	lastSaveTimestamp.store(nowMs, std::memory_order_relaxed);
 	auto startTime = std::chrono::high_resolution_clock::now();
 	cycleStarted = std::chrono::steady_clock::now();
@@ -63,23 +137,6 @@ void SaveManager::saveAll(std::string_view reason, bool mandatory)
 	LOG_INFO(fmt::format(">> {}: {}",
 		fmt::format(fg(fmt::color::magenta), "SaveManager"),
 		fmt::format(fg(fmt::color::cyan), "Saving server state...")));
-
-	// Save game storage values (on dispatcher thread - fast)
-	if (!g_game.saveGameStorageValues()) {
-		++cycleFailures;
-		LOG_ERROR("[SaveManager] Failed to save game storage values.");
-	}
-
-	if (!g_game.saveAccountStorageValues()) {
-		++cycleFailures;
-		LOG_ERROR("[SaveManager] Failed to save account storage values.");
-	}
-
-	// Save KV store
-	if (!KVStore::getInstance().saveAll()) {
-		++cycleFailures;
-		LOG_ERROR("[SaveManager] Failed to save KV store.");
-	}
 
 	// Build all online players on dispatcher and flush SQL on the thread pool.
 	uint32_t playerCount = 0;
@@ -94,22 +151,9 @@ void SaveManager::saveAll(std::string_view reason, bool mandatory)
 		}
 	}
 
-	// Save map synchronously on the dispatcher thread (reads g_game.map.houses — not thread-safe).
+	// Persist global storages, account storages, KV store, and house/map state on dispatcher.
 	beginTrackedFlush();
-	const auto mapStart = std::chrono::steady_clock::now();
-	bool mapSaved = false;
-	for (uint32_t tries = 0; tries < 3; tries++) {
-		if (IOMapSerialize::saveHouseInfo() && IOMapSerialize::saveHouseItems()) {
-			mapSaved = true;
-			break;
-		}
-	}
-	if (!mapSaved) {
-		++cycleFailures;
-		LOG_ERROR("[SaveManager] Failed to save map data after 3 retries.");
-	}
-	LOG_INFO(fmt::format("[SaveManager] stage=map elapsed_ms={} result={}",
-	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-mapStart).count(), mapSaved));
+	saveWorldState(cycleFailures);
 	completeTrackedFlush();
 
 	auto endTime = std::chrono::high_resolution_clock::now();
@@ -126,7 +170,7 @@ void SaveManager::saveAll(std::string_view reason, bool mandatory)
 		fmt::format(fg(fmt::color::magenta), "SaveManager"),
 		fmt::format(fg(fmt::color::lime_green), "{}", playerCount),
 		fmt::format(fg(fmt::color::cyan), "{}ms", durationMs)));
-
+	return true;
 }
 
 bool SaveManager::savePlayer(Player* player)
@@ -155,34 +199,45 @@ bool SaveManager::savePlayer(Player* player)
 	return queued;
 }
 
-bool SaveManager::savePlayerSync(Player* player)
+SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player)
 {
-	if (!player || !g_dispatcher.isDispatcherThread() || hasFailedRecovery(player->getGUID())) {
-		return false;
+	using R = SyncSaveResult;
+	if (!player || !g_dispatcher.isDispatcherThread() || Stash::isMutating(*player) ||
+	    Database::getInstance().isInTransaction() || hasFailedRecovery(player->getGUID())) {
+		return R::Failed;
 	}
 	const uint32_t guid = player->getGUID();
+	if (player->isOffline() && g_game.isLoginPending(guid)) {
+		LOG_WARN(fmt::format("[SaveManager] Rejected offline savePlayerSync for guid={}: login in progress.", guid));
+		return R::Failed;
+	}
 	if (flushInFlight.contains(guid)) {
-		(void)schedulePlayerFlush(player); // latest state is durable in the ordered WAL queue
-		return false;
+		if (!player->isOffline()) {
+			// latest live state is durable in the ordered WAL queue
+			return schedulePlayerFlush(player) ? R::Queued : R::Failed;
+		}
+		LOG_WARN(fmt::format(
+		    "[SaveManager] Rejected offline savePlayerSync for guid={} while an async flush is in flight.", guid));
+		return R::Failed;
 	}
 	auto save = IOLoginData::buildPlayerSave(player);
 	if (!save) {
 		quarantinePlayer(guid, "sync-build", false);
-		return false;
+		return R::Failed;
 	}
 	if (!savePendingFlushToDB(guid, *save)) {
 		preserveRejectedSnapshot(guid, std::move(*save));
 		quarantinePlayer(guid, "sync-wal", true);
-		return false;
+		return R::Failed;
 	}
 	const auto result = IOLoginData::flushPlayerSaveChecked(*save);
 	if (result != IOLoginData::FlushResult::Committed) {
 		retainedFailures[guid] = std::move(*save);
 		quarantinePlayer(guid, "sync-flush", result == IOLoginData::FlushResult::Indeterminate);
-		return false;
+		return R::Failed;
 	}
 	acknowledgePlayerSave(guid, *save);
-	return true;
+	return R::Committed;
 }
 
 bool SaveManager::savePlayersSync(const std::vector<Player*>& players)
@@ -202,6 +257,10 @@ void SaveManager::quarantinePlayer(uint32_t guid, std::string_view stage, bool c
 
 bool SaveManager::drainForShutdown()
 {
+	if (!g_dispatcher.isDispatcherThread()) {
+		LOG_ERROR("[SaveManager] drainForShutdown must be called on the dispatcher thread.");
+		return false;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 	while (!activeFlushes.empty()) {
 		const uint32_t guid = activeFlushes.begin()->first;
@@ -211,11 +270,24 @@ bool SaveManager::drainForShutdown()
 			return false;
 		}
 		onPlayerFlushed(guid, active.completion.get(), active.save);
+		shutdownWatchdogBeat();
 	}
 	const bool complete = pendingFlushes.empty() && failedRecoveryGuids.empty();
 	LOG_INFO(fmt::format("[SaveManager] shutdown_drain={} pending={} quarantined={}",
 	    complete ? "complete" : "incomplete", pendingFlushes.size(), failedRecoveryGuids.size()));
 	return complete;
+}
+
+bool SaveManager::hasWalRow(uint32_t guid) const
+{
+	auto result = Database::getInstance().storeQuery(fmt::format(
+	    "SELECT COUNT(*) AS `total` FROM `player_save_async_pending` WHERE `guid` = {}", guid));
+	return !result || result->getNumber<uint64_t>("total") != 0; // unknown DB state counts as busy
+}
+
+bool SaveManager::isPlayerPersistenceBusy(uint32_t guid) const
+{
+	return hasPendingPlayerSave(guid) || hasFailedRecovery(guid) || g_game.isLoginPending(guid) || hasWalRow(guid);
 }
 
 bool SaveManager::canSavePlayersSync(const std::vector<Player*>& players) const
@@ -224,8 +296,12 @@ bool SaveManager::canSavePlayersSync(const std::vector<Player*>& players) const
 		return false;
 	}
 	for (const Player* player : players) {
-		if (!player || !player->getSaveFlag() || hasPendingPlayerSave(player->getGUID()) ||
-		    hasFailedRecovery(player->getGUID())) {
+		if (!player || !player->getSaveFlag() || Stash::isMutating(*player) ||
+		    hasPendingPlayerSave(player->getGUID()) || hasFailedRecovery(player->getGUID())) {
+			return false;
+		}
+		// An offline mutation racing a login would be overwritten by the stale snapshot the login loads.
+		if (player->isOffline() && g_game.isLoginPending(player->getGUID())) {
 			return false;
 		}
 		// A failed flush can leave durable WAL even after its in-memory queue drained.
@@ -314,7 +390,7 @@ SaveManager::AtomicSaveResult SaveManager::savePlayersAtomic(
 	if (!transaction.commit()) {
 		// A lost COMMIT acknowledgement does not prove rollback. Never refund RAM
 		// or let a later snapshot overwrite the database in this state.
-		return quarantine();
+		return db.lastFailureIndeterminate() ? quarantine() : AtomicSaveResult::Failed;
 	}
 	for (size_t i = 0; i < players.size(); ++i) {
 		const auto& save = saves[i];
@@ -322,8 +398,54 @@ SaveManager::AtomicSaveResult SaveManager::savePlayersAtomic(
 		    save.storageSnapshotId, save.snapshotModifiedKeys, save.snapshotRemovedKeys});
 		players[i]->acknowledgeBestiaryDirty(Player::BestiaryDirtySnapshot{
 		    save.bestiarySnapshotId, save.snapshotModifiedBestiaryRaceIds});
+		Stash::acknowledgeSaved(*players[i], save.supplyStashRevision);
 	}
 	return AtomicSaveResult::Committed;
+}
+
+SaveManager::DeliverySaveResult SaveManager::queuePlayerDelivery(const std::vector<Player*>& players)
+{
+	if (players.empty() || !canSavePlayersSync(players)) {
+		return DeliverySaveResult::Failed;
+	}
+	std::vector<PendingPlayerFlush> snapshots;
+	snapshots.reserve(players.size());
+	for (Player* player : players) {
+		auto save = IOLoginData::buildPlayerSave(player);
+		if (!save) {
+			return DeliverySaveResult::Failed;
+		}
+		snapshots.push_back({player->getName(), std::move(*save), false, true});
+	}
+
+	DBTransaction transaction;
+	if (!transaction.begin()) {
+		return DeliverySaveResult::Failed;
+	}
+	for (size_t index = 0; index < players.size(); ++index) {
+		if (!writePendingFlushRows(players[index]->getGUID(), snapshots[index].save)) {
+			return DeliverySaveResult::Failed;
+		}
+	}
+	if (!transaction.commit()) {
+		if (!Database::getInstance().lastFailureIndeterminate()) {
+			return DeliverySaveResult::Failed;
+		}
+		// No player snapshot can be overwritten until the batch outcome is known.
+		for (size_t index = 0; index < players.size(); ++index) {
+			const auto guid = players[index]->getGUID();
+			preserveRejectedSnapshot(guid, std::move(snapshots[index].save));
+			quarantinePlayer(guid, "mailbox-wal", true);
+		}
+		return DeliverySaveResult::Indeterminate;
+	}
+
+	for (size_t index = 0; index < players.size(); ++index) {
+		const auto guid = players[index]->getGUID();
+		flushInFlight.insert(guid);
+		dispatchPlayerFlush(guid, std::move(snapshots[index]));
+	}
+	return DeliverySaveResult::Queued;
 }
 
 void SaveManager::drainPlayerFlushAsync(uint32_t guid, std::function<void(bool)> callback)
@@ -346,7 +468,8 @@ void SaveManager::drainPlayerFlushAsync(uint32_t guid, std::function<void(bool)>
 
 bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = false */)
 {
-	if (!player || !g_dispatcher.isDispatcherThread() || hasFailedRecovery(player->getGUID())) {
+	if (!player || !g_dispatcher.isDispatcherThread() || Stash::isMutating(*player) ||
+	    Database::getInstance().isInTransaction() || hasFailedRecovery(player->getGUID())) {
 		return false;
 	}
 	const uint32_t guid = player->getGUID();
@@ -365,6 +488,7 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 		const bool trackNext = oldTracked || trackSaveAll ||
 		    (active != activeFlushes.end() && active->second.trackedBySaveAll);
 		if (old != pendingFlushes.end() && old->second.save.queries == save->queries) {
+			old->second.save.supplyStashRevision = save->supplyStashRevision;
 			if (trackNext && !oldTracked) {
 				old->second.trackedBySaveAll = true;
 				beginTrackedFlush();
@@ -379,14 +503,14 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 		if (trackNext && !oldTracked) {
 			beginTrackedFlush();
 		}
-		pendingFlushes[guid] = PendingPlayerFlush{player->getName(), std::move(*save), trackNext};
+		pendingFlushes[guid] = PendingPlayerFlush{player->getName(), std::move(*save), trackNext, true};
 		return true;
 	}
 	flushInFlight.insert(guid);
 	if (trackSaveAll) {
 		beginTrackedFlush();
 	}
-	dispatchPlayerFlush(guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll});
+	dispatchPlayerFlush(guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, false});
 	return !hasFailedRecovery(guid);
 }
 
@@ -439,7 +563,7 @@ void SaveManager::onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result
 
 void SaveManager::dispatchPlayerFlush(uint32_t guid, PendingPlayerFlush pending)
 {
-	if (!savePendingFlushToDB(guid, pending.save)) {
+	if (!pending.walPersisted && !savePendingFlushToDB(guid, pending.save)) {
 		preserveRejectedSnapshot(guid, std::move(pending.save));
 		flushInFlight.erase(guid);
 		if (pending.trackedBySaveAll) {
@@ -486,6 +610,7 @@ void SaveManager::acknowledgePlayerSave(uint32_t guid, const IOLoginData::Player
 			save.bestiarySnapshotId,
 			save.snapshotModifiedBestiaryRaceIds
 		});
+		Stash::acknowledgeSaved(*player, save.supplyStashRevision);
 	}
 }
 
@@ -504,6 +629,9 @@ void SaveManager::completeTrackedFlush() noexcept
 		return;
 	}
 	if (prev == 1) {
+		if (currentCyclePeriodic) {
+			periodicSaveOutcome = cycleFailures == 0;
+		}
 		saving.store(false, std::memory_order_release);
 		LOG_INFO(fmt::format("[SaveManager] cycle_flush_complete status={} elapsed_ms={} snapshot_us={} wal_us={} failures={}",
 		    cycleFailures ? "partial" : "complete", std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -551,6 +679,16 @@ void SaveManager::preserveRejectedSnapshot(uint32_t guid, IOLoginData::PlayerSav
 
 bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
 {
+	if (Database::getInstance().isInTransaction()) {
+		LOG_ERROR(fmt::format("[SaveManager] guid={} WAL write refused: database already in a transaction.", guid));
+		return false;
+	}
+	DBTransaction transaction;
+	return transaction.begin() && writePendingFlushRows(guid, save) && transaction.commit();
+}
+
+bool SaveManager::writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
+{
 	const auto walStart = std::chrono::steady_clock::now();
 	struct WalTimer {
 		uint64_t& elapsed;
@@ -565,14 +703,13 @@ bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSna
 	for (const auto& query : save.queries) {
 		fingerprint += std::to_string(query.size()) + ":" + query;
 	}
-	const auto header = db.escapeString("-- tfs-save:" + transformToSHA1Hex(fingerprint));
-	// A worker for an older generation must never delete a newer queued WAL.
+	const uint64_t generation = ++nextWalGeneration;
+	const auto header = db.escapeString(fmt::format("-- tfs-save:{:d}:{}", generation, transformToSHA1Hex(fingerprint)));
+	// A worker for an older generation must never delete a newer queued WAL, even under ABA state transitions.
 	save.walClearQuery = fmt::format(
 	    "DELETE w FROM `player_save_async_pending` w INNER JOIN `player_save_async_pending` h ON h.`guid`=w.`guid` "
 	    "AND h.`query_index`=0 AND h.`query_text`={} WHERE w.`guid`={}", header, guid);
-	DBTransaction transaction;
-	if (!transaction.begin() || !db.executeQuery(fmt::format(
-	    "DELETE FROM `player_save_async_pending` WHERE `guid`={}", guid))) {
+	if (!db.executeQuery(fmt::format("DELETE FROM `player_save_async_pending` WHERE `guid`={}", guid))) {
 		return false;
 	}
 	DBInsert insert("INSERT INTO `player_save_async_pending` (`guid`,`query_index`,`query_text`,`created_at`) VALUES ");
@@ -585,7 +722,7 @@ bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSna
 			return false;
 		}
 	}
-	return insert.execute() && transaction.commit();
+	return insert.execute();
 }
 
 bool SaveManager::normalizeLegacyOnlineTimeQuery(std::string& query)
@@ -686,6 +823,7 @@ void SaveManager::saveMapAsync()
 
 	bool mapSaved = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {
+		shutdownWatchdogBeat(); // map serialization also reports progress per house
 		if (IOMapSerialize::saveHouseInfo() && IOMapSerialize::saveHouseItems()) {
 			mapSaved = true;
 			break;

@@ -2112,6 +2112,13 @@ private:
 	friend class LuaScriptInterface;
 	friend class Map;
 	friend class Actions;
+	// Supply Stash is loaded on demand and saved together with inventory and depot.
+	std::optional<std::map<std::pair<uint16_t, uint8_t>, uint32_t>> supplyStash;
+	uint64_t supplyStashRevision = 0;
+	uint64_t supplyStashSavedRevision = 0;
+	bool supplyStashMutating = false;
+
+	friend class Stash;
 	friend class IOLoginData;
 	friend class ProtocolGame;
 	friend class ProtocolSpectator;

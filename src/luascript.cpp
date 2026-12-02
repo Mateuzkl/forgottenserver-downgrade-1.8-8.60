@@ -23,6 +23,7 @@
 #include "party.h"
 #include "player.h"
 #include "protocolstatus.h"
+#include "save_manager.h"
 #include "scheduler.h"
 #include "script.h"
 #include "scriptmanager.h"
@@ -1671,6 +1672,8 @@ void Lua::pushReflect(lua_State* L, const Reflect& reflect)
  * The function mutates the interface's lua_State by creating globals, registering C functions,
  * and storing metatables/references used by script execution and scheduled timer events.
  */
+static int luaGameIsPlayerPersistenceBusy(lua_State* L);
+
 void LuaScriptInterface::registerFunctions()
 {
 	// doPlayerAddItem(uid, itemid, <optional: default: 1> count/subtype)
@@ -1733,6 +1736,7 @@ void LuaScriptInterface::registerFunctions()
 
 	// saveServer()
 	lua_register(luaState, "saveServer", LuaScriptInterface::luaSaveServer);
+	lua_register(luaState, "getPeriodicSaveOutcome", LuaScriptInterface::luaGetPeriodicSaveOutcome);
 
 	// cleanMap()
 	lua_register(luaState, "cleanMap", LuaScriptInterface::luaCleanMap);
@@ -3791,6 +3795,7 @@ void LuaScriptInterface::registerFunctions()
 
 	// lua modules
 	registerGame();
+	registerMethod("Game", "isPlayerPersistenceBusy", luaGameIsPlayerPersistenceBusy);
 	registerVariant();
 	registerPosition();
 	registerZone();
@@ -4711,12 +4716,44 @@ int LuaScriptInterface::luaStopEvent(lua_State* L)
 	return 1;
 }
 
+static int luaGameIsPlayerPersistenceBusy(lua_State* L)
+{
+	// Game.isPlayerPersistenceBusy(guid)
+	// true if an offline write to this player's row is unsafe right now (pending/in-flight flush, WAL row,
+	// quarantine, or login in progress).
+	Lua::pushBoolean(L, g_saveManager.isPlayerPersistenceBusy(Lua::getNumber<uint32_t>(L, 1)));
+	return 1;
+}
+
 int LuaScriptInterface::luaSaveServer(lua_State* L)
 {
 	// saveServer([reason = "manual"])
-	g_globalEvents->save();
-	g_game.saveGameState(false, lua_isstring(L, 1) ? Lua::getString(L, 1) : "manual");
-	Lua::pushBoolean(L, true);
+	if (g_game.getGameState() == GAME_STATE_SHUTDOWN || g_game.isSavingGameState()) {
+		LOG_WARN("[LuaScriptInterface::luaSaveServer] Ignored recursive or post-shutdown saveServer() call.");
+		Lua::pushBoolean(L, false);
+		return 1;
+	}
+	// Returns true only if a save cycle actually started (false while a previous async flush is still pending).
+	const auto reason = lua_isstring(L, 1) ? Lua::getString(L, 1) : "manual";
+	const auto previousCycle = g_saveManager.getPeriodicSaveCycle();
+	const bool accepted = g_game.saveGameState(false, reason, true);
+	Lua::pushBoolean(L, accepted);
+	const auto cycle = g_saveManager.getPeriodicSaveCycle();
+	if (accepted && reason == "periodic" && cycle != previousCycle) {
+		lua_pushinteger(L, static_cast<lua_Integer>(cycle));
+		return 2;
+	}
+	return 1;
+}
+
+int LuaScriptInterface::luaGetPeriodicSaveOutcome(lua_State* L)
+{
+	const auto outcome = g_saveManager.getPeriodicSaveOutcome(Lua::getInteger<uint64_t>(L, 1, 0));
+	if (outcome.has_value()) {
+		Lua::pushBoolean(L, *outcome);
+	} else {
+		lua_pushnil(L);
+	}
 	return 1;
 }
 

@@ -12,6 +12,8 @@
 #include "game.h"
 #include "inbox.h"
 #include "player.h"
+#include "save_manager.h"
+#include "stash.h"
 #include "vocation.h"
 #include "logger.h"
 #include "tools.h"
@@ -1194,7 +1196,7 @@ bool IOLoginData::addRewardItems(uint32_t playerId, const ItemBlockList& itemLis
 
 std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Player* player)
 {
-	if (!player) {
+	if (!player || Stash::isMutating(*player)) {
 		return std::nullopt;
 	}
 
@@ -1206,7 +1208,7 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 	std::vector<std::string> queries;
 	try {
 		QueryCaptureScope capture{queries};
-		if (!savePlayerQueries(player, bestiarySnapshot)) {
+		if (!savePlayerQueries(player, bestiarySnapshot) || !Stash::captureSave(*player)) {
 			return std::nullopt;
 		}
 	} catch (const std::exception& e) {
@@ -1221,7 +1223,8 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 		storageSnapshot.removedKeys,
 		bestiarySnapshot.snapshotId,
 		bestiarySnapshot.modifiedRaceIds,
-		{} // walClearQuery is assigned when the SaveManager records this generation.
+		{}, // walClearQuery is assigned when the SaveManager records this generation.
+		player->supplyStashRevision
 	};
 }
 
@@ -1259,7 +1262,10 @@ IOLoginData::FlushResult IOLoginData::flushPlayerSaveChecked(const PlayerSaveSna
 			return FlushResult::Failed;
 		}
 		// Never retry a lost COMMIT acknowledgement on the worker.
-		return transaction.commit() ? FlushResult::Committed : FlushResult::Indeterminate;
+		if (transaction.commit()) {
+			return FlushResult::Committed;
+		}
+		return db.lastFailureIndeterminate() ? FlushResult::Indeterminate : FlushResult::Failed;
 	}
 	return FlushResult::Failed;
 }
@@ -1282,6 +1288,7 @@ bool IOLoginData::savePlayer(Player* player)
 			queries->bestiarySnapshotId,
 			queries->snapshotModifiedBestiaryRaceIds
 		});
+		Stash::acknowledgeSaved(*player, queries->supplyStashRevision);
 	}
 	return success;
 }
@@ -1467,6 +1474,15 @@ bool IOLoginData::savePlayerQueries(Player* player, const Player::BestiaryDirtyS
 		if (it.second->needsSave()) {
 			needsSave = true;
 			break;
+		}
+	}
+
+	if (!needsSave) {
+		for (const auto& it : player->depotChests) {
+			if (it.second->needsSave()) {
+				needsSave = true;
+				break;
+			}
 		}
 	}
 
@@ -1730,6 +1746,14 @@ bool IOLoginData::savePlayerDailyRewardStorages(Player* player)
 	};
 
 	const uint32_t playerId = player->getGUID();
+	if (g_saveManager.hasFailedRecovery(playerId)) {
+		return false;
+	}
+	if (g_saveManager.hasPendingPlayerSave(playerId)) {
+		// Never write directly to player_storage or clear dirty flags while an older async save
+		// is in flight: that worker could overwrite these rows with stale values.
+		return !player->isOffline() && g_saveManager.savePlayer(player);
+	}
 	const Player::StorageDirtySnapshot storageSnapshot = player->getStorageDirtySnapshot();
 
 	DBInsert storageQuery("INSERT INTO `player_storage` (`player_id`, `key`, `value`) VALUES ");

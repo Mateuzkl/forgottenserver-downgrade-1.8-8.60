@@ -36,6 +36,7 @@ public:
 	Cylinder* getRealParent() const override { return parent; }
 
 	bool needsSave() { return save; }
+	void markForSave() { save = true; }
 
 private:
 	uint32_t maxDepotItems = 2000;

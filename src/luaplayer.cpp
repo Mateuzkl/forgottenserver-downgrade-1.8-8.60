@@ -2405,6 +2405,38 @@ int luaPlayerRemoveMoney(lua_State* L)
 	return 1;
 }
 
+int luaPlayerTransferBankToOffline(lua_State* L)
+{
+	// player:transferBankToOffline(targetGuid, amount) -- atomic: sender debit + offline target credit
+	Player* player = getUserdata<Player>(L, 1);
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto targetGuid = getInteger<uint32_t>(L, 2);
+	const auto amount = getInteger<uint64_t>(L, 3);
+	const uint64_t balance = player->getBankBalance();
+	if (amount == 0 || targetGuid == 0 || targetGuid == player->getGUID() || balance < amount ||
+	    g_game.getPlayerByGUID(targetGuid) || g_saveManager.isPlayerPersistenceBusy(targetGuid) ||
+	    !g_saveManager.canSavePlayersSync({player})) {
+		pushBoolean(L, false);
+		return 1;
+	}
+
+	Database& db = Database::getInstance();
+	player->setBankBalance(balance - amount);
+	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `players` SET `balance` = `balance` + {} WHERE `id` = {}", amount, targetGuid)) &&
+		       db.getAffectedRows() == 1;
+	});
+	if (result == SaveManager::AtomicSaveResult::Failed) {
+		player->setBankBalance(balance);
+	}
+	// Indeterminate: the commit may have happened, never refund
+	pushBoolean(L, result == SaveManager::AtomicSaveResult::Committed);
+	return 1;
+}
+
 int luaPlayerShowTextDialog(lua_State* L)
 {
 	// player:showTextDialog(id or name or userdata[, text[, canWrite[, length]]])
@@ -3310,7 +3342,10 @@ int luaPlayerSave(lua_State* L)
 	Player* player = getUserdata<Player>(L, 1);
 	if (player) {
 		player->setLoginPosition(player->getPosition());
-		pushBoolean(L, g_saveManager.savePlayerSync(player));
+		// true: committed, or durably queued in the WAL (will be applied; do NOT roll back).
+		// false: real failure (nothing durable / player quarantined).
+		const auto result = g_saveManager.savePlayerSyncResult(player);
+		pushBoolean(L, result != SaveManager::SyncSaveResult::Failed);
 	} else {
 		lua_pushnil(L);
 	}
@@ -3359,22 +3394,42 @@ int luaPlayerDrainAsyncSave(lua_State* L)
 		return 2;
 	}
 
-	int32_t cbRef = luaL_ref(L, LUA_REGISTRYINDEX);
+	lua_pushvalue(L, 2);
+	const int32_t cbRef = luaL_ref(L, LUA_REGISTRYINDEX);
 	const uint32_t guid = player->getGUID();
 
+	// Releases the registry ref even if the dispatcher drops the task unrun (stopped).
+	// Sole owner of the registry ref: non-copyable so no temporary can release it early.
+	struct CallbackRef
+	{
+		explicit CallbackRef(int32_t r) : ref(r) {}
+		CallbackRef(const CallbackRef&) = delete;
+		CallbackRef& operator=(const CallbackRef&) = delete;
+		int32_t ref;
+		~CallbackRef()
+		{
+			if (ref != LUA_NOREF && g_dispatcher.isDispatcherThread()) {
+				if (lua_State* luaState = g_luaEnvironment.getLuaState()) {
+					luaL_unref(luaState, LUA_REGISTRYINDEX, ref);
+				}
+			}
+		}
+	};
+	auto holder = std::make_shared<CallbackRef>(cbRef);
+
 	g_saveManager.drainPlayerFlushAsync(guid,
-		[cbRef](bool success) {
-			g_dispatcher.addTask([cbRef, success]() {
+		[holder](bool success) {
+			g_dispatcher.addTask([holder, success]() {
 				lua_State* luaState = g_luaEnvironment.getLuaState();
 				if (!luaState) return;
 
-				lua_rawgeti(luaState, LUA_REGISTRYINDEX, cbRef);
+				lua_rawgeti(luaState, LUA_REGISTRYINDEX, holder->ref);
 				lua_pushboolean(luaState, success ? 1 : 0);
 				if (lua_pcall(luaState, 1, 0, 0) != LUA_OK) {
 					LOG_ERROR(fmt::format("[luaPlayerDrainAsyncSave] callback error: {}",
 						lua_tostring(luaState, -1)));
+					lua_pop(luaState, 1);
 				}
-				luaL_unref(luaState, LUA_REGISTRYINDEX, cbRef);
 			});
 		});
 
@@ -5298,6 +5353,7 @@ void LuaScriptInterface::registerPlayer()
 	registerMethod("Player", "getMoney", luaPlayerGetMoney);
 	registerMethod("Player", "addMoney", luaPlayerAddMoney);
 	registerMethod("Player", "removeMoney", luaPlayerRemoveMoney);
+	registerMethod("Player", "transferBankToOffline", luaPlayerTransferBankToOffline);
 
 	registerMethod("Player", "showTextDialog", luaPlayerShowTextDialog);
 

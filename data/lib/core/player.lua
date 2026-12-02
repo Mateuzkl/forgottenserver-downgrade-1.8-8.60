@@ -278,14 +278,34 @@ function Player.transferMoneyTo(self, target, amount)
 	-- See if player is online
 	local targetPlayer = Player(target.guid)
 	if targetPlayer then
+		self:setBankBalance(balance - amount)
 		targetPlayer:setBankBalance(targetPlayer:getBankBalance() + amount)
-	else
-		db.query("UPDATE `players` SET `balance` = `balance` + " .. amount .. " WHERE `id` = '" ..
-			         target.guid .. "'")
+		return true
 	end
 
-	self:setBankBalance(self:getBankBalance() - amount)
-	return true
+	-- Offline target: native atomic path (sender debit + target credit in one transaction)
+	return self:transferBankToOffline(target.guid, amount) == true
+end
+
+-- Credits a player's bank without debiting anyone (caller already took the funds from elsewhere).
+function Player.creditBankByGuid(guid, amount)
+	if math.type(amount) ~= "integer" or amount <= 0 then
+		return false
+	end
+	local targetPlayer = Player(guid)
+	if targetPlayer then
+		local balance = targetPlayer:getBankBalance()
+		if balance < 0 or amount > math.maxinteger - balance then
+			return false
+		end
+		targetPlayer:setBankBalance(balance + amount)
+		return true
+	end
+	if Game.isPlayerPersistenceBusy(guid) then
+		return false
+	end
+	return db.query("UPDATE `players` SET `balance` = `balance` + " .. amount ..
+		            " WHERE `id` = " .. math.floor(guid)) and db.affectedRows() == 1
 end
 
 function Player.canCarryMoney(self, amount)
@@ -556,12 +576,18 @@ do
 		if not guild then
 			return false, "You are not in a guild."
 		end
+		if guild:isBankBalanceBlocked() then
+			return false, "The guild bank is temporarily unavailable."
+		end
 
-		if not self:removeMoney(amount) then
+		if self:getMoney() < amount then
 			return false, "You don't have enough money."
 		end
 
-		guild:setBankBalance(guild:getBankBalance() + amount)
+		-- native atomic path: cash removal + guild balance + transaction log in one commit
+		if not guild:depositCashFromPlayer(self, amount) then
+			return false, "The guild bank is temporarily unavailable."
+		end
 		return true, "Successfully deposited " .. amount .. " gold to guild bank."
 	end
 
@@ -569,6 +595,9 @@ do
 		local guild = self:getGuild()
 		if not guild then
 			return false, "You are not in a guild."
+		end
+		if guild:isBankBalanceBlocked() then
+			return false, "The guild bank is temporarily unavailable."
 		end
 
 		-- Check if player has permission (Leader or Vice-Leader)
@@ -580,11 +609,17 @@ do
 			return false, "Guild doesn't have enough money."
 		end
 
-		if not self:addMoney(amount) then
-			return false, "You can't carry that much money."
+		if not self:canCarryMoney(amount) then
+			return false, "You cannot carry that much money."
 		end
 
-		guild:setBankBalance(guild:getBankBalance() - amount)
+		-- native atomic path: guild debit + player bank credit in one commit, then the usual
+		-- in-memory bank -> cash move (same persistence as a regular bank withdrawal)
+		if not guild:withdrawToPlayer(self, amount) then
+			return false, "The guild bank is temporarily unavailable."
+		end
+		self:setBankBalance(self:getBankBalance() - amount)
+		self:addMoney(amount)
 		return true, "Successfully withdrew " .. amount .. " gold from guild bank."
 	end
 
@@ -592,6 +627,9 @@ do
 		local guild = self:getGuild()
 		if not guild then
 			return false, "You are not in a guild."
+		end
+		if guild:isBankBalanceBlocked() then
+			return false, "The guild bank is temporarily unavailable."
 		end
 
 		-- Check if player has permission (Leader or Vice-Leader)
@@ -608,8 +646,10 @@ do
 			return false, "Target player not found."
 		end
 
-		guild:setBankBalance(guild:getBankBalance() - amount)
-		target:setBankBalance(target:getBankBalance() + amount)
+		-- native atomic path: guild debit + recipient bank credit in one commit
+		if not guild:transferToPlayerBank(target:getGuid(), amount, self:getGuid()) then
+			return false, "The guild bank is temporarily unavailable."
+		end
 		return true, "Successfully transferred " .. amount .. " gold to " .. target:getName() .. "."
 	end
 

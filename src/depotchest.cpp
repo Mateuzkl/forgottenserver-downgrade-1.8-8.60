@@ -83,7 +83,7 @@ void DepotChest::postAddNotification(Thing* thing, const Cylinder* oldParent, in
 		parent->postAddNotification(thing, oldParent, index, LINK_PARENT);
 	}
 
-	save = true;
+	markForSave();
 }
 
 void DepotChest::postRemoveNotification(Thing* thing, const Cylinder* newParent, int32_t index, cylinderlink_t)
@@ -93,7 +93,7 @@ void DepotChest::postRemoveNotification(Thing* thing, const Cylinder* newParent,
 		parent->postRemoveNotification(thing, newParent, index, LINK_PARENT);
 	}
 
-	save = true;
+	markForSave();
 }
 
 DepotBox::DepotBox(uint16_t type) : Container(type) {}

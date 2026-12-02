@@ -9,6 +9,7 @@
 #include "game.h"
 #include "logger.h"
 #include "player.h"
+#include "save_manager.h"
 
 #include <algorithm>
 #include <array>
@@ -276,6 +277,11 @@ bool BestiaryCharmSystem::setCharmPoints(uint32_t playerGuid, uint32_t points) c
 	if (const auto player = g_game.getPlayerByGUID(playerGuid)) {
 		player->setBestiaryCharmPoints(points);
 		return true;
+	}
+
+	// A direct UPDATE would race with pending/in-flight saves, WAL rows or a login in progress.
+	if (g_saveManager.isPlayerPersistenceBusy(playerGuid)) {
+		return false;
 	}
 
 	return Database::getInstance().executeQuery(

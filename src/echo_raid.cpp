@@ -17,6 +17,7 @@
 #include "monster.h"
 #include "monsters.h"
 #include "player.h"
+#include "save_manager.h"
 #include "script.h"
 #include "scriptmanager.h"
 #include "tile.h"
@@ -24,9 +25,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <fmt/format.h>
 #include <limits>
 #include <sstream>
+#ifdef _WIN32
+#include <io.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 extern Game g_game;
 extern Monsters g_monsters;
@@ -38,6 +52,63 @@ namespace {
 constexpr uint64_t ECHO_TICK_INTERVAL_MS = 100;
 constexpr uint64_t WARDEN_REWARD_RETRY_INITIAL_MS = 1000;
 constexpr uint64_t WARDEN_REWARD_RETRY_MAX_MS = 60000;
+const std::filesystem::path wardenRewardDirectory{"data/echo-warden-pending"};
+
+std::filesystem::path wardenRewardPath(uint32_t guid, uint16_t raceId)
+{
+	return wardenRewardDirectory / fmt::format("{}-{}.reward", guid, raceId);
+}
+
+#ifndef _WIN32
+bool syncWardenRewardDirectory(const std::filesystem::path& path)
+{
+	const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		return false;
+	}
+	const bool synced = fsync(fd) == 0;
+	close(fd);
+	return synced;
+}
+#endif
+
+bool writeWardenReward(uint32_t guid, uint16_t raceId, uint32_t points)
+{
+	const auto path = wardenRewardPath(guid, raceId);
+	auto temporary = path;
+	temporary += ".tmp";
+	std::error_code error;
+	std::filesystem::create_directories(wardenRewardDirectory, error);
+	if (error) {
+		return false;
+	}
+#ifdef _WIN32
+	std::FILE* file = _wfopen(temporary.c_str(), L"wb");
+#else
+	std::FILE* file = std::fopen(temporary.c_str(), "wb");
+#endif
+	if (!file) {
+		return false;
+	}
+	bool written = std::fprintf(file, "%u %u %u\n", static_cast<unsigned>(guid),
+	                            static_cast<unsigned>(raceId), static_cast<unsigned>(points)) > 0 &&
+	               std::fflush(file) == 0;
+#ifdef _WIN32
+	written = written && _commit(_fileno(file)) == 0;
+#else
+	written = written && fsync(fileno(file)) == 0;
+#endif
+	if (std::fclose(file) != 0 || !written) {
+		return false;
+	}
+#ifdef _WIN32
+	return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+	std::filesystem::rename(temporary, path, error);
+	return !error && syncWardenRewardDirectory(wardenRewardDirectory) &&
+	       syncWardenRewardDirectory(wardenRewardDirectory.parent_path());
+#endif
+}
 
 std::string trim(std::string_view value)
 {
@@ -720,6 +791,10 @@ void EchoRaidManager::tick(uint64_t now)
 		return;
 	}
 	nextTickAt = now + ECHO_TICK_INTERVAL_MS;
+	if (!wardenRewardsLoaded) {
+		loadPendingWardenRewards();
+		wardenRewardsLoaded = true;
+	}
 	retryPendingWardenRewards(now);
 	if (!isEnabled()) {
 		return;
@@ -806,6 +881,10 @@ void EchoRaidManager::cleanupAll()
 		cleanupRaid(raidId);
 	}
 	creatureToRaid.clear();
+
+	if (g_game.getGameState() == GAME_STATE_SHUTDOWN) {
+		retryPendingWardenRewards(static_cast<uint64_t>(OTSYS_TIME()), true);
+	}
 }
 
 uint32_t EchoRaidManager::firstWardenCharmPoints(uint8_t stars) const
@@ -817,58 +896,114 @@ uint32_t EchoRaidManager::firstWardenCharmPoints(uint8_t stars) const
 bool EchoRaidManager::persistWardenReward(uint32_t playerGuid, uint16_t raceId, uint32_t charmPoints,
 	                                      bool& insertedClaim)
 {
-	return DBTransaction::executeWithinTransactionRollbackOnFailure([&] {
-		insertedClaim = false;
-		Database& database = Database::getInstance();
-		if (!database.executeQuery(fmt::format(
-		        "INSERT IGNORE INTO `player_echo_warden_rewards` (`player_id`, `raceid`) VALUES ({}, {})",
-		        playerGuid, raceId))) {
-			return false;
-		}
+	insertedClaim = false;
+	if (g_saveManager.isPlayerPersistenceBusy(playerGuid)) {
+		return false;
+	}
 
-		insertedClaim = database.getAffectedRows() == 1;
-		return !insertedClaim || database.executeQuery(fmt::format(
-		    "UPDATE `players` SET `charmpoints` = LEAST(4294967295, `charmpoints` + {}) WHERE `id` = {}",
-		    charmPoints, playerGuid));
+	auto& database = Database::getInstance();
+	const auto claim = database.storeQuery(fmt::format(
+	    "SELECT COUNT(*) AS `claimed` FROM `player_echo_warden_rewards` WHERE `player_id` = {} AND `raceid` = {}",
+	    playerGuid, raceId));
+	if (!claim || claim->getNumber<uint32_t>("claimed") != 0) {
+		return static_cast<bool>(claim);
+	}
+
+	const auto player = g_game.getPlayerByGUID(playerGuid);
+	const auto previousPoints = player ? player->getBestiaryCharmPoints() : 0;
+	const std::vector<Player*> players = player ? std::vector<Player*>{player.get()} : std::vector<Player*>{};
+	if (player) {
+		player->addBestiaryCharmPoints(charmPoints);
+	}
+	const auto result = g_saveManager.savePlayersAtomic(players, [&] {
+		return database.executeQuery(fmt::format(
+		           "INSERT INTO `player_echo_warden_rewards` (`player_id`, `raceid`) VALUES ({}, {})",
+		           playerGuid, raceId)) &&
+		       database.getAffectedRows() == 1 &&
+		       (player || database.executeQuery(fmt::format(
+		           "UPDATE `players` SET `charmpoints` = LEAST(4294967295, `charmpoints` + {}) WHERE `id` = {}",
+		           charmPoints, playerGuid)));
 	});
+	if (result == SaveManager::AtomicSaveResult::Failed && player) {
+		player->setBestiaryCharmPoints(previousPoints);
+	}
+	insertedClaim = result == SaveManager::AtomicSaveResult::Committed;
+	return insertedClaim;
+}
+
+void EchoRaidManager::loadPendingWardenRewards()
+{
+	std::error_code error;
+	if (!std::filesystem::exists(wardenRewardDirectory, error) && !error) {
+		return;
+	}
+	for (std::filesystem::directory_iterator it(wardenRewardDirectory, error), end; !error && it != end;
+	     it.increment(error)) {
+		const auto& path = it->path();
+		if (path.extension() != ".reward") {
+			continue;
+		}
+		std::ifstream input(path);
+		uint32_t guid = 0, raceId = 0, points = 0;
+		if (!(input >> guid >> raceId >> points) || guid == 0 || raceId == 0 ||
+		    raceId > std::numeric_limits<uint16_t>::max() ||
+		    path != wardenRewardPath(guid, static_cast<uint16_t>(raceId))) {
+			LOG_ERROR("[EchoRaid] Invalid pending Warden reward file: {}", path.string());
+			continue;
+		}
+		const auto race = static_cast<uint16_t>(raceId);
+		const uint64_t key = (static_cast<uint64_t>(guid) << 16) | race;
+		pendingWardenRewards.try_emplace(key, PendingWardenReward{guid, race, points, 0, 0, true});
+	}
+	if (error) {
+		LOG_ERROR("[EchoRaid] Could not read pending Warden rewards: {}", error.message());
+	}
 }
 
 void EchoRaidManager::queueWardenRewardRetry(uint32_t playerGuid, uint16_t raceId, uint32_t charmPoints)
 {
 	const uint64_t key = (static_cast<uint64_t>(playerGuid) << 16) | raceId;
-	pendingWardenRewards.try_emplace(key, PendingWardenReward{
-	    playerGuid, raceId, charmPoints, static_cast<uint64_t>(OTSYS_TIME()) + WARDEN_REWARD_RETRY_INITIAL_MS, 0});
+	pendingWardenRewards.try_emplace(key, PendingWardenReward{playerGuid, raceId, charmPoints, 0, 0, false});
 }
 
-void EchoRaidManager::retryPendingWardenRewards(uint64_t now)
+void EchoRaidManager::retryPendingWardenRewards(uint64_t now, bool shuttingDown)
 {
 	for (auto it = pendingWardenRewards.begin(); it != pendingWardenRewards.end();) {
 		PendingWardenReward& reward = it->second;
-		if (now < reward.nextAttemptAt) {
+		if (!shuttingDown && now < reward.nextAttemptAt) {
 			++it;
 			continue;
 		}
 
+		if (!reward.journaled) {
+			reward.journaled = writeWardenReward(reward.playerGuid, reward.raceId, reward.charmPoints);
+		}
 		bool insertedClaim = false;
 		if (!persistWardenReward(reward.playerGuid, reward.raceId, reward.charmPoints, insertedClaim)) {
 			reward.attempts = std::min<uint8_t>(static_cast<uint8_t>(reward.attempts + 1), 6);
 			const uint64_t retryDelay = std::min<uint64_t>(
 			    WARDEN_REWARD_RETRY_INITIAL_MS << reward.attempts, WARDEN_REWARD_RETRY_MAX_MS);
 			reward.nextAttemptAt = now + retryDelay;
-			LOG_ERROR("[EchoRaid] First Warden reward retry failed for player {} and race {}; retrying in {} ms",
-			          reward.playerGuid, reward.raceId, retryDelay);
+			if (!reward.journaled) {
+				LOG_CRITICAL("[EchoRaid] Warden reward for player {} and race {} could not be persisted to disk or SQL.",
+				             reward.playerGuid, reward.raceId);
+			}
 			++it;
 			continue;
 		}
 
 		if (insertedClaim) {
 			if (const auto player = g_game.getPlayerByGUID(reward.playerGuid); player && !player->isRemoved()) {
-				player->addBestiaryCharmPoints(reward.charmPoints);
 				player->sendEchoWardenReward(reward.raceId, reward.charmPoints);
 				player->sendTextMessage(
 				    MESSAGE_EVENT_ADVANCE,
 				    fmt::format("First Echo Warden defeated for this species: +{} Charm Points.", reward.charmPoints));
 			}
+		}
+		std::error_code error;
+		std::filesystem::remove(wardenRewardPath(reward.playerGuid, reward.raceId), error);
+		if (error) {
+			LOG_WARN("[EchoRaid] Could not remove the completed Warden reward journal: {}", error.message());
 		}
 		it = pendingWardenRewards.erase(it);
 	}
@@ -918,49 +1053,10 @@ void EchoRaidManager::grantWardenRewards(Monster& monster,
 		return;
 	}
 
-	// One death uses one transaction for all recipients. The unique key remains
-	// the authority for first-kill eligibility, while avoiding a transaction and
-	// an unnecessary SELECT ... FOR UPDATE for every damage participant.
-	std::vector<bool> insertedClaims(eligibleRecipients.size(), false);
-	const bool persisted = DBTransaction::executeWithinTransactionRollbackOnFailure([&] {
-		Database& database = Database::getInstance();
-		for (size_t index = 0; index < eligibleRecipients.size(); ++index) {
-			const uint32_t playerGuid = eligibleRecipients[index]->getGUID();
-			if (!database.executeQuery(fmt::format(
-			        "INSERT IGNORE INTO `player_echo_warden_rewards` (`player_id`, `raceid`) VALUES ({}, {})",
-			        playerGuid, raceId))) {
-				return false;
-			}
-			insertedClaims[index] = database.getAffectedRows() == 1;
-			if (insertedClaims[index] && !database.executeQuery(fmt::format(
-			        "UPDATE `players` SET `charmpoints` = LEAST(4294967295, `charmpoints` + {}) "
-			        "WHERE `id` = {}",
-			        charmPoints, playerGuid))) {
-				return false;
-			}
-		}
-		return true;
-	});
-	if (!persisted) {
-		LOG_ERROR("[EchoRaid] Failed to persist first Warden rewards for race {} ({} recipients)", raceId,
-		          eligibleRecipients.size());
-		for (const auto& player : eligibleRecipients) {
-			queueWardenRewardRetry(player->getGUID(), raceId, charmPoints);
-		}
-		return;
+	for (const auto& player : eligibleRecipients) {
+		queueWardenRewardRetry(player->getGUID(), raceId, charmPoints);
 	}
-
-	for (size_t index = 0; index < eligibleRecipients.size(); ++index) {
-		if (!insertedClaims[index]) {
-			continue;
-		}
-		const auto& player = eligibleRecipients[index];
-		player->addBestiaryCharmPoints(charmPoints);
-		player->sendEchoWardenReward(raceId, charmPoints);
-		player->sendTextMessage(MESSAGE_EVENT_ADVANCE,
-		                        fmt::format("First Echo Warden defeated for this species: +{} Charm Points.",
-		                                    charmPoints));
-	}
+	retryPendingWardenRewards(static_cast<uint64_t>(OTSYS_TIME()));
 }
 
 uint16_t EchoRaidManager::selectBasicScroll() const

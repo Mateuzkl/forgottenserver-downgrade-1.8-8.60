@@ -7,6 +7,8 @@
 #include "logger.h"
 #include "thread_pool.h"
 #include <fmt/format.h>
+#include <string_view>
+#include <unordered_map>
 
 int64_t KV::lastTimestamp_ = 0;
 uint64_t KV::counter_ = 0;
@@ -192,9 +194,30 @@ void KVStore::flush() {
 	}
 
 	if (allSaved) {
+		// Only drop what was actually saved: a set() racing between the snapshot and
+		// here must stay cached (and pending) so a later flush persists it.
 		std::scoped_lock lock(mutex_);
-		store_.clear();
-		pendingEvictions_.clear();
+		for (const auto &[k, v] : snapshot) {
+			auto it = store_.find(k);
+			if (it != store_.end() && it->second.first.isDeleted() == v.isDeleted() && it->second.first == v) {
+				lruQueue_.erase(it->second.second);
+				store_.erase(it);
+			}
+		}
+		std::unordered_multimap<std::string_view, const ValueWrapper *> savedByKey;
+		savedByKey.reserve(snapshot.size());
+		for (const auto &[k, v] : snapshot) {
+			savedByKey.emplace(std::string_view{k}, &v);
+		}
+		std::erase_if(pendingEvictions_, [&savedByKey](const auto &pending) {
+			auto range = savedByKey.equal_range(std::string_view{pending.first});
+			for (auto it = range.first; it != range.second; ++it) {
+				if (it->second->isDeleted() == pending.second.isDeleted() && *it->second == pending.second) {
+					return true;
+				}
+			}
+			return false;
+		});
 	}
 }
 
@@ -322,8 +345,7 @@ bool KVStore::prepareSave(const std::string &key, const ValueWrapper &value, DBI
 	}
 
 	const auto serialized = value.serialize();
-	update.addRow(fmt::format("{}, {}, {}", db.escapeString(key), value.getTimestamp(), db.escapeBlob(serialized.data(), static_cast<uint32_t>(serialized.size()))));
-	return true;
+	return update.addRow(fmt::format("{}, {}, {}", db.escapeString(key), value.getTimestamp(), db.escapeBlob(serialized.data(), static_cast<uint32_t>(serialized.size()))));
 }
 
 bool KVStore::saveAll() {
