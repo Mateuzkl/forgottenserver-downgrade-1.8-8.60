@@ -11,6 +11,7 @@ on:
       - ".github/tests/market_save_regressions.lua"
       - ".github/tests/npc_conversation_timeout.lua"
       - ".github/tests/bestiary_kill_cache.lua"
+      - ".github/tests/forge_proficiency_transactions.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
 
@@ -24,6 +25,7 @@ on:
       - ".github/tests/market_save_regressions.lua"
       - ".github/tests/npc_conversation_timeout.lua"
       - ".github/tests/bestiary_kill_cache.lua"
+      - ".github/tests/forge_proficiency_transactions.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
 
@@ -70,6 +72,9 @@ jobs:
 
       - name: Test Bestiary kill cache recovery
         run: lua5.4 .github/tests/bestiary_kill_cache.lua
+
+      - name: Test Forge and Weapon Proficiency transaction safety
+        run: lua5.4 .github/tests/forge_proficiency_transactions.lua
 
       - name: Test NPC conversation timeout signaling
         run: |

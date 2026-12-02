@@ -143,7 +143,6 @@ local TIER_LOSS_REDUCTION = 50
 local FORGE_DEBUG = false
 
 local forgeOpenSessions = {}
-local forgeLocks = {}
 local forgeHistoryTableReady = false
 
 local function ensureForgeHistoryTable()
@@ -1009,16 +1008,25 @@ local function reportRecovery(player, context, paymentRecovered, itemRecovered)
 end
 
 local function withPlayerLock(player, callback)
-	local guid = player:getGuid()
-	if forgeLocks[guid] then
-		sendForgeMessage(player, "Forge action already in progress.")
-		return false
+	if ForgeTransactions and ForgeTransactions.withPlayerLock then
+		local locked = false
+		local ok, reason, err = ForgeTransactions.withPlayerLock(player, callback, function()
+			locked = true
+			sendForgeMessage(player, "Forge action already in progress.")
+		end)
+		if locked then
+			return false
+		end
+		if ok == false and reason == "internal_error" then
+			print("[CustomForge] " .. tostring(err))
+			sendForgeMessage(player, "Forge action failed.")
+			refreshForge(player)
+			return false
+		end
+		return ok
 	end
 
-	forgeLocks[guid] = true
 	local ok, result = pcall(callback)
-	forgeLocks[guid] = nil
-
 	if not ok then
 		print("[CustomForge] " .. tostring(result))
 		sendForgeMessage(player, "Forge action failed.")
@@ -1230,8 +1238,34 @@ local function handleTransfer(player, msg)
 	end)
 end
 
-local function getDustLimitIncreaseCost(player)
-	return getForgeDustLimit(player) - 75
+local function getNetworkConvertError(action, reason, details)
+	if reason == "locked" then
+		return "Forge action already in progress."
+	elseif reason == "quarantined" or reason == "persistence_failed" then
+		return "Could not save your Forge conversion. Please try again."
+	elseif reason == "not_enough_capacity" then
+		return "You do not have enough capacity."
+	elseif reason == "not_enough_room" then
+		return "Your inventory is full."
+	elseif reason == "not_enough_dust" then
+		if action == 4 then
+			return "You need more Dust to increase your Dust limit."
+		end
+		return "You need more Dust to generate Slivers."
+	elseif reason == "not_enough_slivers" or reason == "debit_failed" then
+		return "You need more Slivers to generate an Exalted Core."
+	elseif reason == "max_limit" then
+		return "Your Dust limit is already at maximum."
+	elseif reason == "limit_storage_failed" or reason == "storage_failed" then
+		if details and details.rollbackOk == false then
+			return "Forge conversion failed and automatic recovery was incomplete. Please contact an administrator."
+		end
+		if action == 4 then
+			return "Could not update your Dust limit; your Dust was restored."
+		end
+		return "Could not complete Forge conversion."
+	end
+	return "Could not complete Forge conversion."
 end
 
 local function handleConvert(player, msg)
@@ -1239,70 +1273,46 @@ local function handleConvert(player, msg)
 		return
 	end
 
-	return withPlayerLock(player, function()
-		local action = msg:getByte()
-
-		if action == 2 then
-			if not removeForgeDust(player, DUST_TO_SLIVERS) then
-				sendForgeMessage(player, "You need more Dust to generate Slivers.")
-				refreshForge(player)
-				return false
-			end
-			local added = player:addItem(FORGE_ITEM_IDS.sliver, SLIVERS_GENERATED)
-			if not added then
-				addForgeDust(player, DUST_TO_SLIVERS)
-				sendForgeMessage(player, "Your inventory is full.")
-				refreshForge(player)
-				return false
-			end
-			addHistoryOrWarn(player, HISTORY_CONVERSION, string.format("%d Dust -> %d Slivers", DUST_TO_SLIVERS, SLIVERS_GENERATED))
-			player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("You successfully converted %d Dust into %d Slivers.", DUST_TO_SLIVERS, SLIVERS_GENERATED))
-			player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
-		elseif action == 3 then
-			if not player:removeItem(FORGE_ITEM_IDS.sliver, SLIVERS_TO_CORE) then
-				sendForgeMessage(player, "You need more Slivers to generate an Exalted Core.")
-				refreshForge(player)
-				return false
-			end
-			local added = player:addItem(FORGE_ITEM_IDS.exaltedCore, 1)
-			if not added then
-				player:addItem(FORGE_ITEM_IDS.sliver, SLIVERS_TO_CORE)
-				sendForgeMessage(player, "Your inventory is full.")
-				refreshForge(player)
-				return false
-			end
-			addHistoryOrWarn(player, HISTORY_CONVERSION, string.format("%d Slivers -> 1 Exalted Core", SLIVERS_TO_CORE))
-			player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("You successfully converted %d Slivers into 1 Exalted Core.", SLIVERS_TO_CORE))
-			player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
-		elseif action == 4 then
-			local limit = getForgeDustLimit(player)
-			if limit >= MAX_DUST_LIMIT then
-				sendForgeMessage(player, "Your Dust limit is already at maximum.")
-				refreshForge(player)
-				return false
-			end
-
-			local cost = getDustLimitIncreaseCost(player)
-			if not removeForgeDust(player, cost) then
-				sendForgeMessage(player, "You need more Dust to increase your Dust limit.")
-				refreshForge(player)
-				return false
-			end
-
-			player:setStorageValue(FORGE_STORAGE.dustLimit, limit + 1)
-			addHistoryOrWarn(player, HISTORY_CONVERSION, string.format("Dust limit %d -> %d", limit, limit + 1))
-			player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("Your Dust limit increased to %d.", limit + 1))
-			player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
-		else
-			sendForgeMessage(player, "Invalid forge conversion.")
+	local action = msg:getByte()
+	local txOpts = { skipRefresh = true }
+	if action == 2 then
+		local ok, reason, details = ForgeTransactions.convertDustToSlivers(player, 1, txOpts)
+		if not ok then
+			sendForgeMessage(player, getNetworkConvertError(action, reason, details))
 			refreshForge(player)
 			return false
 		end
-
-		invalidateForgeCache(player)
+		addHistoryOrWarn(player, HISTORY_CONVERSION, string.format("%d Dust -> %d Slivers", details.dustUsed, details.sliversGained))
+		player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("You successfully converted %d Dust into %d Slivers.", details.dustUsed, details.sliversGained))
+		player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
+	elseif action == 3 then
+		local ok, reason, details = ForgeTransactions.convertSliversToCores(player, 1, txOpts)
+		if not ok then
+			sendForgeMessage(player, getNetworkConvertError(action, reason, details))
+			refreshForge(player)
+			return false
+		end
+		addHistoryOrWarn(player, HISTORY_CONVERSION, string.format("%d Slivers -> %d Exalted Core", details.sliversUsed, details.coresGained))
+		player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("You successfully converted %d Slivers into %d Exalted Core.", details.sliversUsed, details.coresGained))
+		player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
+	elseif action == 4 then
+		local ok, reason, details = ForgeTransactions.increaseDustLimit(player, txOpts)
+		if not ok then
+			sendForgeMessage(player, getNetworkConvertError(action, reason, details))
+			refreshForge(player)
+			return false
+		end
+		addHistoryOrWarn(player, HISTORY_CONVERSION, string.format("Dust limit %d -> %d", details.oldLimit, details.newLimit))
+		player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("Your Dust limit increased to %d.", details.newLimit))
+		player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
+	else
+		sendForgeMessage(player, "Invalid forge conversion.")
 		refreshForge(player)
-		return true
-	end)
+		return false
+	end
+
+	refreshForge(player)
+	return true
 end
 
 local function openForge(player)
@@ -1390,7 +1400,9 @@ forgeHandler:register()
 local forgeSessionCleanup = CreatureEvent("CustomForgeSessionCleanup")
 function forgeSessionCleanup.onLogout(player)
 	forgeOpenSessions[player:getId()] = nil
-	forgeLocks[player:getGuid()] = nil
+	if ForgeTransactions and ForgeTransactions.clearPlayerLock then
+		ForgeTransactions.clearPlayerLock(player)
+	end
 	invalidateForgeCache(player)
 	return true
 end
@@ -1415,6 +1427,7 @@ CustomForge = {
 	open = openForge,
 	close = closeForge,
 	refresh = refreshForge,
+	invalidateCache = invalidateForgeCache,
 	sendBalance = sendForgeDustBalance,
 	isOpen = function(player)
 		return forgeOpenSessions[player:getId()] == true

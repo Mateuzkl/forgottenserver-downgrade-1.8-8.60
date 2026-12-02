@@ -2181,6 +2181,141 @@ int luaPlayerAddItemEx(lua_State* L)
 	return 1;
 }
 
+int luaPlayerAddItemExact(lua_State* L)
+{
+	// player:addItemExact(itemId, count[, subType = -1])
+	Player* player = getUserdata<Player>(L, 1);
+	if (!player) {
+		pushBoolean(L, false);
+		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+		return 2;
+	}
+
+	uint16_t itemId;
+	if (isInteger(L, 2)) {
+		itemId = getInteger<uint16_t>(L, 2);
+	} else {
+		itemId = Item::items.getItemIdByName(getString(L, 2));
+		if (itemId == 0) {
+			pushBoolean(L, false);
+			lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+			return 2;
+		}
+	}
+
+	const int64_t rawCount = getInteger<int64_t>(L, 3, 0);
+	if (rawCount <= 0 || rawCount > std::numeric_limits<uint32_t>::max()) {
+		pushBoolean(L, false);
+		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+		return 2;
+	}
+
+	const int32_t subType = getInteger<int32_t>(L, 4, -1);
+	const ReturnValue ret =
+	    g_game.internalPlayerAddItemsExact(player, itemId, static_cast<uint32_t>(rawCount), subType);
+	pushBoolean(L, ret == RETURNVALUE_NOERROR);
+	lua_pushinteger(L, ret);
+	return 2;
+}
+
+int luaPlayerExchangeItemsExact(lua_State* L)
+{
+	// player:exchangeItemsExact(removeItemId, removeCount, addItemId, addCount[, removeSubType = -1[, addSubType = -1]])
+	Player* player = getUserdata<Player>(L, 1);
+	if (!player) {
+		pushBoolean(L, false);
+		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+		return 2;
+	}
+
+	const uint16_t removeItemId = getInteger<uint16_t>(L, 2, 0);
+	const int64_t rawRemoveCount = getInteger<int64_t>(L, 3, 0);
+	const uint16_t addItemId = getInteger<uint16_t>(L, 4, 0);
+	const int64_t rawAddCount = getInteger<int64_t>(L, 5, 0);
+	if (removeItemId == 0 || addItemId == 0 || rawRemoveCount <= 0 || rawAddCount <= 0 ||
+	    rawRemoveCount > std::numeric_limits<uint32_t>::max() ||
+	    rawAddCount > std::numeric_limits<uint32_t>::max()) {
+		pushBoolean(L, false);
+		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+		return 2;
+	}
+
+	const int32_t removeSubType = getInteger<int32_t>(L, 6, -1);
+	const int32_t addSubType = getInteger<int32_t>(L, 7, -1);
+	const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
+	    player, removeItemId, static_cast<uint32_t>(rawRemoveCount), addItemId,
+	    static_cast<uint32_t>(rawAddCount), removeSubType, addSubType);
+	pushBoolean(L, ret == RETURNVALUE_NOERROR);
+	lua_pushinteger(L, ret);
+	return 2;
+}
+
+int luaPlayerIsPersistenceQuarantined(lua_State* L)
+{
+	// player:isPersistenceQuarantined()
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (!player) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	pushBoolean(L, player->isPersistenceQuarantined() || g_saveManager.hasFailedRecovery(player->getGUID()));
+	return 1;
+}
+
+int luaPlayerConsumeLunarAscensionOrbForProficiency(lua_State* L)
+{
+	// player:consumeLunarAscensionOrbForProficiency(itemId, experience, perks, modifiers)
+	Player* player = getUserdata<Player>(L, 1);
+	if (!player || player->getGUID() == 0) {
+		pushBoolean(L, false);
+		lua_pushnil(L);
+		pushString(L, "invalid_player");
+		return 3;
+	}
+
+	if (player->isPersistenceQuarantined() || g_saveManager.hasFailedRecovery(player->getGUID())) {
+		pushBoolean(L, false);
+		lua_pushnil(L);
+		pushString(L, "quarantined");
+		return 3;
+	}
+
+	const uint16_t itemId = getInteger<uint16_t>(L, 2, 0);
+	const uint32_t experience = getInteger<uint32_t>(L, 3, 0);
+	const std::string perks = getString(L, 4);
+	const std::string modifiers = getString(L, 5);
+
+	const auto result = IOLoginData::consumeLunarAscensionOrbForProficiency(
+	    player->getGUID(), itemId, experience, perks, modifiers);
+
+	switch (result.status) {
+		case IOLoginData::LunarOrbConsumeStatus::Committed:
+			player->loadStorageValue(STORAGE_LUNAR_ASCENSION_ORBS, result.balance);
+			pushBoolean(L, true);
+			lua_pushinteger(L, result.balance);
+			pushString(L, "ok");
+			return 3;
+		case IOLoginData::LunarOrbConsumeStatus::InsufficientOrbs:
+			player->loadStorageValue(STORAGE_LUNAR_ASCENSION_ORBS, result.balance);
+			pushBoolean(L, false);
+			lua_pushinteger(L, result.balance);
+			pushString(L, "insufficient_orbs");
+			return 3;
+		case IOLoginData::LunarOrbConsumeStatus::Indeterminate:
+			g_saveManager.quarantinePlayer(player->getGUID(), "proficiency-lunar-orb-commit", true);
+			pushBoolean(L, false);
+			lua_pushnil(L);
+			pushString(L, "indeterminate");
+			return 3;
+		case IOLoginData::LunarOrbConsumeStatus::DatabaseError:
+		default:
+			pushBoolean(L, false);
+			lua_pushnil(L);
+			pushString(L, "db_error");
+			return 3;
+	}
+}
+
 int luaPlayerRemoveItem(lua_State* L)
 {
 	// player:removeItem(itemId, count[, subType = -1[, ignoreEquipped = false]])
@@ -5130,7 +5265,11 @@ void LuaScriptInterface::registerPlayer()
 
 	registerMethod("Player", "addItem", luaPlayerAddItem);
 	registerMethod("Player", "addItemEx", luaPlayerAddItemEx);
+	registerMethod("Player", "addItemExact", luaPlayerAddItemExact);
+	registerMethod("Player", "exchangeItemsExact", luaPlayerExchangeItemsExact);
 	registerMethod("Player", "removeItem", luaPlayerRemoveItem);
+	registerMethod("Player", "isPersistenceQuarantined", luaPlayerIsPersistenceQuarantined);
+	registerMethod("Player", "consumeLunarAscensionOrbForProficiency", luaPlayerConsumeLunarAscensionOrbForProficiency);
 
 	registerMethod("Player", "getMoney", luaPlayerGetMoney);
 	registerMethod("Player", "addMoney", luaPlayerAddMoney);

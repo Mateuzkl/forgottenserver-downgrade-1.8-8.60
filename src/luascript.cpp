@@ -4898,10 +4898,12 @@ int LuaScriptInterface::luaDatabaseAsyncExecute(lua_State* L)
 	// The worker is not running, so the callback that owns this reference will never
 	// run. Release it here or it — and everything the referenced closure keeps alive —
 	// stays in the registry until shutdown.
-	if (!g_databaseTasks.addTask(Lua::getString(L, -1), callback) && callbackRef != LUA_NOREF) {
+	const bool accepted = g_databaseTasks.addTask(Lua::getString(L, -1), callback);
+	if (!accepted && callbackRef != LUA_NOREF) {
 		luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
 	}
-	return 0;
+	Lua::pushBoolean(L, accepted);
+	return 1;
 }
 
 int LuaScriptInterface::luaDatabaseStoreQuery(lua_State* L)

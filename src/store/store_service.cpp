@@ -13,7 +13,9 @@
 #include "logger.h"
 #include "luascript.h"
 #include "mounts.h"
+#include "networkmessage.h"
 #include "player.h"
+#include "save_manager.h"
 #include "scheduler.h"
 #include "script.h"
 #include "scriptmanager.h"
@@ -231,6 +233,46 @@ StoreResult StoreService::purchase(Player& player, uint32_t offerId,
 	}
 
 	const uint32_t accountId = player.getAccount();
+	if (player.isPersistenceQuarantined() || g_saveManager.hasFailedRecovery(player.getGUID())) {
+		return {false, "Your character persistence is currently unavailable. Please reconnect."};
+	}
+
+	// Lunar Ascension Orb purchases commit the coin debit, persistent orb credit,
+	// and shop history entry inside a single database transaction so a crash or
+	// interrupted save can never lose coins or orbs.
+	if (offer->type == StoreOfferType::LunarAscensionOrb) {
+		if ((!player.isAstraClient() && !player.isFonticakClient()) || offer->value != 1 || player.getGUID() == 0) {
+			return {false, "Lunar Ascension Orbs are only available in AstraClient."};
+		}
+
+		const auto purchaseResult = StoreRepository::getInstance().purchaseLunarAscensionOrb(
+		    accountId, player.getGUID(), purchasePrice, offer->value, MAX_LUNAR_ASCENSION_ORBS, offer->name);
+		switch (purchaseResult.status) {
+			case StoreRepository::LunarOrbPurchaseStatus::Committed: {
+				player.loadStorageValue(STORAGE_LUNAR_ASCENSION_ORBS, purchaseResult.newBalance);
+				if (player.isAstraClient() || player.isFonticakClient()) {
+					NetworkMessage balanceMsg;
+					balanceMsg.addByte(0xEE); // OPCODE_RESOURCE_BALANCE
+					balanceMsg.addByte(73);   // RESOURCE_LUNAR_ASCENSION_ORBS
+					balanceMsg.add<uint64_t>(static_cast<uint64_t>(std::max<int64_t>(0, purchaseResult.newBalance)));
+					player.sendNetworkMessage(balanceMsg);
+				}
+				return {true, "Purchase complete: " + offer->name};
+			}
+			case StoreRepository::LunarOrbPurchaseStatus::InsufficientCoins:
+				return {false, "Not enough Tibia Coins."};
+			case StoreRepository::LunarOrbPurchaseStatus::BalanceFull:
+				player.loadStorageValue(STORAGE_LUNAR_ASCENSION_ORBS, purchaseResult.newBalance);
+				return {false, "Your Lunar Ascension Orb balance is full."};
+			case StoreRepository::LunarOrbPurchaseStatus::Indeterminate:
+				g_saveManager.quarantinePlayer(player.getGUID(), "store-lunar-orb-commit", true);
+				return {false, "Purchase confirmation was interrupted. Please reconnect to verify your balance."};
+			case StoreRepository::LunarOrbPurchaseStatus::DatabaseError:
+			default:
+				return {false, "Could not credit your Lunar Ascension Orb."};
+		}
+	}
+
 	// 5. Atomically validate and debit in one query. A separate balance SELECT
 	// would add DB traffic and could only provide a stale pre-check.
 	if (!AccountCoins::debit(accountId, purchasePrice)) {
@@ -380,10 +422,12 @@ std::string StoreService::deliverOffer(Player& player, const StoreOffer& offer,
 		case StoreOfferType::HirelingOutfit:
 			return deliverHirelingOutfit(player, offer);
 
+		case StoreOfferType::LunarAscensionOrb:
+			return "Lunar Ascension Orb purchases require transactional checkout.";
+
 		// Types that must be delivered via Lua callback (subsystems only in Lua).
 		case StoreOfferType::BattlePass:
 		case StoreOfferType::PreyWildcard:
-		case StoreOfferType::LunarAscensionOrb:
 		case StoreOfferType::BountyKillBoost:
 		case StoreOfferType::WeeklyKillBoost:
 		case StoreOfferType::WeeklyReducedItems:

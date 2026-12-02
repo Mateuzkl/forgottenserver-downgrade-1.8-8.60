@@ -6,6 +6,7 @@
 #include "store/store_repository.h"
 
 #include "database.h"
+#include "enums.h"
 #include "logger.h"
 
 #include <algorithm>
@@ -67,6 +68,107 @@ bool StoreRepository::addHistory(uint32_t accountId, uint32_t playerGuid,
 	    "INSERT INTO `shop_history` (`account`, `player`, `date`, `title`, `price`, `costSecond`, `count`, `target`) "
 	    "VALUES ({:d}, {:d}, NOW(), {:s}, {:d}, 0, {:d}, {:s})",
 	    accountId, playerGuid, db.escapeString(safeTitle), price, count, targetSql));
+}
+
+StoreRepository::LunarOrbPurchaseResult StoreRepository::purchaseLunarAscensionOrb(
+    uint32_t accountId, uint32_t playerGuid, uint32_t price, int64_t orbAmount,
+    int64_t maxBalance, std::string_view offerTitle)
+{
+	LunarOrbPurchaseResult outcome;
+	if (accountId == 0 || playerGuid == 0 || price == 0 || orbAmount <= 0 || maxBalance < orbAmount) {
+		return outcome;
+	}
+
+	Database& db = Database::getInstance();
+	if (db.isInTransaction()) {
+		LOG_ERROR("[StoreRepository::purchaseLunarAscensionOrb] Refused nested transaction.");
+		return outcome;
+	}
+
+	const std::string safeTitle = std::string(offerTitle).substr(0, 100);
+	const std::string escapedTitle = db.escapeString(safeTitle);
+	const int64_t historyPrice = -static_cast<int64_t>(price);
+	const uint16_t historyCount = static_cast<uint16_t>(std::clamp<int64_t>(
+	    orbAmount, 1, std::numeric_limits<uint16_t>::max()));
+
+	for (uint8_t attempt = 1; attempt <= DBTransaction::TRANSACTION_MAX_ATTEMPTS; ++attempt) {
+		DBTransaction transaction;
+		if (!transaction.begin()) {
+			return outcome;
+		}
+
+		bool retryable = false;
+		outcome = {};
+
+		// 1. Lock and debit account coins atomically.
+		if (!db.executeQuery(fmt::format(
+		        "UPDATE `accounts` SET `tibia_coins` = `tibia_coins` - {:d} "
+		        "WHERE `id` = {:d} AND `tibia_coins` >= {:d}",
+		        price, accountId, price))) {
+			retryable = db.lastQueryWasDeadlock();
+		} else if (db.getAffectedRows() != 1) {
+			outcome.status = LunarOrbPurchaseStatus::InsufficientCoins;
+		} else {
+			// 2. Lock and verify current Lunar Ascension Orb balance.
+			auto balanceRow = db.storeQuery(fmt::format(
+			    "SELECT `value` FROM `player_storage` WHERE `player_id` = {:d} AND `key` = {:d} FOR UPDATE",
+			    playerGuid, STORAGE_LUNAR_ASCENSION_ORBS));
+			if (!balanceRow && db.getLastErrno() != 0) {
+				retryable = db.lastQueryWasDeadlock();
+			} else {
+				const int64_t currentBalance =
+				    balanceRow ? std::max<int64_t>(0, balanceRow->getNumber<int64_t>("value")) : 0;
+				if (currentBalance > maxBalance - orbAmount) {
+					outcome.status = LunarOrbPurchaseStatus::BalanceFull;
+					outcome.newBalance = currentBalance;
+				} else {
+					const int64_t nextBalance = currentBalance + orbAmount;
+					// 3. Persist updated Orb balance and purchase history in the same transaction.
+					if (!db.executeQuery(fmt::format(
+					        "INSERT INTO `player_storage` (`player_id`, `key`, `value`) "
+					        "VALUES ({:d}, {:d}, {:d}) "
+					        "ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)",
+					        playerGuid, STORAGE_LUNAR_ASCENSION_ORBS, nextBalance))) {
+						retryable = db.lastQueryWasDeadlock();
+					} else if (!db.executeQuery(fmt::format(
+					               "INSERT INTO `shop_history` "
+					               "(`account`, `player`, `date`, `title`, `price`, `costSecond`, `count`, `target`) "
+					               "VALUES ({:d}, {:d}, NOW(), {:s}, {:d}, 0, {:d}, NULL)",
+					               accountId, playerGuid, escapedTitle, historyPrice, historyCount))) {
+						retryable = db.lastQueryWasDeadlock();
+					} else {
+						if (transaction.commit()) {
+							outcome.status = LunarOrbPurchaseStatus::Committed;
+							outcome.newBalance = nextBalance;
+							return outcome;
+						}
+						if (db.lastQueryWasDeadlock() && attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS) {
+							LOG_WARN(fmt::format(
+							    "[StoreRepository::purchaseLunarAscensionOrb] Commit deadlock, retrying ({}/{})",
+							    attempt, DBTransaction::TRANSACTION_MAX_ATTEMPTS));
+							continue;
+						}
+						outcome.status = LunarOrbPurchaseStatus::Indeterminate;
+						return outcome;
+					}
+				}
+			}
+		}
+
+		if (!transaction.rollback()) {
+			outcome.status = LunarOrbPurchaseStatus::Indeterminate;
+			return outcome;
+		}
+		if (retryable && attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS) {
+			LOG_WARN(fmt::format(
+			    "[StoreRepository::purchaseLunarAscensionOrb] Deadlock/lock timeout, retrying ({}/{})",
+			    attempt, DBTransaction::TRANSACTION_MAX_ATTEMPTS));
+			continue;
+		}
+		return outcome;
+	}
+
+	return outcome;
 }
 
 bool StoreRepository::renameCharacter(uint32_t playerId, std::string_view oldName,

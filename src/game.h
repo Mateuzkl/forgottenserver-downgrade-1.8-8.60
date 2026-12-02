@@ -300,6 +300,10 @@ public:
 
 	ReturnValue internalPlayerAddItem(Player* player, Item* item, bool dropOnMap = true,
 	                                  slots_t slot = CONST_SLOT_WHEREEVER);
+	ReturnValue internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count, int32_t subType = -1);
+	ReturnValue internalPlayerExchangeItemsExact(Player* player, uint16_t removeItemId, uint32_t removeCount,
+	                                             uint16_t addItemId, uint32_t addCount, int32_t removeSubType = -1,
+	                                             int32_t addSubType = -1);
 
 	/**
 	 * Find an item of a certain type

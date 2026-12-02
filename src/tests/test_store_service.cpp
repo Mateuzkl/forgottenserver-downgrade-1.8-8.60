@@ -131,6 +131,7 @@ TEST_CASE(test_store_offer_type_roundtrip)
 	CHECK(parseStoreOfferType("hireling_outfit") == StoreOfferType::HirelingOutfit);
 	CHECK(parseStoreOfferType("battlepass") == StoreOfferType::BattlePass);
 	CHECK(parseStoreOfferType("prey_wildcard") == StoreOfferType::PreyWildcard);
+	CHECK(parseStoreOfferType("lunar_ascension_orb") == StoreOfferType::LunarAscensionOrb);
 	CHECK(parseStoreOfferType("bounty_kill_boost") == StoreOfferType::BountyKillBoost);
 	CHECK(parseStoreOfferType("weekly_kill_boost") == StoreOfferType::WeeklyKillBoost);
 	CHECK(parseStoreOfferType("weekly_reduced_items") == StoreOfferType::WeeklyReducedItems);
@@ -145,6 +146,7 @@ TEST_CASE(test_store_offer_type_roundtrip)
 	CHECK(storeOfferTypeToString(StoreOfferType::ChangeName) == "changename");
 	CHECK(storeOfferTypeToString(StoreOfferType::HirelingSkill) == "hireling_skill");
 	CHECK(storeOfferTypeToString(StoreOfferType::HirelingOutfit) == "hireling_outfit");
+	CHECK(storeOfferTypeToString(StoreOfferType::LunarAscensionOrb) == "lunar_ascension_orb");
 	CHECK(storeOfferTypeToString(StoreOfferType::BountyKillBoost) == "bounty_kill_boost");
 	CHECK(storeOfferTypeToString(StoreOfferType::WeeklyKillBoost) == "weekly_kill_boost");
 	CHECK(storeOfferTypeToString(StoreOfferType::WeeklyReducedItems) == "weekly_reduced_items");

@@ -59,7 +59,6 @@ local RESHAPE_OFFER_TTL_MS = 30000
 local RESOURCE_FORGE_DUST = 23
 local RESOURCE_PROFICIENCY_DUST_LIMIT = 88
 local RESOURCE_LUNAR_ASCENSION_ORBS = 73
-local MAX_LUNAR_ASCENSION_ORBS = 1000000
 
 -- The first MAX_PERK_LEVEL thresholds unlock perk slots. The remaining
 -- thresholds keep mastery progression active until the final experience cap.
@@ -71,6 +70,9 @@ local EXPERIENCE_TABLES = {
 
 local WEAPON_CATALOG = dofile(DATA_DIRECTORY .. "/scripts/network/proficiency/weapon_catalog.lua")
 local playerCache = {}
+local inFlightAsyncSavesByGuid = {}
+local pendingAsyncStatesByGuid = {}
+local proficiencyLocks = {}
 local catalogEntries
 local catalogByServerId = {}
 local serverIdByClientId = {}
@@ -545,22 +547,136 @@ local function canUseAliasedUpsert()
 	return supportsAliasedUpsert
 end
 
-local function saveState(guid, itemId, state)
-	if not ensureTables() then
-		return
+local function cloneWeaponState(state)
+	local perksCopy = {}
+	for level, position in pairs(state.perks or {}) do
+		perksCopy[level] = position
 	end
 
+	local modifiersCopy = {}
+	for key, modifier in pairs(state.modifiers or {}) do
+		modifiersCopy[key] = {
+			level = modifier.level,
+			position = modifier.position,
+			modifierEnum = modifier.modifierEnum,
+			refineLevel = modifier.refineLevel,
+		}
+	end
+
+	return {
+		experience = state.experience or 0,
+		perks = perksCopy,
+		modifiers = modifiersCopy,
+	}
+end
+
+local function getInFlightAsyncSaveCount(guid, itemId)
+	local perGuid = inFlightAsyncSavesByGuid[guid]
+	return perGuid and perGuid[itemId] or 0
+end
+
+local function hasInFlightAsyncSave(guid, itemId)
+	return getInFlightAsyncSaveCount(guid, itemId) > 0
+end
+
+local function incrementInFlightAsyncSave(guid, itemId, stateSnapshot)
+	local perGuid = inFlightAsyncSavesByGuid[guid]
+	if not perGuid then
+		perGuid = {}
+		inFlightAsyncSavesByGuid[guid] = perGuid
+	end
+	perGuid[itemId] = (perGuid[itemId] or 0) + 1
+
+	local pending = pendingAsyncStatesByGuid[guid]
+	if not pending then
+		pending = {}
+		pendingAsyncStatesByGuid[guid] = pending
+	end
+	pending[itemId] = stateSnapshot
+end
+
+local function decrementInFlightAsyncSave(guid, itemId)
+	local perGuid = inFlightAsyncSavesByGuid[guid]
+	if not perGuid then
+		return 0
+	end
+	local remaining = math.max(0, (perGuid[itemId] or 0) - 1)
+	if remaining == 0 then
+		perGuid[itemId] = nil
+		if next(perGuid) == nil then
+			inFlightAsyncSavesByGuid[guid] = nil
+		end
+		local pending = pendingAsyncStatesByGuid[guid]
+		if pending then
+			pending[itemId] = nil
+			if next(pending) == nil then
+				pendingAsyncStatesByGuid[guid] = nil
+			end
+		end
+	else
+		perGuid[itemId] = remaining
+	end
+	return remaining
+end
+
+local function buildStateUpsertQuery(guid, itemId, state)
 	local upsertClause = "ON DUPLICATE KEY UPDATE `experience` = VALUES(`experience`), `perks` = VALUES(`perks`), `modifiers` = VALUES(`modifiers`)"
 	if canUseAliasedUpsert() then
 		upsertClause = "AS new ON DUPLICATE KEY UPDATE `experience` = new.`experience`, `perks` = new.`perks`, `modifiers` = new.`modifiers`"
 	end
 
-	db.asyncQuery(string.format(
+	return string.format(
 		"INSERT INTO `player_weapon_proficiency` (`player_id`, `item_id`, `experience`, `perks`, `modifiers`) VALUES (%d, %d, %d, %s, %s) " ..
 		upsertClause,
 		guid, itemId, state.experience, db.escapeString(encodePerks(state.perks)),
 		db.escapeString(encodeModifiers(state.modifiers))
-	))
+	)
+end
+
+local flushProfile
+
+local function saveState(guid, itemId, state, synchronous)
+	if not ensureTables() then
+		return false
+	end
+
+	local query = buildStateUpsertQuery(guid, itemId, state)
+	if synchronous then
+		local ok = db.query(query)
+		if ok == false then
+			logError(string.format("[WeaponProficiency] Failed synchronous save for player %d item %d.", guid, itemId))
+			return false
+		end
+		return true
+	end
+
+	local snapshot = cloneWeaponState(state)
+	incrementInFlightAsyncSave(guid, itemId, snapshot)
+	local accepted = db.asyncQuery(query, function(success)
+		decrementInFlightAsyncSave(guid, itemId)
+		if not success then
+			logError(string.format("[WeaponProficiency] Failed async save for player %d item %d.", guid, itemId))
+			local cachedProfile = playerCache[guid]
+			if cachedProfile and cachedProfile.weapons[itemId] then
+				cachedProfile.dirty[itemId] = true
+				if not cachedProfile.saveEvent then
+					cachedProfile.saveEvent = addEvent(flushProfile, SAVE_DELAY_MS, guid)
+				end
+			end
+		end
+	end)
+
+	-- If the async database worker is stopped (e.g. during shutdown), persist
+	-- synchronously immediately so pending proficiency progress is not lost.
+	if accepted == false then
+		decrementInFlightAsyncSave(guid, itemId)
+		local ok = db.query(query)
+		if ok == false then
+			logError(string.format("[WeaponProficiency] Failed fallback synchronous save for player %d item %d.", guid, itemId))
+			return false
+		end
+	end
+	return true
 end
 
 local function loadProfile(player)
@@ -591,6 +707,17 @@ local function loadProfile(player)
 		end
 	end
 
+	-- Overlay any still-draining async saves from an immediate prior logout so
+	-- rapid logout/relogin never hydrates stale state from the database.
+	local pending = pendingAsyncStatesByGuid[guid]
+	if pending then
+		for itemId, pendingState in pairs(pending) do
+			if hasInFlightAsyncSave(guid, itemId) then
+				profile.weapons[itemId] = cloneWeaponState(pendingState)
+			end
+		end
+	end
+
 	playerCache[guid] = profile
 	player:registerEvent("WeaponProficiencyLogout")
 	if refreshProfileSpellAugments then
@@ -599,20 +726,29 @@ local function loadProfile(player)
 	return profile
 end
 
-local function flushProfile(guid)
+flushProfile = function(guid, preferSync)
 	local profile = playerCache[guid]
 	if not profile then
 		return
 	end
 
 	profile.saveEvent = nil
+	local remainingDirty = {}
 	for itemId in pairs(profile.dirty) do
 		local state = profile.weapons[itemId]
 		if state then
-			saveState(guid, itemId, state)
+			-- Only flush synchronously when no async query for this weapon is already
+			-- in flight on the DatabaseTasks worker; otherwise preserve strict FIFO order.
+			local runSync = preferSync == true and not hasInFlightAsyncSave(guid, itemId)
+			if not saveState(guid, itemId, state, runSync) then
+				remainingDirty[itemId] = true
+			end
 		end
 	end
-	profile.dirty = {}
+	profile.dirty = remainingDirty
+	if next(profile.dirty) ~= nil and not preferSync and not profile.saveEvent then
+		profile.saveEvent = addEvent(flushProfile, SAVE_DELAY_MS, guid)
+	end
 end
 
 local function queueSave(player, itemId)
@@ -974,27 +1110,11 @@ local function sendLunarOrbBalance(player)
 	return out:sendToPlayer(player)
 end
 
-local previousStoreDeliverLuaOffer = StoreDeliverLuaOffer
-function StoreDeliverLuaOffer(player, offerType, value, displayId, extraName, extraSex)
-	if offerType ~= "lunar_ascension_orb" then
-		if previousStoreDeliverLuaOffer then
-			return previousStoreDeliverLuaOffer(player, offerType, value, displayId, extraName, extraSex)
-		end
-		return "This offer type is not available."
-	end
-	if not supportsCustomNetwork(player) or value ~= 1 then
-		return "Lunar Ascension Orbs are only available in AstraClient."
-	end
-	local balance = getLunarOrbBalance(player)
-	if balance >= MAX_LUNAR_ASCENSION_ORBS then
-		return "Your Lunar Ascension Orb balance is full."
-	end
-	if player:setStorageValue(PlayerStorageKeys.lunarAscensionOrbs, balance + 1) ~= true then
-		return "Could not credit your Lunar Ascension Orb."
-	end
-	sendLunarOrbBalance(player)
-	return nil
-end
+System.sendLunarOrbBalance = sendLunarOrbBalance
+
+-- Lunar Ascension Orb store purchases are handled atomically inside
+-- StoreService::purchase / StoreRepository::purchaseLunarAscensionOrb so the
+-- coin debit, orb credit, and shop_history entry commit in one DB transaction.
 
 local function sendForgeDustBalance(player)
 	if not supportsCustomNetwork(player) then
@@ -1016,11 +1136,16 @@ local function sendForgeDustBalance(player)
 end
 
 local function removeForgeDust(player, amount)
-	local current = getForgeDust(player)
-	if current < amount then
+	if player.isPersistenceQuarantined and player:isPersistenceQuarantined() then
 		return false
 	end
-	player:setStorageValue(PlayerStorageKeys.forgeDust, current - amount)
+	local current = getForgeDust(player)
+	if type(amount) ~= "number" or amount <= 0 or current < amount then
+		return false
+	end
+	if player:setStorageValue(PlayerStorageKeys.forgeDust, current - amount) ~= true then
+		return false
+	end
 	sendForgeDustBalance(player)
 	return true
 end
@@ -1246,7 +1371,9 @@ local function modifySlot(player, itemId, level, position)
 	if not modifierEnum then
 		return sendShapeFailure(player, "No valid proficiency modifier is available.")
 	end
-	if not removeForgeDust(player, dustCost) then return end
+	if not removeForgeDust(player, dustCost) then
+		return sendShapeFailure(player, "Could not spend Forge Dust. Try again.")
+	end
 	state.modifiers[modifierKey(level, position)] = {
 		level = level,
 		position = position,
@@ -1276,16 +1403,73 @@ local function maximiseSlot(player, itemId, level, position)
 	if modifier.refineLevel >= MAX_MODIFIER_RANK then
 		return sendShapeFailure(player, "This modifier is already at maximum rank.")
 	end
+	if player.isPersistenceQuarantined and player:isPersistenceQuarantined() then
+		return sendShapeFailure(player, "Weapon proficiency persistence is unavailable. Please reconnect.")
+	end
+
+	local guid = player:getGuid()
+	if proficiencyLocks[guid] then
+		return sendShapeFailure(player, "Weapon proficiency action already in progress.")
+	end
+
+	-- Prevent any in-flight asynchronous proficiency write for this weapon from
+	-- overwriting the synchronous atomic Orb+rank commit.
+	if hasInFlightAsyncSave(guid, itemId) then
+		return sendShapeFailure(player, "Weapon proficiency is currently saving. Please try again in a moment.")
+	end
+
 	local balance = getLunarOrbBalance(player)
 	if balance < 1 then
 		return sendShapeFailure(player, "You need one Lunar Ascension Orb to maximise this perk.")
 	end
-	if player:setStorageValue(PlayerStorageKeys.lunarAscensionOrbs, balance - 1) ~= true then
+
+	-- Ensure table exists before starting the SQL transaction (DDL causes implicit commit).
+	if not ensureTables() then
+		return sendShapeFailure(player, "Could not save your weapon proficiency upgrade. Try again.")
+	end
+
+	local targetKey = modifierKey(level, position)
+	local candidateModifiers = {}
+	for key, existing in pairs(state.modifiers) do
+		candidateModifiers[key] = {
+			level = existing.level,
+			position = existing.position,
+			modifierEnum = existing.modifierEnum,
+			refineLevel = (key == targetKey) and MAX_MODIFIER_RANK or existing.refineLevel,
+		}
+	end
+
+	local encodedPerks = encodePerks(state.perks)
+	local encodedModifiers = encodeModifiers(candidateModifiers)
+
+	proficiencyLocks[guid] = true
+	local ok, committed, _, status = pcall(
+		player.consumeLunarAscensionOrbForProficiency,
+		player,
+		itemId,
+		state.experience,
+		encodedPerks,
+		encodedModifiers
+	)
+	proficiencyLocks[guid] = nil
+
+	if not ok or committed ~= true then
+		sendLunarOrbBalance(player)
+		if status == "insufficient_orbs" then
+			return sendShapeFailure(player, "You need one Lunar Ascension Orb to maximise this perk.")
+		elseif status == "quarantined" or status == "indeterminate" then
+			return sendShapeFailure(player, "Weapon proficiency persistence is unavailable. Please reconnect to verify your balance.")
+		end
 		return sendShapeFailure(player, "Could not use your Lunar Ascension Orb. Try again.")
 	end
+
+	-- Both Orb debit and rank-10 weapon proficiency state are durably committed.
 	modifier.refineLevel = MAX_MODIFIER_RANK
+	local profile = loadProfile(player)
+	profile.dirty[itemId] = nil
+	refreshProfileSpellAugments(player)
 	sendLunarOrbBalance(player)
-	finishShapeChange(player, itemId)
+	sendInfo(player, itemId)
 end
 
 local function clearSlot(player, itemId, level, position)
@@ -1330,7 +1514,9 @@ local function reshapeSlot(player, itemId, level, position)
 		excluded[offer] = true
 		offers[#offers + 1] = offer
 	end
-	if not removeForgeDust(player, RESHAPE_DUST_COST) then return end
+	if not removeForgeDust(player, RESHAPE_DUST_COST) then
+		return sendShapeFailure(player, "Could not spend Forge Dust. Try again.")
+	end
 
 	local profile = loadProfile(player)
 	profile.pendingReshape = {
@@ -1430,11 +1616,13 @@ function System.clearPlayerCache(player)
 		if profile then
 			if profile.saveEvent then
 				stopEvent(profile.saveEvent)
+				profile.saveEvent = nil
 			end
 			profile.catalogSent = false
-			flushProfile(guid)
+			flushProfile(guid, true)
 			playerCache[guid] = nil
 		end
+		proficiencyLocks[guid] = nil
 		if player.clearProficiencySpellAugments then
 			player:clearProficiencySpellAugments()
 		end
@@ -1500,6 +1688,7 @@ local loginEvent = CreatureEvent("WeaponProficiencyLogin")
 
 function loginEvent.onLogin(player)
 	loadProfile(player)
+	sendLunarOrbBalance(player)
 	local itemId = getEquippedWeaponId(player)
 	if itemId and itemId ~= 0 then
 		sendExperience(player, itemId)
