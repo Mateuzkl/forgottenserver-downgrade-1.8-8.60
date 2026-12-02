@@ -4847,6 +4847,7 @@ int LuaScriptInterface::luaConfigManagerGetFloat(lua_State* L)
 const luaL_Reg LuaScriptInterface::luaDatabaseTable[] = {
     {"query", LuaScriptInterface::luaDatabaseExecute},
     {"asyncQuery", LuaScriptInterface::luaDatabaseAsyncExecute},
+    {"flushAsyncTasks", LuaScriptInterface::luaDatabaseFlushAsyncTasks},
     {"storeQuery", LuaScriptInterface::luaDatabaseStoreQuery},
     {"asyncStoreQuery", LuaScriptInterface::luaDatabaseAsyncStoreQuery},
     {"escapeString", LuaScriptInterface::luaDatabaseEscapeString},
@@ -4903,6 +4904,18 @@ int LuaScriptInterface::luaDatabaseAsyncExecute(lua_State* L)
 		luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
 	}
 	Lua::pushBoolean(L, accepted);
+	return 1;
+}
+
+int LuaScriptInterface::luaDatabaseFlushAsyncTasks(lua_State* L)
+{
+	// db.flushAsyncTasks()
+	if (Database::getInstance().isInTransaction()) {
+		Lua::pushBoolean(L, false);
+		return 1;
+	}
+	g_databaseTasks.flush();
+	Lua::pushBoolean(L, true);
 	return 1;
 }
 

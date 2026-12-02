@@ -2262,6 +2262,29 @@ int luaPlayerIsPersistenceQuarantined(lua_State* L)
 	return 1;
 }
 
+int luaPlayerQuarantinePersistence(lua_State* L)
+{
+	// player:quarantinePersistence(stage[, commitUnknown = false])
+	Player* player = getUserdata<Player>(L, 1);
+	if (!player) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	std::string stage = isString(L, 2) ? getString(L, 2) : "lua-rollback-failed";
+	if (stage.empty()) {
+		stage = "lua-rollback-failed";
+	}
+	const bool commitUnknown = getBoolean(L, 3, false);
+	if (player->getGUID() != 0) {
+		g_saveManager.quarantinePlayer(player->getGUID(), stage, commitUnknown);
+	}
+	if (!player->isPersistenceQuarantined()) {
+		player->disconnectForPersistenceFailure();
+	}
+	pushBoolean(L, true);
+	return 1;
+}
+
 int luaPlayerConsumeLunarAscensionOrbForProficiency(lua_State* L)
 {
 	// player:consumeLunarAscensionOrbForProficiency(itemId, experience, perks, modifiers)
@@ -5269,6 +5292,7 @@ void LuaScriptInterface::registerPlayer()
 	registerMethod("Player", "exchangeItemsExact", luaPlayerExchangeItemsExact);
 	registerMethod("Player", "removeItem", luaPlayerRemoveItem);
 	registerMethod("Player", "isPersistenceQuarantined", luaPlayerIsPersistenceQuarantined);
+	registerMethod("Player", "quarantinePersistence", luaPlayerQuarantinePersistence);
 	registerMethod("Player", "consumeLunarAscensionOrbForProficiency", luaPlayerConsumeLunarAscensionOrbForProficiency);
 
 	registerMethod("Player", "getMoney", luaPlayerGetMoney);

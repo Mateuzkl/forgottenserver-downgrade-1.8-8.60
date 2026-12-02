@@ -364,8 +364,10 @@ resetStone:id(RESET_STONE_ID)
 resetStone:register()
 
 -- ====== Conversions: /forge dust | /forge sliver | /forge info ======
-local function getForgeConversionErrorMessage(reason, itemLabel)
-    if reason == "locked" then
+local function getForgeConversionErrorMessage(reason, itemLabel, details)
+    if reason == "rollback_failed" or (details and details.rollbackOk == false) then
+        return "[Forge]\n\nConversion failed and automatic recovery was incomplete. Your session has been isolated to protect your character data; please contact an administrator."
+    elseif reason == "locked" then
         return "[Forge]\n\nForge action already in progress."
     elseif reason == "quarantined" or reason == "persistence_failed" then
         return "[Forge]\n\nCharacter persistence failed; conversion cancelled."
@@ -410,7 +412,7 @@ function forgeTalk.onSay(player, words, param)
 
         local ok, reason, details = ForgeTransactions.convertDustToSlivers(player, batches)
         if not ok then
-            player:popupFYI(getForgeConversionErrorMessage(reason, "Slivers"))
+            player:popupFYI(getForgeConversionErrorMessage(reason, "Slivers", details))
             return false
         end
         player:popupFYI(string.format("[Forge]\n\nConverted %d Dust into %d sliver(s).",
@@ -429,7 +431,7 @@ function forgeTalk.onSay(player, words, param)
 
         local ok, reason, details = ForgeTransactions.convertSliversToCores(player, cores)
         if not ok then
-            player:popupFYI(getForgeConversionErrorMessage(reason, "Exalted Cores"))
+            player:popupFYI(getForgeConversionErrorMessage(reason, "Exalted Cores", details))
             return false
         end
         player:popupFYI(string.format("[Forge]\n\nConverted %d sliver into %d Exalted Core(s).",

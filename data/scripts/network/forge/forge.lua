@@ -1239,9 +1239,13 @@ local function handleTransfer(player, msg)
 end
 
 local function getNetworkConvertError(action, reason, details)
-	if reason == "locked" then
+	if reason == "rollback_failed" or (details and details.rollbackOk == false and details.quarantined == true) then
+		return "Forge conversion failed and automatic recovery was incomplete. Your session has been isolated to protect your character data; please contact an administrator."
+	elseif reason == "locked" then
 		return "Forge action already in progress."
-	elseif reason == "quarantined" or reason == "persistence_failed" then
+	elseif reason == "quarantined" then
+		return "Character persistence is unavailable. Your session has been isolated to protect your character data."
+	elseif reason == "persistence_failed" then
 		return "Could not save your Forge conversion. Please try again."
 	elseif reason == "not_enough_capacity" then
 		return "You do not have enough capacity."
@@ -1257,9 +1261,6 @@ local function getNetworkConvertError(action, reason, details)
 	elseif reason == "max_limit" then
 		return "Your Dust limit is already at maximum."
 	elseif reason == "limit_storage_failed" or reason == "storage_failed" then
-		if details and details.rollbackOk == false then
-			return "Forge conversion failed and automatic recovery was incomplete. Please contact an administrator."
-		end
 		if action == 4 then
 			return "Could not update your Dust limit; your Dust was restored."
 		end

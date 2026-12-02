@@ -46,6 +46,26 @@ local function isPersistenceQuarantined(player)
 	return player and player.isPersistenceQuarantined and player:isPersistenceQuarantined() or false
 end
 
+local function quarantinePlayer(player, stage, commitUnknown)
+	if not player then
+		return false
+	end
+	if player.quarantinePersistence then
+		local ok, res = pcall(player.quarantinePersistence, player, stage, commitUnknown == true)
+		if ok and res == true then
+			return true
+		end
+	end
+	local guid = player.getGuid and player:getGuid() or 0
+	if guid ~= 0 and Game and Game.quarantinePlayer then
+		local ok, res = pcall(Game.quarantinePlayer, guid, stage, commitUnknown == true)
+		if ok and res == true then
+			return true
+		end
+	end
+	return false
+end
+
 local function getPlayerGuid(player)
 	return player and player.getGuid and player:getGuid() or 0
 end
@@ -256,10 +276,17 @@ function ForgeTransactions.convertDustToSlivers(player, batches, opts)
 					rollbackOk = false
 				end
 			end
-			if not rollbackOk then
+			local finalSlivers = player:getItemCount(FORGE_ITEM_IDS.sliver)
+			local finalDust = ForgeTransactions.getDust(player)
+			if finalSlivers ~= beforeSlivers or finalDust ~= currentDust then
+				rollbackOk = false
+			end
+			if not rollbackOk or isPersistenceQuarantined(player) then
 				logError(string.format(
-					"[ForgeTransactions] CRITICAL: incomplete Dust->Sliver rollback for player %d (err=%s)",
-					getPlayerGuid(player), tostring(stepErr)))
+					"[ForgeTransactions] CRITICAL: incomplete Dust->Sliver rollback for player %d (err=%s dust=%d/%d slivers=%d/%d)",
+					getPlayerGuid(player), tostring(stepErr), finalDust, currentDust, finalSlivers, beforeSlivers))
+				quarantinePlayer(player, "forge-dust-to-sliver-rollback", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true, returnValue = deliveryRet }
 			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
 
@@ -273,7 +300,7 @@ function ForgeTransactions.convertDustToSlivers(player, batches, opts)
 			else
 				reason = "conversion_failed"
 			end
-			return false, reason, { rollbackOk = rollbackOk, returnValue = deliveryRet }
+			return false, reason, { rollbackOk = true, returnValue = deliveryRet }
 		end
 
 		local persisted, quarantined = persistConversion(player)
@@ -282,7 +309,7 @@ function ForgeTransactions.convertDustToSlivers(player, batches, opts)
 				logError(string.format(
 					"[ForgeTransactions] CRITICAL: Dust->Sliver save quarantined player %d",
 					getPlayerGuid(player)))
-				return false, "quarantined", { rollbackOk = false }
+				return false, "quarantined", { rollbackOk = false, quarantined = true }
 			end
 
 			local rollbackOk = true
@@ -294,13 +321,20 @@ function ForgeTransactions.convertDustToSlivers(player, batches, opts)
 			if not setCallOk or setRes ~= true then
 				rollbackOk = false
 			end
+			local finalSlivers = player:getItemCount(FORGE_ITEM_IDS.sliver)
+			local finalDust = ForgeTransactions.getDust(player)
+			if finalSlivers ~= beforeSlivers or finalDust ~= currentDust then
+				rollbackOk = false
+			end
 			if not rollbackOk then
 				logError(string.format(
-					"[ForgeTransactions] CRITICAL: failed to rollback unpersisted Dust->Sliver conversion for player %d",
-					getPlayerGuid(player)))
+					"[ForgeTransactions] CRITICAL: failed to rollback unpersisted Dust->Sliver conversion for player %d (dust=%d/%d slivers=%d/%d)",
+					getPlayerGuid(player), finalDust, currentDust, finalSlivers, beforeSlivers))
+				quarantinePlayer(player, "forge-dust-to-sliver-persist-rollback", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true }
 			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
-			return false, "persistence_failed", { rollbackOk = rollbackOk }
+			return false, "persistence_failed", { rollbackOk = true }
 		end
 
 		ForgeTransactions.notifyBalance(player, skipRefresh)
@@ -332,25 +366,60 @@ function ForgeTransactions.convertSliversToCores(player, cores, opts)
 		end
 
 		local beforeCores = player:getItemCount(FORGE_ITEM_IDS.exaltedCore)
-		local exchanged, ret = exchangeItemsIntegral(
+		local callOk, exchanged, ret = pcall(
+			exchangeItemsIntegral,
 			player, FORGE_ITEM_IDS.sliver, sliversUsed, FORGE_ITEM_IDS.exaltedCore, cores)
-		if not exchanged then
+
+		if not callOk or not exchanged then
+			local finalSlivers = player:getItemCount(FORGE_ITEM_IDS.sliver)
+			local finalCores = player:getItemCount(FORGE_ITEM_IDS.exaltedCore)
+			if isPersistenceQuarantined(player) or finalSlivers ~= beforeSlivers or finalCores ~= beforeCores then
+				logError(string.format(
+					"[ForgeTransactions] CRITICAL: incomplete Sliver->Core rollback for player %d (callOk=%s err=%s slivers=%d/%d cores=%d/%d)",
+					getPlayerGuid(player), tostring(callOk), tostring(exchanged), finalSlivers, beforeSlivers, finalCores, beforeCores))
+				quarantinePlayer(player, "forge-sliver-to-core-rollback", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true, returnValue = ret }
+			end
 			local reason = ret == RETURNVALUE_NOTENOUGHCAPACITY and "not_enough_capacity" or "not_enough_room"
 			if ret == RETURNVALUE_NOTPOSSIBLE then
 				reason = "debit_failed"
 			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
-			return false, reason, { returnValue = ret }
+			return false, reason, { rollbackOk = true, returnValue = ret }
 		end
 
 		local afterSlivers = player:getItemCount(FORGE_ITEM_IDS.sliver)
 		local afterCores = player:getItemCount(FORGE_ITEM_IDS.exaltedCore)
 		if afterSlivers ~= beforeSlivers - sliversUsed or afterCores ~= beforeCores + cores then
-			logError(string.format(
-				"[ForgeTransactions] CRITICAL: postcondition mismatch on Sliver->Core for player %d (slivers %d->%d, cores %d->%d)",
-				getPlayerGuid(player), beforeSlivers, afterSlivers, beforeCores, afterCores))
+			local rollbackOk = true
+			local extraCores = afterCores - beforeCores
+			local missingSlivers = beforeSlivers - afterSlivers
+			if extraCores > 0 and missingSlivers > 0 then
+				local revCallOk, revOk = pcall(
+					exchangeItemsIntegral,
+					player, FORGE_ITEM_IDS.exaltedCore, extraCores, FORGE_ITEM_IDS.sliver, missingSlivers)
+				rollbackOk = revCallOk and revOk == true
+			else
+				if extraCores > 0 then
+					local remOk, remRes = pcall(player.removeItem, player, FORGE_ITEM_IDS.exaltedCore, extraCores)
+					if not remOk or remRes ~= true then rollbackOk = false end
+				end
+				if missingSlivers > 0 then
+					local addOk, addRes = pcall(addItemsIntegral, player, FORGE_ITEM_IDS.sliver, missingSlivers)
+					if not addOk or addRes ~= true then rollbackOk = false end
+				end
+			end
+			local finalSlivers = player:getItemCount(FORGE_ITEM_IDS.sliver)
+			local finalCores = player:getItemCount(FORGE_ITEM_IDS.exaltedCore)
+			if not rollbackOk or finalSlivers ~= beforeSlivers or finalCores ~= beforeCores then
+				logError(string.format(
+					"[ForgeTransactions] CRITICAL: unrecoverable Sliver->Core postcondition mismatch for player %d (slivers %d->%d->%d, cores %d->%d->%d)",
+					getPlayerGuid(player), beforeSlivers, afterSlivers, finalSlivers, beforeCores, afterCores, finalCores))
+				quarantinePlayer(player, "forge-sliver-to-core-postcondition", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true }
+			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
-			return false, "conversion_failed"
+			return false, "conversion_failed", { rollbackOk = true }
 		end
 
 		local persisted, quarantined = persistConversion(player)
@@ -359,20 +428,24 @@ function ForgeTransactions.convertSliversToCores(player, cores, opts)
 				logError(string.format(
 					"[ForgeTransactions] CRITICAL: Sliver->Core save quarantined player %d",
 					getPlayerGuid(player)))
-				return false, "quarantined", { rollbackOk = false }
+				return false, "quarantined", { rollbackOk = false, quarantined = true }
 			end
 
 			local revCallOk, reversed = pcall(
 				exchangeItemsIntegral,
 				player, FORGE_ITEM_IDS.exaltedCore, cores, FORGE_ITEM_IDS.sliver, sliversUsed)
-			local rollbackOk = revCallOk and reversed == true
+			local finalSlivers = player:getItemCount(FORGE_ITEM_IDS.sliver)
+			local finalCores = player:getItemCount(FORGE_ITEM_IDS.exaltedCore)
+			local rollbackOk = revCallOk and reversed == true and finalSlivers == beforeSlivers and finalCores == beforeCores
 			if not rollbackOk then
 				logError(string.format(
-					"[ForgeTransactions] CRITICAL: failed to rollback unpersisted Sliver->Core conversion for player %d",
-					getPlayerGuid(player)))
+					"[ForgeTransactions] CRITICAL: failed to rollback unpersisted Sliver->Core conversion for player %d (slivers=%d/%d cores=%d/%d)",
+					getPlayerGuid(player), finalSlivers, beforeSlivers, finalCores, beforeCores))
+				quarantinePlayer(player, "forge-sliver-to-core-persist-rollback", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true }
 			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
-			return false, "persistence_failed", { rollbackOk = rollbackOk }
+			return false, "persistence_failed", { rollbackOk = true }
 		end
 
 		ForgeTransactions.notifyBalance(player, skipRefresh)
@@ -439,16 +512,23 @@ function ForgeTransactions.increaseDustLimit(player, opts)
 					rollbackOk = false
 				end
 			end
-			if not rollbackOk then
+			local finalLimit = player:getStorageValue(FORGE_STORAGE.dustLimit)
+			local finalDust = ForgeTransactions.getDust(player)
+			if finalLimit ~= currentLimit or finalDust ~= currentDust then
+				rollbackOk = false
+			end
+			if not rollbackOk or isPersistenceQuarantined(player) then
 				logError(string.format(
-					"[ForgeTransactions] CRITICAL: incomplete Dust limit rollback for player %d (err=%s)",
-					getPlayerGuid(player), tostring(stepErr)))
+					"[ForgeTransactions] CRITICAL: incomplete Dust limit rollback for player %d (err=%s dust=%d/%d limit=%s/%d)",
+					getPlayerGuid(player), tostring(stepErr), finalDust, currentDust, tostring(finalLimit), currentLimit))
+				quarantinePlayer(player, "forge-dust-limit-rollback", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true }
 			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
 
 			local reason = tostring(stepErr):find("limit_storage_failed", 1, true)
 				and "limit_storage_failed" or "storage_failed"
-			return false, reason, { rollbackOk = rollbackOk }
+			return false, reason, { rollbackOk = true }
 		end
 
 		local persisted, quarantined = persistConversion(player)
@@ -457,7 +537,7 @@ function ForgeTransactions.increaseDustLimit(player, opts)
 				logError(string.format(
 					"[ForgeTransactions] CRITICAL: Dust limit save quarantined player %d",
 					getPlayerGuid(player)))
-				return false, "quarantined", { rollbackOk = false }
+				return false, "quarantined", { rollbackOk = false, quarantined = true }
 			end
 
 			local rollbackOk = true
@@ -469,13 +549,20 @@ function ForgeTransactions.increaseDustLimit(player, opts)
 			if not setDustOk or setDustRes ~= true then
 				rollbackOk = false
 			end
+			local finalLimit = player:getStorageValue(FORGE_STORAGE.dustLimit)
+			local finalDust = ForgeTransactions.getDust(player)
+			if finalLimit ~= currentLimit or finalDust ~= currentDust then
+				rollbackOk = false
+			end
 			if not rollbackOk then
 				logError(string.format(
-					"[ForgeTransactions] CRITICAL: failed to rollback unpersisted Dust limit increase for player %d",
-					getPlayerGuid(player)))
+					"[ForgeTransactions] CRITICAL: failed to rollback unpersisted Dust limit increase for player %d (dust=%d/%d limit=%s/%d)",
+					getPlayerGuid(player), finalDust, currentDust, tostring(finalLimit), currentLimit))
+				quarantinePlayer(player, "forge-dust-limit-persist-rollback", false)
+				return false, "rollback_failed", { rollbackOk = false, quarantined = true }
 			end
 			ForgeTransactions.notifyBalance(player, skipRefresh)
-			return false, "persistence_failed", { rollbackOk = rollbackOk }
+			return false, "persistence_failed", { rollbackOk = true }
 		end
 
 		ForgeTransactions.notifyBalance(player, skipRefresh)

@@ -110,7 +110,9 @@ local function makeMockPlayer(opts)
 		messages = {},
 		saves = 0,
 		quarantined = opts.quarantined or false,
+		quarantineStages = {},
 		failStorageKeys = opts.failStorageKeys or {},
+		failRemoveItems = opts.failRemoveItems or {},
 		throwOnStorageKey = opts.throwOnStorageKey or nil,
 		reenterOnStorage = opts.reenterOnStorage or nil,
 		addExactHook = opts.addExactHook or nil,
@@ -129,6 +131,11 @@ local function makeMockPlayer(opts)
 	function p:isUsingOtClient() return true end
 	function p:isUsingAstraClient() return true end
 	function p:isPersistenceQuarantined() return self.quarantined end
+	function p:quarantinePersistence(stage, commitUnknown)
+		self.quarantined = true
+		self.quarantineStages[#self.quarantineStages + 1] = { stage = stage, commitUnknown = commitUnknown == true }
+		return true
+	end
 	function p:getPosition() return { sendMagicEffect = function() end } end
 	function p:getTile()
 		return { hasFlag = function(_, flag) return flag == 1 and self.inPz end }
@@ -160,6 +167,7 @@ local function makeMockPlayer(opts)
 	end
 	function p:getItemCount(itemId) return self.items[itemId] or 0 end
 	function p:removeItem(itemId, count)
+		if self.failRemoveItems[itemId] then return false end
 		local cur = self.items[itemId] or 0
 		if cur < count then return false end
 		self.items[itemId] = cur - count
@@ -399,6 +407,94 @@ do
 	local okCap, reasonCap = env.ForgeTransactions.increaseDustLimit(pCap)
 	assert(okCap == false and reasonCap == "max_limit")
 	assert(pCap.storage[10000] == 325 and pCap.storage[10001] == 325)
+
+	-- 1i. Incomplete Dust->Sliver rollback MUST quarantine the player and refuse further operations!
+	local pRollbackFail = bindPlayerMethods(makeMockPlayer({
+		guid = 140,
+		storage = { [10000] = 120, [10001] = 200 },
+		items = { [37109] = 0 },
+		addExactHook = function(self)
+			-- Simulate Dust storage failing to restore after delivery failure.
+			self.failStorageKeys[10000] = true
+			return false, env.RETURNVALUE_NOTENOUGHROOM
+		end,
+	}))
+	packetHandler.onReceive(pRollbackFail, makeNetMsg({ 5, 2 }))
+	assert(pRollbackFail.quarantined == true,
+		"Incomplete Dust->Sliver rollback MUST quarantine the player via SaveManager")
+	assert(#pRollbackFail.quarantineStages >= 1)
+	local lastMsg = pRollbackFail.messages[#pRollbackFail.messages] or ""
+	assert(not lastMsg:find("Your inventory is full", 1, true),
+		"Incomplete rollback must NOT report a clean inventory-full cancellation")
+	-- Subsequent conversions must be blocked because the player is quarantined.
+	local okAfterQuar, reasonAfterQuar = env.ForgeTransactions.convertDustToSlivers(pRollbackFail, 1)
+	assert(okAfterQuar == false and reasonAfterQuar == "quarantined")
+
+	-- 1j. Incomplete persistence-failure rollback on Dust->Sliver MUST quarantine the player!
+	local pPersistRbFail = bindPlayerMethods(makeMockPlayer({
+		guid = 141,
+		storage = { [10000] = 120, [10001] = 200 },
+		items = { [37109] = 10 },
+		saveAsyncHook = function(self)
+			self.failRemoveItems[37109] = true
+			return false
+		end,
+	}))
+	local okPRB, reasonPRB, detailsPRB = env.ForgeTransactions.convertDustToSlivers(pPersistRbFail, 1)
+	assert(okPRB == false and reasonPRB == "rollback_failed",
+		"Failed persistence rollback must report rollback_failed, got: " .. tostring(reasonPRB))
+	assert(detailsPRB and detailsPRB.rollbackOk == false and detailsPRB.quarantined == true)
+	assert(pPersistRbFail.quarantined == true,
+		"Incomplete persistence rollback MUST quarantine the player")
+
+	-- 1k. Incomplete Dust-limit rollback MUST quarantine and NOT claim Dust was restored!
+	local pLimitRbFail = bindPlayerMethods(makeMockPlayer({
+		guid = 142,
+		storage = { [10000] = 100, [10001] = 100 },
+		failStorageKeys = { [10001] = true },
+	}))
+	local origSet = pLimitRbFail.setStorageValue
+	function pLimitRbFail:setStorageValue(key, val)
+		local res = origSet(self, key, val)
+		if key == 10000 and res == true then
+			-- After Dust debit succeeds, make restoring Dust fail too!
+			self.failStorageKeys[10000] = true
+		end
+		return res
+	end
+	packetHandler.onReceive(pLimitRbFail, makeNetMsg({ 5, 4 }))
+	assert(pLimitRbFail.quarantined == true, "Incomplete Dust-limit rollback MUST quarantine player")
+	local lastLimitMsg = pLimitRbFail.messages[#pLimitRbFail.messages] or ""
+	assert(not lastLimitMsg:find("your Dust was restored", 1, true),
+		"Must NOT claim Dust was restored when rollback failed")
+
+	-- 1l. Sliver->Core postcondition mismatch: recoverable restores exact slivers;
+	--     unrecoverable rollback MUST trigger rollback_failed AND quarantine the player!
+	local pCoreRecov = bindPlayerMethods(makeMockPlayer({
+		guid = 143,
+		items = { [37109] = 50, [37110] = 0 },
+		exchangeExactHook = function(self)
+			self.items[37109] = 0
+			return true, env.RETURNVALUE_NOERROR
+		end,
+	}))
+	local okCR, reasonCR = env.ForgeTransactions.convertSliversToCores(pCoreRecov, 1)
+	assert(okCR == false and reasonCR == "conversion_failed" and pCoreRecov.items[37109] == 50 and pCoreRecov.items[37110] == 0,
+		"Recoverable Sliver->Core postcondition mismatch must restore all slivers cleanly")
+
+	local pCoreMismatch = bindPlayerMethods(makeMockPlayer({
+		guid = 144,
+		items = { [37109] = 50, [37110] = 0 },
+		exchangeExactHook = function(self)
+			self.items[37109] = 0
+			return true, env.RETURNVALUE_NOERROR
+		end,
+		addExactHook = function() return false, env.RETURNVALUE_NOTENOUGHROOM end,
+	}))
+	local okCM, reasonCM = env.ForgeTransactions.convertSliversToCores(pCoreMismatch, 1)
+	assert(okCM == false and reasonCM == "rollback_failed",
+		"Unrecoverable Sliver->Core postcondition must trigger rollback_failed, got: " .. tostring(reasonCM))
+	assert(pCoreMismatch.quarantined == true, "Unrecoverable Sliver->Core mismatch MUST quarantine player")
 end
 
 -- ============================================================================
@@ -406,14 +502,31 @@ end
 -- ============================================================================
 do
 	local env = makeBaseEnv()
-	local requestHandler, loginEvent, logoutEvent
+	local requestHandler, loginEvent, logoutEvent, saveEvent, shutdownEvent
 	local scheduledEvents = {}
 	local nextEventId = 1
 	local asyncQueue = {}
 	local syncQueries = {}
 	local dbRows = {}
 	local acceptAsync = true
+	local failSyncQueries = false
+	local flushAsyncCalls = 0
+	local nowMs = 100000
+	local quarantinedGuids = {}
 
+	env.os = setmetatable({
+		mtime = function() return nowMs end,
+		time = function() return 1700000000 end,
+	}, { __index = os })
+	env.Game = {
+		quarantinePlayer = function(guid, stage, commitUnknown)
+			quarantinedGuids[guid] = { stage = stage, commitUnknown = commitUnknown == true }
+			return true
+		end,
+		isPlayerQuarantined = function(guid)
+			return quarantinedGuids[guid] ~= nil
+		end,
+	}
 	env.json = { decode = function() return {} end }
 	env.ItemType = function(id)
 		return {
@@ -429,22 +542,31 @@ do
 		requestHandler = { register = function() end }
 		return requestHandler
 	end
+	env.GlobalEvent = function(name)
+		local ev = { register = function() end }
+		if name == "WeaponProficiencySave" then saveEvent = ev end
+		if name == "WeaponProficiencyShutdown" then shutdownEvent = ev end
+		return ev
+	end
 	env.CreatureEvent = function(name)
 		local ev = { register = function() end }
 		if name == "WeaponProficiencyLogin" then loginEvent = ev end
 		if name == "WeaponProficiencyLogout" then logoutEvent = ev end
 		return ev
 	end
-	env.addEvent = function(fn, _, a1)
+	env.addEvent = function(fn, delay, a1, a2, a3)
 		local id = nextEventId
 		nextEventId = nextEventId + 1
-		scheduledEvents[id] = function() fn(a1) end
+		scheduledEvents[id] = { fn = function() fn(a1, a2, a3) end, delay = delay }
 		return id
 	end
 	env.stopEvent = function(id) scheduledEvents[id] = nil end
 	env.db = {
 		query = function(q)
 			syncQueries[#syncQueries + 1] = q
+			if failSyncQueries then
+				return false
+			end
 			return true
 		end,
 		asyncQuery = function(q, cb)
@@ -452,6 +574,10 @@ do
 				return false
 			end
 			asyncQueue[#asyncQueue + 1] = { query = q, cb = cb }
+			return true
+		end,
+		flushAsyncTasks = function()
+			flushAsyncCalls = flushAsyncCalls + 1
 			return true
 		end,
 		storeQuery = function(q)
@@ -465,6 +591,17 @@ do
 		end,
 		escapeString = function(s) return "'" .. tostring(s) .. "'" end,
 	}
+	local function runAllScheduledEvents()
+		local batch = {}
+		for id, entry in pairs(scheduledEvents) do
+			scheduledEvents[id] = nil
+			batch[#batch + 1] = entry.fn
+		end
+		for _, fn in ipairs(batch) do
+			fn()
+		end
+		return #batch
+	end
 	local rowCursor = 1
 	env.result = {
 		getDataInt = function(_, col) return dbRows[rowCursor][col] end,
@@ -510,10 +647,7 @@ do
 
 	-- 2a. Trigger an async save and leave it IN FLIGHT on DatabaseTasks.
 	env.WeaponProficiencySystem.addExperience(p, nil, 1000, weaponId, false)
-	for id, fn in pairs(scheduledEvents) do
-		scheduledEvents[id] = nil
-		fn()
-	end
+	runAllScheduledEvents()
 	assert(#asyncQueue == 1, "Expected 1 in-flight async proficiency save")
 
 	-- 2b. Attempting Maximise while async save is in flight MUST be rejected cleanly
@@ -558,10 +692,7 @@ do
 	assert(pFail.storage[10000] == 50, "Expected rank-2 refine cost 275 Dust (325 - 275 = 50)")
 
 	-- 2f. Rapid logout -> login while async write is still pending MUST overlay pending state!
-	for id, fn in pairs(scheduledEvents) do
-		scheduledEvents[id] = nil
-		fn()
-	end
+	runAllScheduledEvents()
 	assert(#asyncQueue >= 1, "Expected async save in flight for pFail")
 	env.WeaponProficiencySystem.addExperience(pFail, nil, 5000, weaponId, false)
 	logoutEvent.onLogout(pFail)
@@ -575,15 +706,16 @@ do
 	for _, item in ipairs(asyncQueue) do item.cb(true, 1) end
 	asyncQueue = {}
 
-	-- 2g. Shutdown rejection of db.asyncQuery (returns false) falls back to synchronous db.query!
+	-- 2g. Shutdown rejection of db.asyncQuery (returns false) flushes draining async tasks
+	--     and falls back to synchronous db.query!
 	local syncBefore = #syncQueries
+	local flushBefore = flushAsyncCalls
 	acceptAsync = false
 	env.WeaponProficiencySystem.addExperience(pFail, nil, 100, weaponId, false)
-	for id, fn in pairs(scheduledEvents) do
-		scheduledEvents[id] = nil
-		fn()
-	end
+	runAllScheduledEvents()
 	assert(#syncQueries > syncBefore, "Rejected db.asyncQuery must fall back to synchronous db.query")
+	assert(flushAsyncCalls > flushBefore,
+		"Sync fallback on rejected db.asyncQuery MUST call db.flushAsyncTasks() so it cannot overtake draining tasks")
 	acceptAsync = true
 
 	-- 2h. Verify preserved pricing constants: 2nd modify = 325 Dust, high-rank refine capped at 325 Dust, reshape = 250 Dust.
@@ -606,6 +738,180 @@ do
 	pPrice.storage[10000] = 250
 	requestHandler.onReceive(pPrice, makeNetMsg({ 7, weaponId % 256, math.floor(weaponId / 256), 0, 0 }))
 	assert(pPrice.storage[10000] == 0, "Reshape must cost 250 Dust")
+	runAllScheduledEvents()
+	for _, item in ipairs(asyncQueue) do item.cb(true, 1) end
+	asyncQueue = {}
+
+	-- 2i. CRITICAL REGRESSION: Async save fails AFTER logout & playerCache removal!
+	--     Snapshot must be retained, retried offline, AND overlaid if the player relogs before retry completes!
+	dbRows = {
+		{ item_id = weaponId, experience = 500000, perks = "0:0,1:0,2:0", modifiers = "0:0:281:1" },
+	}
+	local pLogout = makeMockPlayer({
+		guid = 80,
+		storage = { [10000] = 325, [10001] = 325, [90760] = 2 },
+	})
+	loginEvent.onLogin(pLogout)
+	-- First write in flight (exp=501000).
+	env.WeaponProficiencySystem.addExperience(pLogout, nil, 1000, weaponId, false)
+	runAllScheduledEvents()
+	assert(#asyncQueue == 1)
+	-- Gain more XP (exp=506000) and log out while first write is still in flight -> queues FIFO write #2 & clears playerCache!
+	env.WeaponProficiencySystem.addExperience(pLogout, nil, 5000, weaponId, false)
+	logoutEvent.onLogout(pLogout)
+	assert(#asyncQueue == 2, "Logout with in-flight write must queue FIFO write #2")
+	-- Write #1 fails (obsolete) -> must NOT retry obsolete 501000 snapshot while write #2 is in flight!
+	local q1 = table.remove(asyncQueue, 1)
+	q1.cb(false, 0)
+	assert(#asyncQueue == 1, "Obsolete write #1 failure must not re-queue stale snapshot while write #2 is in flight")
+	-- Write #2 ALSO fails AFTER player is already offline!
+	local q2 = table.remove(asyncQueue, 1)
+	q2.cb(false, 0)
+	-- Must have scheduled an offline retry (not dropped the progress!).
+	local scheduledRetries = runAllScheduledEvents()
+	assert(scheduledRetries >= 1 and #asyncQueue == 1,
+		"Failed post-logout async save MUST retain snapshot and schedule offline retry")
+	assert(asyncQueue[1].query:find("506000", 1, true),
+		"Offline retry MUST carry the latest snapshot (506000), not stale 501000")
+	-- Fail retry #1 as well, then have player relog BEFORE retry #2 runs!
+	table.remove(asyncQueue, 1).cb(false, 0)
+	-- Player relogs while DB still has old 500000 row -> loadProfile MUST overlay unconfirmed 506000!
+	loginEvent.onLogin(pLogout)
+	local observedOrbExp
+	pLogout.consumeOrbHook = function(self, _, exp)
+		observedOrbExp = exp
+		self.storage[90760] = self.storage[90760] - 1
+		return true, self.storage[90760], "ok"
+	end
+	-- No active in-flight query right now, so Maximise commits latest unconfirmed 506000 + rank 10 atomically
+	-- AND cancels the pending retry so retry cannot overwrite rank 10!
+	requestHandler.onReceive(pLogout, makeNetMsg({ 6, weaponId % 256, math.floor(weaponId / 256), 0, 0 }))
+	assert(observedOrbExp == 506000,
+		"Relogin after failed post-logout save MUST overlay unconfirmed 506000 XP, got: " .. tostring(observedOrbExp))
+	local retriesAfterOrbCommit = runAllScheduledEvents()
+	assert(retriesAfterOrbCommit == 0 and #asyncQueue == 0,
+		"Atomic Orb commit must cancel any pending retry for that weapon so stale retries cannot overwrite rank 10")
+
+	-- 2j. Failed synchronous logout save must ALSO preserve unconfirmed snapshot and recover via retry!
+	dbRows = {
+		{ item_id = weaponId, experience = 500000, perks = "0:0,1:0,2:0", modifiers = "0:0:281:1" },
+	}
+	local pSyncFail = makeMockPlayer({
+		guid = 81,
+		storage = { [10000] = 325, [10001] = 325, [90760] = 1 },
+	})
+	loginEvent.onLogin(pSyncFail)
+	env.WeaponProficiencySystem.addExperience(pSyncFail, nil, 7777, weaponId, false)
+	failSyncQueries = true
+	logoutEvent.onLogout(pSyncFail)
+	failSyncQueries = false
+	local syncFailRetries = runAllScheduledEvents()
+	assert(syncFailRetries >= 1 and #asyncQueue == 1 and asyncQueue[1].query:find("507777", 1, true),
+		"Failed sync logout save must preserve 507777 snapshot and recover via bounded retry")
+	table.remove(asyncQueue, 1).cb(true, 1)
+
+	-- 2k. Bounded retry exhaustion must stop retrying and quarantine the offline GUID!
+	dbRows = {
+		{ item_id = weaponId, experience = 500000, perks = "0:0,1:0,2:0", modifiers = "0:0:281:1" },
+	}
+	local pExhaust = makeMockPlayer({
+		guid = 82,
+		storage = { [10000] = 325, [10001] = 325, [90760] = 1 },
+	})
+	loginEvent.onLogin(pExhaust)
+	env.WeaponProficiencySystem.addExperience(pExhaust, nil, 3333, weaponId, false)
+	runAllScheduledEvents()
+	assert(#asyncQueue == 1)
+	logoutEvent.onLogout(pExhaust)
+	-- Fail initial write + all bounded retries (never infinite!).
+	local safetyLoop = 0
+	while #asyncQueue > 0 and safetyLoop < 20 do
+		safetyLoop = safetyLoop + 1
+		table.remove(asyncQueue, 1).cb(false, 0)
+		runAllScheduledEvents()
+	end
+	assert(safetyLoop <= 10, "Retries must be strictly bounded (no infinite loop)")
+	assert(quarantinedGuids[82] ~= nil, "Exhausted offline proficiency retries MUST quarantine GUID via SaveManager")
+
+	-- 2l. Lost callback watchdog: a stuck dispatch past timeout must NOT permanently block Maximise!
+	dbRows = {
+		{ item_id = weaponId, experience = 500000, perks = "0:0,1:0,2:0", modifiers = "0:0:281:1" },
+	}
+	local pLostCb = makeMockPlayer({
+		guid = 83,
+		storage = { [10000] = 325, [10001] = 325, [90760] = 1 },
+	})
+	loginEvent.onLogin(pLostCb)
+	env.WeaponProficiencySystem.addExperience(pLostCb, nil, 1234, weaponId, false)
+	runAllScheduledEvents()
+	assert(#asyncQueue == 1)
+	local droppedEntry = table.remove(asyncQueue, 1) -- callback deliberately dropped!
+	local lostCbConsumed = false
+	pLostCb.consumeOrbHook = function(self)
+		lostCbConsumed = true
+		self.storage[90760] = self.storage[90760] - 1
+		return true, self.storage[90760], "ok"
+	end
+	-- Immediately blocked while within timeout window:
+	requestHandler.onReceive(pLostCb, makeNetMsg({ 6, weaponId % 256, math.floor(weaponId / 256), 0, 0 }))
+	assert(not lostCbConsumed, "Fresh in-flight write must block Maximise")
+	-- Advance clock past watchdog timeout (35s): must recover and allow Maximise (not stay wedged forever)!
+	nowMs = nowMs + 35000
+	requestHandler.onReceive(pLostCb, makeNetMsg({ 6, weaponId % 256, math.floor(weaponId / 256), 0, 0 }))
+	assert(lostCbConsumed, "Lost callback past watchdog timeout must not permanently lock Maximise")
+	-- Late arrival of dropped callback must be safely ignored without error or state corruption!
+	droppedEntry.cb(false, 0)
+
+	-- 2m. Shutdown event flushes draining async tasks + persists unconfirmed offline snapshots synchronously!
+	assert(shutdownEvent ~= nil and shutdownEvent.onShutdown ~= nil,
+		"proficiency.lua must register WeaponProficiencyShutdown GlobalEvent")
+	local pShut = makeMockPlayer({
+		guid = 84,
+		storage = { [10000] = 325, [10001] = 325, [90760] = 0 },
+	})
+	loginEvent.onLogin(pShut)
+	env.WeaponProficiencySystem.addExperience(pShut, nil, 4444, weaponId, false)
+	runAllScheduledEvents()
+	logoutEvent.onLogout(pShut)
+	-- Fail async write so snapshot sits waiting for retry, then trigger shutdown!
+	table.remove(asyncQueue, 1).cb(false, 0)
+	local syncBeforeShut = #syncQueries
+	local flushBeforeShut = flushAsyncCalls
+	shutdownEvent.onShutdown()
+	assert(flushAsyncCalls > flushBeforeShut, "Shutdown must drain async tasks before sync flush")
+	assert(#syncQueries > syncBeforeShut, "Shutdown must synchronously flush unconfirmed offline snapshots")
+	assert(syncQueries[#syncQueries]:find("504444", 1, true),
+		"Shutdown sync flush must persist latest 504444 snapshot")
+
+	-- 2n. Greptile P1 / CodeRabbit Major regression: indeterminate Orb commit while a
+	--     pending saveEvent timer exists MUST cancel pending proficiency saves and prevent
+	--     flushProfile/onSave/onShutdown from overwriting the committed rank-10 DB state!
+	dbRows = {
+		{ item_id = weaponId, experience = 500000, perks = "0:0,1:0,2:0", modifiers = "0:0:281:1" },
+	}
+	local pIndet = makeMockPlayer({
+		guid = 85,
+		storage = { [10000] = 325, [10001] = 325, [90760] = 1 },
+		consumeOrbHook = function(self)
+			-- Simulate indeterminate commit: DB committed rank 10, player is quarantined.
+			self.quarantined = true
+			quarantinedGuids[85] = { stage = "proficiency-lunar-orb-commit", commitUnknown = true }
+			return false, nil, "indeterminate"
+		end,
+	})
+	loginEvent.onLogin(pIndet)
+	-- Dirties weapon with rank 1 and schedules saveEvent timer (NOT yet in flight on DatabaseTasks).
+	env.WeaponProficiencySystem.addExperience(pIndet, nil, 250, weaponId, false)
+	-- Trigger Maximise -> indeterminate commit quarantines player 85!
+	requestHandler.onReceive(pIndet, makeNetMsg({ 6, weaponId % 256, math.floor(weaponId / 256), 0, 0 }))
+	local syncBeforeIndetTimers = #syncQueries
+	local asyncBeforeIndetTimers = #asyncQueue
+	-- Fire all timers, onSave, and onShutdown: ZERO stale rank-1 writes may be emitted for guid 85!
+	runAllScheduledEvents()
+	saveEvent.onSave()
+	shutdownEvent.onShutdown()
+	assert(#syncQueries == syncBeforeIndetTimers and #asyncQueue == asyncBeforeIndetTimers,
+		"Quarantined player after indeterminate Orb commit MUST NEVER have stale rank-1 state written to DB")
 end
 
 -- ============================================================================

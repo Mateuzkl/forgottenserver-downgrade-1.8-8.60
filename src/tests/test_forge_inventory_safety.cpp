@@ -5,8 +5,8 @@
 #include "../item.h"
 #include "../logger.h"
 #include "../player.h"
+#include "../save_manager.h"
 #include "../scriptmanager.h"
-#include "../thread_pool.h"
 #include "../tile.h"
 #include "../vocation.h"
 #include "test_support.h"
@@ -29,7 +29,6 @@ void ensureItemsLoaded()
 	}
 
 	CHECK(initLogger());
-	g_threadPool.shutdown();
 	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
 	std::filesystem::current_path(root);
 	CHECK(ScriptingManager::getInstance().loadPreItems());
@@ -58,7 +57,7 @@ struct PlacedPlayerFixture
 		return groundId;
 	}
 
-	explicit PlacedPlayerFixture(uint32_t capacityOz = 500000)
+	explicit PlacedPlayerFixture(uint32_t capacityOz = 500000, uint32_t guid = 0)
 	{
 		tile = std::make_shared<StaticTile>(1200, 1200, 7);
 		auto ground = Item::CreateItem(findGroundItemId());
@@ -66,6 +65,9 @@ struct PlacedPlayerFixture
 		tile->internalAddThing(ground.get());
 
 		player = std::make_shared<Player>(nullptr);
+		if (guid != 0) {
+			player->setGUID(guid);
+		}
 		player->setName("ForgeInventoryTester");
 		player->setGroup(std::make_shared<Group>());
 		CHECK(player->setVocation(0));
@@ -355,8 +357,8 @@ TEST_CASE(test_exchange_items_exact_frees_slot_and_rolls_back_on_overflow)
 		container->internalAddThing(slivers.get());
 		fillRemainingSlots(*container, 0);
 
-		const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
-		    fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
+		const ReturnValue ret =
+		    g_game.internalPlayerExchangeItemsExact(fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
 		CHECK(ret == RETURNVALUE_NOERROR);
 		CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == 0);
 		CHECK(fx.player->getItemTypeCount(ITEM_EXALTED_CORE) == 1);
@@ -377,8 +379,8 @@ TEST_CASE(test_exchange_items_exact_frees_slot_and_rolls_back_on_overflow)
 		fx.player->postAddNotification(bag.get(), nullptr, CONST_SLOT_BACKPACK, LINK_TOPPARENT);
 		const uint32_t freeCapBefore = fx.player->getFreeCapacity();
 
-		const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
-		    fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
+		const ReturnValue ret =
+		    g_game.internalPlayerExchangeItemsExact(fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
 		CHECK(ret == RETURNVALUE_NOTENOUGHROOM);
 		CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == 60);
 		CHECK(fx.player->getItemTypeCount(ITEM_EXALTED_CORE) == 0);
@@ -393,11 +395,299 @@ TEST_CASE(test_exchange_items_exact_frees_slot_and_rolls_back_on_overflow)
 		auto bag = equipFullEquipmentSlots(*fx.player);
 		bag->getContainer()->internalAddThing(Item::CreateItem(ITEM_SLIVER, 49).get());
 
-		const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
-		    fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
+		const ReturnValue ret =
+		    g_game.internalPlayerExchangeItemsExact(fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
 		CHECK(ret == RETURNVALUE_NOTPOSSIBLE);
 		CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == 49);
 		CHECK(fx.player->getItemTypeCount(ITEM_EXALTED_CORE) == 0);
+	}
+}
+
+namespace {
+
+// Deterministic test container (using ITEM_GOLD_POUCH so Container::hasCapacityLimit()
+// is false and real Container::queryMaxCount reports room) that accepts merging into an
+// existing partial stack while rejecting new-slot creation. This reliably forces
+// Game::internalAddItem to merge part of a stack and return RETURNVALUE_NOERROR with
+// remainderCount > 0.
+class PartialMergeOverflowContainer final : public Container
+{
+public:
+	bool rejectRemovals = false;
+
+	PartialMergeOverflowContainer() : Container(ITEM_GOLD_POUCH) {}
+
+	ReturnValue queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags,
+	                     Creature* actor = nullptr) const override
+	{
+		const Item* item = thing.getItem();
+		if (item && item->isStackable()) {
+			if (index == INDEX_WHEREEVER) {
+				for (const auto& existing : getItemList()) {
+					if (existing && existing.get() != item && existing->equals(item) &&
+					    existing->getItemCount() < existing->getStackSize()) {
+						return Container::queryAdd(index, thing, count, flags, actor);
+					}
+				}
+			} else if (index >= 0) {
+				const auto existing = getItemByIndex(static_cast<size_t>(index));
+				if (existing && existing.get() != item && existing->equals(item) &&
+				    existing->getItemCount() < existing->getStackSize()) {
+					return Container::queryAdd(index, thing, count, flags, actor);
+				}
+			}
+		}
+		return RETURNVALUE_CONTAINERNOTENOUGHROOM;
+	}
+
+	ReturnValue queryRemove(const Thing& thing, uint32_t count, uint32_t flags,
+	                        Creature* actor = nullptr) const override
+	{
+		if (rejectRemovals) {
+			return RETURNVALUE_NOTPOSSIBLE;
+		}
+		return Container::queryRemove(thing, count, flags, actor);
+	}
+};
+
+} // namespace
+
+TEST_CASE(test_noerror_with_remainder_partial_restore_and_quarantine)
+{
+	ensureItemsLoaded();
+	const uint16_t stackSize = Item::items[ITEM_SLIVER].stackSize;
+	CHECK(stackSize >= 100);
+
+	// Subtest A: Directly verify Game::internalAddItem returns RETURNVALUE_NOERROR
+	// with remainderCount == 40 when 50 slivers hit a container holding a 90-stack.
+	{
+		auto partialBag = std::make_shared<PartialMergeOverflowContainer>();
+		auto existing = Item::CreateItem(ITEM_SLIVER, static_cast<uint16_t>(stackSize - 10));
+		partialBag->internalAddThing(existing.get());
+
+		auto incoming = Item::CreateItem(ITEM_SLIVER, 50);
+		uint32_t remainder = 0;
+		const ReturnValue ret =
+		    g_game.internalAddItem(partialBag.get(), incoming.get(), INDEX_WHEREEVER, FLAG_NOLIMIT, false, remainder);
+		CHECK(ret == RETURNVALUE_NOERROR);
+		CHECK(remainder == 40);
+		CHECK(existing->getItemCount() == stackSize);
+	}
+
+	// Subtest B: internalPlayerAddItem(..., dropOnMap=false) encountering NOERROR + remainder > 0
+	// rolls back the partial 10-unit merge, drops 0 on tile, and returns RETURNVALUE_NOTENOUGHROOM.
+	{
+		PlacedPlayerFixture fx(500000, 920101);
+		auto partialBag = std::make_shared<PartialMergeOverflowContainer>();
+		for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
+			if (slot == CONST_SLOT_BACKPACK) {
+				static_cast<Cylinder&>(*fx.player).internalAddThing(slot, partialBag.get());
+			} else {
+				auto filler = Item::CreateItem(ITEM_FILLER_STONE);
+				static_cast<Cylinder&>(*fx.player).internalAddThing(slot, filler.get());
+			}
+		}
+		auto existing = Item::CreateItem(ITEM_SLIVER, static_cast<uint16_t>(stackSize - 10));
+		partialBag->internalAddThing(existing.get());
+
+		auto incoming = Item::CreateItem(ITEM_SLIVER, 50);
+		const ReturnValue ret = g_game.internalPlayerAddItem(fx.player.get(), incoming.get(), false);
+		CHECK(ret == RETURNVALUE_NOTENOUGHROOM);
+		CHECK(fx.tileItemCount(ITEM_SLIVER) == 0);
+		CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == static_cast<uint32_t>(stackSize - 10));
+		CHECK(!fx.player->isPersistenceQuarantined());
+	}
+
+	// Subtest C: If partial-merge rollback fails (item cannot be removed during rollback),
+	// internalPlayerAddItem MUST quarantine the player via SaveManager!
+	{
+		PlacedPlayerFixture fx(500000, 920102);
+		auto partialBag = std::make_shared<PartialMergeOverflowContainer>();
+		for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
+			if (slot == CONST_SLOT_BACKPACK) {
+				static_cast<Cylinder&>(*fx.player).internalAddThing(slot, partialBag.get());
+			} else {
+				auto filler = Item::CreateItem(ITEM_FILLER_STONE);
+				static_cast<Cylinder&>(*fx.player).internalAddThing(slot, filler.get());
+			}
+		}
+		auto existing = Item::CreateItem(ITEM_SLIVER, static_cast<uint16_t>(stackSize - 10));
+		partialBag->internalAddThing(existing.get());
+		partialBag->rejectRemovals = true;
+
+		auto incoming = Item::CreateItem(ITEM_SLIVER, 50);
+		const ReturnValue ret = g_game.internalPlayerAddItem(fx.player.get(), incoming.get(), false);
+		CHECK(ret == RETURNVALUE_NOTENOUGHROOM);
+		CHECK(fx.tileItemCount(ITEM_SLIVER) == 0);
+		CHECK(fx.player->isPersistenceQuarantined());
+		CHECK(g_saveManager.hasFailedRecovery(920102));
+		// Once quarantined, exact inventory operations MUST be refused.
+		CHECK(g_game.internalPlayerAddItemsExact(fx.player.get(), ITEM_SLIVER, 1) == RETURNVALUE_NOTPOSSIBLE);
+		CHECK(g_game.internalPlayerExchangeItemsExact(fx.player.get(), ITEM_SLIVER, 10, ITEM_EXALTED_CORE, 1) ==
+		      RETURNVALUE_NOTPOSSIBLE);
+	}
+
+	// Subtest D: internalPlayerExchangeItemsExact where restoreRemovals hits NOERROR + remainder=40:
+	// partialBag merges 10 into stack90 and refuses a new slot (returning NOERROR + remainder=40).
+	// restoreRemovals MUST spill ONLY the remaining 40 into overflowBag (zero loss, zero duplication!).
+	{
+		PlacedPlayerFixture fx(500000, 920103);
+		auto rootBag = equipFullEquipmentSlots(*fx.player);
+		Container* root = rootBag->getContainer();
+
+		auto partialBag = std::make_shared<PartialMergeOverflowContainer>();
+		auto overflowBag = Item::CreateItem(ITEM_BAG);
+		root->internalAddThing(partialBag.get());
+		root->internalAddThing(overflowBag.get());
+		fillRemainingSlots(*root, 0);
+
+		auto stack90 = Item::CreateItem(ITEM_SLIVER, static_cast<uint16_t>(stackSize - 10));
+		auto stack50 = Item::CreateItem(ITEM_SLIVER, 50);
+		partialBag->internalAddThing(stack90.get());
+		partialBag->internalAddThing(stack50.get());
+
+		// Restrict capacity so Exalted Core fails with NOTENOUGHCAPACITY after removing 50 slivers.
+		fx.player->postAddNotification(rootBag.get(), nullptr, CONST_SLOT_BACKPACK, LINK_TOPPARENT);
+		const uint32_t coreWeight = Item::items[ITEM_EXALTED_CORE].weight;
+		const uint32_t sliverWeight = Item::items[ITEM_SLIVER].weight;
+		CHECK(coreWeight > 0);
+		const uint32_t usedWeight = fx.player->getCapacity() - fx.player->getFreeCapacity();
+		fx.player->setCapacity(usedWeight - sliverWeight * 50 + coreWeight - 1);
+
+		const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
+		    fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
+		CHECK(ret == RETURNVALUE_NOTENOUGHCAPACITY);
+		CHECK(fx.tileItemCount(ITEM_SLIVER) == 0);
+		CHECK(fx.tileItemCount(ITEM_EXALTED_CORE) == 0);
+		// 10 merged into stack90 (now 100) + exactly 40 spilled into overflowBag = 140 total!
+		CHECK(stack90->getItemCount() == stackSize);
+		CHECK(overflowBag->getContainer()->getItemTypeCount(ITEM_SLIVER) == 40);
+		CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == static_cast<uint32_t>(stackSize - 10 + 50));
+		CHECK(fx.player->getItemTypeCount(ITEM_EXALTED_CORE) == 0);
+		CHECK(!fx.player->isPersistenceQuarantined());
+	}
+
+	// Subtest E: Unrecoverable restoreRemovals (NOERROR with remainder=40 AND zero free slots
+	// anywhere else in player inventory) MUST NOT drop on floor AND MUST quarantine via SaveManager!
+	{
+		PlacedPlayerFixture fx(500000, 920104);
+		auto partialBag = std::make_shared<PartialMergeOverflowContainer>();
+		for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
+			if (slot == CONST_SLOT_BACKPACK) {
+				static_cast<Cylinder&>(*fx.player).internalAddThing(slot, partialBag.get());
+			} else {
+				auto filler = Item::CreateItem(ITEM_FILLER_STONE);
+				static_cast<Cylinder&>(*fx.player).internalAddThing(slot, filler.get());
+			}
+		}
+
+		auto stack90 = Item::CreateItem(ITEM_SLIVER, static_cast<uint16_t>(stackSize - 10));
+		auto stack50 = Item::CreateItem(ITEM_SLIVER, 50);
+		partialBag->internalAddThing(stack90.get());
+		partialBag->internalAddThing(stack50.get());
+
+		fx.player->postAddNotification(partialBag.get(), nullptr, CONST_SLOT_BACKPACK, LINK_TOPPARENT);
+		const uint32_t coreWeight = Item::items[ITEM_EXALTED_CORE].weight;
+		const uint32_t sliverWeight = Item::items[ITEM_SLIVER].weight;
+		const uint32_t usedWeight = fx.player->getCapacity() - fx.player->getFreeCapacity();
+		fx.player->setCapacity(usedWeight - sliverWeight * 50 + coreWeight - 1);
+
+		const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
+		    fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1);
+		CHECK(ret == RETURNVALUE_NOTENOUGHCAPACITY);
+		CHECK(fx.tileItemCount(ITEM_SLIVER) == 0);
+		CHECK(fx.tileItemCount(ITEM_EXALTED_CORE) == 0);
+		CHECK(fx.player->isPersistenceQuarantined());
+		CHECK(g_saveManager.hasFailedRecovery(920104));
+	}
+}
+
+TEST_CASE(test_exchange_respects_safe_trade_and_preserves_item_attributes_on_rollback)
+{
+	ensureItemsLoaded();
+
+	// Case 1: Slivers locked inside a traded bag (or directly traded) MUST NOT be consumed by exchange!
+	{
+		PlacedPlayerFixture fx(500000, 920105);
+		auto mainBag = equipFullEquipmentSlots(*fx.player);
+		Container* root = mainBag->getContainer();
+
+		auto tradedBag = Item::CreateItem(ITEM_BAG);
+		auto tradedSlivers = Item::CreateItem(ITEM_SLIVER, 50);
+		auto freeSlivers = Item::CreateItem(ITEM_SLIVER, 30);
+		tradedBag->getContainer()->internalAddThing(tradedSlivers.get());
+		root->internalAddThing(tradedBag.get());
+		root->internalAddThing(freeSlivers.get());
+
+		fx.player->setTradeItem(tradedBag);
+		CHECK(g_game.internalPlayerExchangeItemsExact(fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1) ==
+		      RETURNVALUE_NOTPOSSIBLE);
+		CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == 80);
+		CHECK(tradedSlivers->getItemCount() == 50);
+		CHECK(freeSlivers->getItemCount() == 30);
+		CHECK(fx.player->getItemTypeCount(ITEM_EXALTED_CORE) == 0);
+
+		// Directly traded sliver stack must also be skipped!
+		fx.player->setTradeItem(freeSlivers);
+		CHECK(g_game.internalPlayerExchangeItemsExact(fx.player.get(), ITEM_SLIVER, 50, ITEM_EXALTED_CORE, 1) ==
+		      RETURNVALUE_NOERROR);
+		CHECK(freeSlivers->getItemCount() == 30);
+		CHECK(fx.player->getItemTypeCount(ITEM_EXALTED_CORE) == 1);
+		fx.player->setTradeItem(nullptr);
+	}
+
+	// Case 2: Non-stackable chargeable item with custom ActionID, description, and charges
+	// removed and rolled back due to insufficient capacity MUST preserve all original attributes!
+	{
+		uint16_t chargeableId = 0;
+		for (size_t id = 1; id < Item::items.size(); ++id) {
+			const auto& it = Item::items[id];
+			if (it.id != 0 && !it.stackable && !it.isContainer() && it.pickupable && it.charges > 0 &&
+			    it.weight > 0 && it.weight < Item::items[ITEM_EXALTED_CORE].weight) {
+				chargeableId = it.id;
+				break;
+			}
+		}
+		CHECK(chargeableId != 0);
+
+		PlacedPlayerFixture fx(500000, 920106);
+		auto mainBag = equipFullEquipmentSlots(*fx.player);
+		Container* root = mainBag->getContainer();
+
+		auto relic = Item::CreateItem(chargeableId, 7);
+		CHECK(relic != nullptr);
+		CHECK(!relic->isStackable());
+		relic->setActionId(4321);
+		relic->setSpecialDescription("Forged Relic Test");
+		CHECK(relic->getCharges() == 7);
+		CHECK(relic->getSubType() == 7);
+		root->internalAddThing(relic.get());
+		fillRemainingSlots(*root, 0);
+
+		// Restrict capacity so adding Exalted Core fails with NOTENOUGHCAPACITY after removing relic.
+		fx.player->postAddNotification(mainBag.get(), nullptr, CONST_SLOT_BACKPACK, LINK_TOPPARENT);
+		const uint32_t usedWeight = fx.player->getCapacity() - fx.player->getFreeCapacity();
+		const uint32_t relicWeight = relic->getWeight();
+		const uint32_t coreWeight = Item::items[ITEM_EXALTED_CORE].weight;
+		CHECK(coreWeight > relicWeight);
+		fx.player->setCapacity(usedWeight - relicWeight + coreWeight - 1);
+
+		const ReturnValue ret = g_game.internalPlayerExchangeItemsExact(
+		    fx.player.get(), chargeableId, 1, ITEM_EXALTED_CORE, 1, 7, -1);
+		CHECK(ret == RETURNVALUE_NOTENOUGHCAPACITY);
+		CHECK(!fx.player->isPersistenceQuarantined());
+		CHECK(fx.tileItemCount(chargeableId) == 0);
+
+		bool foundPreservedRelic = false;
+		for (ContainerIterator it = root->iterator(); it.hasNext(); it.advance()) {
+			const auto& item = *it;
+			if (item && item->getID() == chargeableId && item->getActionId() == 4321 &&
+			    item->getSpecialDescription() == "Forged Relic Test" && item->getCharges() == 7) {
+				foundPreservedRelic = true;
+				break;
+			}
+		}
+		CHECK(foundPreservedRelic);
 	}
 }
 

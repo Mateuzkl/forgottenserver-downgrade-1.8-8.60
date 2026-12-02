@@ -641,6 +641,22 @@ void collectManagedContainerDestinations(Game& game, const ContainerPtr& root, s
 	}
 }
 
+bool isItemExcludedByActiveTrade(Player* player, const Item* candidate)
+{
+	if (!player || !candidate) {
+		return false;
+	}
+	const Item* activeTradeItem = player->getTradeItem();
+	if (!activeTradeItem) {
+		return false;
+	}
+	if (candidate == activeTradeItem) {
+		return true;
+	}
+	const Container* activeTradeContainer = activeTradeItem->getContainer();
+	return activeTradeContainer != nullptr && activeTradeContainer->isHoldingItem(candidate);
+}
+
 ReturnValue depositItemInManagedContainers(Game& game, Player* player, const std::shared_ptr<Item>& itemRef,
                                            const ContainerPtr& destination, uint32_t& remainderCount)
 {
@@ -656,7 +672,7 @@ ReturnValue depositItemInManagedContainers(Game& game, Player* player, const std
 	ReturnValue lastRet = RETURNVALUE_CONTAINERNOTENOUGHROOM;
 	for (const ContainerPtr& targetRef : destinations) {
 		Container* target = targetRef.get();
-		if (!target || target == item->getParent()) {
+		if (!target || target == item->getParent() || isItemExcludedByActiveTrade(player, target)) {
 			continue;
 		}
 
@@ -2865,6 +2881,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 
 	if (item->isStackable() && item->equals(toItem)) {
 		uint32_t m = std::min<uint32_t>(item->getItemCount(), maxQueryCount);
+		const uint32_t unmerged = item->getItemCount() > m ? item->getItemCount() - m : 0;
 		uint32_t n = std::min<uint32_t>(toItem->getStackSize() - toItem->getItemCount(), m);
 
 		toCylinder->updateThing(toItem, toItem->getID(), toItem->getItemCount() + n);
@@ -2880,9 +2897,9 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 				if (internalAddItem(destCylinder, remainderItem, INDEX_WHEREEVER, flags, false, subRemainder) !=
 				    RETURNVALUE_NOERROR) {
 					ReleaseItem(remainderItem);
-					remainderCount = count;
+					remainderCount = static_cast<uint32_t>(count) + unmerged;
 				} else {
-					remainderCount = subRemainder;
+					remainderCount = subRemainder + unmerged;
 				}
 
 				// The original stackable item only served as the merge source.
@@ -2892,6 +2909,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 				ReleaseItem(item);
 			} else {
 				toCylinder->addThing(index, item);
+				remainderCount = unmerged;
 
 				int32_t itemIndex = toCylinder->getThingIndex(item);
 				if (itemIndex != -1) {
@@ -2902,6 +2920,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 			// fully merged with toItem, item will be destroyed
 			item->onRemoved();
 			ReleaseItem(item);
+			remainderCount = unmerged;
 
 			int32_t itemIndex = toCylinder->getThingIndex(toItem);
 			if (itemIndex != -1) {
@@ -3026,6 +3045,20 @@ InventoryItemSnapshot snapshotPlayerInventoryItems(const Player& player, uint16_
 	return snapshot;
 }
 
+void quarantinePlayerForRollbackFailure(Player* player, std::string_view stage)
+{
+	if (!player) {
+		return;
+	}
+	const uint32_t guid = player->getGUID();
+	if (guid != 0) {
+		g_saveManager.quarantinePlayer(guid, stage, false);
+	}
+	if (!player->isPersistenceQuarantined()) {
+		player->disconnectForPersistenceFailure();
+	}
+}
+
 bool rollbackPlayerInventoryAdditions(Game& game, Player& player, uint16_t itemId,
                                       const InventoryItemSnapshot& snapshot)
 {
@@ -3083,24 +3116,26 @@ bool rollbackPlayerInventoryAdditions(Game& game, Player& player, uint16_t itemI
 	return allRolledBack;
 }
 
-} // namespace
-
-ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnMap /*= true*/,
-                                        slots_t slot /*= CONST_SLOT_WHEREEVER*/)
+ReturnValue internalPlayerAddItemCore(Game& game, Player* player, Item* item, bool dropOnMap, slots_t slot,
+                                      bool manageOwnRollback, uint32_t& remainderCount)
 {
+	remainderCount = 0;
 	if (!player || !item) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
 	const uint16_t itemId = item->getID();
-	uint32_t remainderCount = 0;
+	const bool stackable = item->isStackable();
+	const int32_t querySubType = stackable ? -1 : static_cast<int32_t>(item->getSubType());
 	std::shared_ptr<Item> itemSnapshot;
 	if (slot == CONST_SLOT_WHEREEVER || !dropOnMap) {
 		itemSnapshot = item->clone();
 	}
 
 	InventoryItemSnapshot preSnapshot;
-	if (!dropOnMap && item->isStackable()) {
+	uint32_t beforeCount = 0;
+	if (manageOwnRollback && !dropOnMap && stackable) {
+		beforeCount = player->getItemTypeCount(itemId, querySubType);
 		preSnapshot = snapshotPlayerInventoryItems(*player, itemId);
 	}
 
@@ -3108,15 +3143,15 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 	bool usedManagedRouting = false;
 	if (slot == CONST_SLOT_WHEREEVER) {
 		const ObjectCategory_t category = getQuickLootObjectCategory(item);
-		ret = internalCollectManagedItems(*this, player, item, category, false, remainderCount);
+		ret = internalCollectManagedItems(game, player, item, category, false, remainderCount);
 		if (ret == RETURNVALUE_NOERROR) {
 			usedManagedRouting = true;
 		} else {
 			remainderCount = 0;
-			ret = internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
+			ret = game.internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
 		}
 	} else {
-		ret = internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
+		ret = game.internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
 	}
 
 	if (ret == RETURNVALUE_NOERROR && remainderCount != 0 && usedManagedRouting && slot == CONST_SLOT_WHEREEVER) {
@@ -3126,7 +3161,7 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 			remainderItem->setItemCount(static_cast<uint16_t>(remainderCount));
 			uint32_t fallbackRemainder = 0;
 			const ReturnValue fallbackRet =
-			    internalAddItem(player, remainderItem.get(), static_cast<int32_t>(slot), 0, false, fallbackRemainder);
+			    game.internalAddItem(player, remainderItem.get(), static_cast<int32_t>(slot), 0, false, fallbackRemainder);
 			if (fallbackRet == RETURNVALUE_NOERROR) {
 				remainderCount = fallbackRemainder;
 			}
@@ -3135,7 +3170,17 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 
 	if (remainderCount != 0) {
 		if (!dropOnMap) {
-			rollbackPlayerInventoryAdditions(*this, *player, itemId, preSnapshot);
+			if (manageOwnRollback) {
+				const bool rollbackOk = rollbackPlayerInventoryAdditions(game, *player, itemId, preSnapshot);
+				const uint32_t afterRollbackCount = player->getItemTypeCount(itemId, querySubType);
+				if (!rollbackOk || afterRollbackCount != beforeCount) {
+					LOG_CRITICAL(fmt::format(
+					    "[Game::internalPlayerAddItem] Incomplete partial-merge rollback for player={} guid={} "
+					    "itemId={} count={}->{}; quarantining player",
+					    player->getName(), player->getGUID(), itemId, beforeCount, afterRollbackCount));
+					quarantinePlayerForRollbackFailure(player, "player-add-item-rollback");
+				}
+			}
 			return RETURNVALUE_NOTENOUGHROOM;
 		}
 
@@ -3148,24 +3193,38 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 				remainderItem = Item::CreateItem(itemId, static_cast<uint16_t>(remainderCount));
 			}
 			if (remainderItem) {
-				internalAddItem(tile, remainderItem.get(), INDEX_WHEREEVER, FLAG_NOLIMIT);
+				game.internalAddItem(tile, remainderItem.get(), INDEX_WHEREEVER, FLAG_NOLIMIT);
 			}
 		}
 	}
 
 	if (ret != RETURNVALUE_NOERROR && dropOnMap) {
 		if (Tile* tile = player->getTile()) {
-			ret = internalAddItem(tile, item, INDEX_WHEREEVER, FLAG_NOLIMIT);
+			ret = game.internalAddItem(tile, item, INDEX_WHEREEVER, FLAG_NOLIMIT);
 		}
 	}
 
 	return ret;
 }
 
+} // namespace
+
+ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnMap /*= true*/,
+                                        slots_t slot /*= CONST_SLOT_WHEREEVER*/)
+{
+	uint32_t remainderCount = 0;
+	const ReturnValue ret = internalPlayerAddItemCore(*this, player, item, dropOnMap, slot, true, remainderCount);
+	if (ret != RETURNVALUE_NOERROR && !dropOnMap && remainderCount != 0 && player) {
+		player->updateInventoryWeight();
+		player->sendStats();
+	}
+	return ret;
+}
+
 ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count,
                                               int32_t subType /*= -1*/)
 {
-	if (!player || count == 0) {
+	if (!player || count == 0 || player->isPersistenceQuarantined()) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
@@ -3204,9 +3263,11 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 				failureRet = RETURNVALUE_NOTPOSSIBLE;
 				break;
 			}
-			const ReturnValue addRet = internalPlayerAddItem(player, itemPtr.get(), false, CONST_SLOT_WHEREEVER);
-			if (addRet != RETURNVALUE_NOERROR) {
-				failureRet = addRet;
+			uint32_t batchRemainder = 0;
+			const ReturnValue addRet =
+			    internalPlayerAddItemCore(*this, player, itemPtr.get(), false, CONST_SLOT_WHEREEVER, false, batchRemainder);
+			if (addRet != RETURNVALUE_NOERROR || batchRemainder != 0) {
+				failureRet = addRet != RETURNVALUE_NOERROR ? addRet : RETURNVALUE_NOTENOUGHROOM;
 				break;
 			}
 			remaining -= batch;
@@ -3218,9 +3279,11 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 				failureRet = RETURNVALUE_NOTPOSSIBLE;
 				break;
 			}
-			const ReturnValue addRet = internalPlayerAddItem(player, itemPtr.get(), false, CONST_SLOT_WHEREEVER);
-			if (addRet != RETURNVALUE_NOERROR) {
-				failureRet = addRet;
+			uint32_t batchRemainder = 0;
+			const ReturnValue addRet =
+			    internalPlayerAddItemCore(*this, player, itemPtr.get(), false, CONST_SLOT_WHEREEVER, false, batchRemainder);
+			if (addRet != RETURNVALUE_NOERROR || batchRemainder != 0) {
+				failureRet = addRet != RETURNVALUE_NOERROR ? addRet : RETURNVALUE_NOTENOUGHROOM;
 				break;
 			}
 		}
@@ -3228,10 +3291,16 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 
 	const uint32_t afterCount = player->getItemTypeCount(itemId, querySubType);
 	if (failureRet != RETURNVALUE_NOERROR || afterCount < beforeCount || (afterCount - beforeCount) != count) {
-		if (!rollbackPlayerInventoryAdditions(*this, *player, itemId, preSnapshot)) {
-			LOG_ERROR(fmt::format(
-			    "[Game::internalPlayerAddItemsExact] CRITICAL: Incomplete rollback for player={} itemId={} count={}",
-			    player->getName(), itemId, count));
+		const bool rollbackOk = rollbackPlayerInventoryAdditions(*this, *player, itemId, preSnapshot);
+		player->updateInventoryWeight();
+		player->sendStats();
+		const uint32_t afterRollbackCount = player->getItemTypeCount(itemId, querySubType);
+		if (!rollbackOk || afterRollbackCount != beforeCount) {
+			LOG_CRITICAL(fmt::format(
+			    "[Game::internalPlayerAddItemsExact] Incomplete rollback for player={} guid={} itemId={} "
+			    "requested={} count={}->{}; quarantining player",
+			    player->getName(), player->getGUID(), itemId, count, beforeCount, afterRollbackCount));
+			quarantinePlayerForRollbackFailure(player, "player-add-items-exact-rollback");
 		}
 		return failureRet != RETURNVALUE_NOERROR ? failureRet : RETURNVALUE_NOTENOUGHROOM;
 	}
@@ -3243,7 +3312,7 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
                                                    uint16_t addItemId, uint32_t addCount,
                                                    int32_t removeSubType /*= -1*/, int32_t addSubType /*= -1*/)
 {
-	if (!player || removeCount == 0 || addCount == 0) {
+	if (!player || removeCount == 0 || addCount == 0 || player->isPersistenceQuarantined()) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
@@ -3253,9 +3322,15 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
+	const int32_t addEffectiveSubType = addSubType >= 0 ? addSubType : (addIt.hasSubType() ? 1 : -1);
+	const int32_t addQuerySubType = addIt.stackable ? -1 : addEffectiveSubType;
+	const uint32_t beforeRemoveCount = player->getItemTypeCount(removeItemId, removeSubType);
+	const uint32_t beforeAddCount = player->getItemTypeCount(addItemId, addQuerySubType);
+
 	struct RemovalSlice
 	{
-		Cylinder* parent = nullptr;
+		bool parentIsPlayer = false;
+		std::weak_ptr<Container> parentContainer;
 		int32_t index = INDEX_WHEREEVER;
 		std::shared_ptr<Item> item;
 		std::shared_ptr<Item> backupClone;
@@ -3271,6 +3346,9 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 		if (remainingToTake == 0 || !candidate || candidate->isRemoved() || candidate->getID() != removeItemId) {
 			return;
 		}
+		if (isItemExcludedByActiveTrade(player, candidate.get())) {
+			return;
+		}
 		const uint32_t available = Item::countByType(candidate.get(), removeSubType);
 		if (available == 0) {
 			return;
@@ -3279,8 +3357,24 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 		if (!parent) {
 			return;
 		}
+
+		bool parentIsPlayer = (parent == player);
+		std::weak_ptr<Container> parentContainer;
+		if (!parentIsPlayer) {
+			Item* parentItem = parent->getItem();
+			Container* container = parentItem ? parentItem->getContainer() : nullptr;
+			if (!container || isItemExcludedByActiveTrade(player, container)) {
+				return;
+			}
+			ContainerPtr containerRef = getContainerSharedRef(container);
+			if (!containerRef) {
+				return;
+			}
+			parentContainer = containerRef;
+		}
+
 		const uint32_t take = std::min<uint32_t>(available, remainingToTake);
-		const int32_t removeArg = removeIt.stackable ? static_cast<int32_t>(take) : static_cast<int32_t>(candidate->getItemCount());
+		const int32_t removeArg = removeIt.stackable ? static_cast<int32_t>(take) : -1;
 		if (internalRemoveItem(candidate.get(), removeArg, true) != RETURNVALUE_NOERROR) {
 			return;
 		}
@@ -3295,7 +3389,8 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 		}
 
 		plan.push_back(RemovalSlice{
-		    parent,
+		    parentIsPlayer,
+		    std::move(parentContainer),
 		    parent->getThingIndex(candidate.get()),
 		    candidate,
 		    std::move(backup),
@@ -3308,7 +3403,7 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 
 	for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST && remainingToTake > 0; ++slot) {
 		Item* slotItem = player->getInventoryItem(static_cast<slots_t>(slot));
-		if (!slotItem) {
+		if (!slotItem || isItemExcludedByActiveTrade(player, slotItem)) {
 			continue;
 		}
 		if (slotItem->getID() == removeItemId) {
@@ -3334,37 +3429,112 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 		bool restoredAll = true;
 		for (auto it = executedRemovals.rbegin(); it != executedRemovals.rend(); ++it) {
 			const RemovalSlice& slice = *it;
+			uint32_t pendingRestore = removeIt.stackable ? slice.takeAmount : 1;
+
 			if (!slice.fullRemoval && removeIt.stackable && slice.item && !slice.item->isRemoved() &&
-			    slice.item->getParent() != nullptr) {
+			    slice.item->getParent() != nullptr && slice.item->getTopParent() == player) {
 				Cylinder* currentParent = slice.item->getParent();
 				currentParent->updateThing(slice.item.get(), slice.item->getID(), slice.originalCount);
 				const int32_t itemIndex = currentParent->getThingIndex(slice.item.get());
 				if (itemIndex != -1) {
 					currentParent->postAddNotification(slice.item.get(), nullptr, itemIndex);
 				}
+				const uint16_t actualCount = slice.item->getItemCount();
+				if (actualCount >= slice.originalCount) {
+					pendingRestore = 0;
+				} else {
+					pendingRestore = slice.originalCount - actualCount;
+				}
+			}
+
+			if (pendingRestore == 0) {
 				continue;
 			}
-			if (slice.backupClone) {
-				ReturnValue restoreRet = RETURNVALUE_NOTPOSSIBLE;
-				if (slice.parent) {
-					const int32_t restoreIndex = (slice.parent == player) ? slice.index : INDEX_WHEREEVER;
-					restoreRet = internalAddItem(slice.parent, slice.backupClone.get(), restoreIndex, FLAG_NOLIMIT, false);
-				}
-				if (restoreRet != RETURNVALUE_NOERROR) {
-					restoreRet = internalAddItem(player, slice.backupClone.get(), INDEX_WHEREEVER, FLAG_NOLIMIT, false);
-				}
-				if (restoreRet != RETURNVALUE_NOERROR) {
-					restoredAll = false;
-					LOG_ERROR(fmt::format(
-					    "[Game::internalPlayerExchangeItemsExact] CRITICAL: Failed to restore removed item id={} "
-					    "count={} (ret={}) for player={}",
-					    removeItemId, slice.takeAmount, static_cast<int>(restoreRet), player->getName()));
+
+			if (!slice.backupClone) {
+				restoredAll = false;
+				LOG_CRITICAL(fmt::format(
+				    "[Game::internalPlayerExchangeItemsExact] Missing backup clone while restoring id={} "
+				    "pending={} for player={} guid={}",
+				    removeItemId, pendingRestore, player->getName(), player->getGUID()));
+				continue;
+			}
+
+			bool triedPlayerAnywhere = false;
+
+			// Attempt 1: restore to original parent (equipment slot or live container).
+			Cylinder* originalTarget = nullptr;
+			int32_t originalIndex = INDEX_WHEREEVER;
+			ContainerPtr heldParentContainer;
+			if (slice.parentIsPlayer) {
+				originalTarget = player;
+				originalIndex = slice.index;
+				triedPlayerAnywhere = (originalIndex == INDEX_WHEREEVER);
+			} else if (auto container = slice.parentContainer.lock()) {
+				if (!container->isRemoved() && container->getTopParent() == player &&
+				    !isItemExcludedByActiveTrade(player, container.get())) {
+					heldParentContainer = std::move(container);
+					originalTarget = heldParentContainer.get();
+					originalIndex = INDEX_WHEREEVER;
 				}
 			}
+
+			if (originalTarget) {
+				std::shared_ptr<Item> attemptItem = slice.backupClone->clone();
+				if (attemptItem) {
+					if (removeIt.stackable) {
+						attemptItem->setItemCount(static_cast<uint16_t>(pendingRestore));
+					}
+					uint32_t remainder = 0;
+					const ReturnValue restoreRet =
+					    internalAddItem(originalTarget, attemptItem.get(), originalIndex, FLAG_NOLIMIT, false, remainder);
+					if (restoreRet == RETURNVALUE_NOERROR) {
+						pendingRestore = removeIt.stackable ? remainder : 0;
+					}
+				}
+			}
+
+			// Attempt 2: if anything remains (either failure OR RETURNVALUE_NOERROR with remainder > 0),
+			// restore ONLY the remaining pendingRestore units into general player inventory (never floor).
+			if (pendingRestore > 0 && !triedPlayerAnywhere) {
+				std::shared_ptr<Item> fallbackItem = slice.backupClone->clone();
+				if (fallbackItem) {
+					if (removeIt.stackable) {
+						fallbackItem->setItemCount(static_cast<uint16_t>(pendingRestore));
+					}
+					uint32_t fallbackRemainder = 0;
+					const ReturnValue fallbackRet =
+					    internalAddItem(player, fallbackItem.get(), INDEX_WHEREEVER, FLAG_NOLIMIT, false, fallbackRemainder);
+					if (fallbackRet == RETURNVALUE_NOERROR) {
+						pendingRestore = removeIt.stackable ? fallbackRemainder : 0;
+					}
+				}
+			}
+
+			if (pendingRestore > 0) {
+				restoredAll = false;
+				LOG_CRITICAL(fmt::format(
+				    "[Game::internalPlayerExchangeItemsExact] Failed to restore removed item id={} "
+				    "remaining={} (originalTake={}) for player={} guid={}",
+				    removeItemId, pendingRestore, slice.takeAmount, player->getName(), player->getGUID()));
+			}
 		}
+
 		player->updateInventoryWeight();
 		player->sendStats();
-		return restoredAll;
+
+		const uint32_t afterRemoveCount = player->getItemTypeCount(removeItemId, removeSubType);
+		const uint32_t afterAddCount = player->getItemTypeCount(addItemId, addQuerySubType);
+		if (!restoredAll || afterRemoveCount != beforeRemoveCount || afterAddCount != beforeAddCount) {
+			LOG_CRITICAL(fmt::format(
+			    "[Game::internalPlayerExchangeItemsExact] Incomplete exchange rollback for player={} guid={} "
+			    "removeId={} ({}->{}) addId={} ({}->{}); quarantining player",
+			    player->getName(), player->getGUID(), removeItemId, beforeRemoveCount, afterRemoveCount,
+			    addItemId, beforeAddCount, afterAddCount));
+			quarantinePlayerForRollbackFailure(player, "player-exchange-items-rollback");
+			return false;
+		}
+		return true;
 	};
 
 	for (auto& slice : plan) {

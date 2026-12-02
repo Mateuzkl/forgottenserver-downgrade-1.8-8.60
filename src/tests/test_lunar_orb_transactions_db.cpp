@@ -3,12 +3,14 @@
 #include "../account_coins.h"
 #include "../configmanager.h"
 #include "../database.h"
+#include "../databasetasks.h"
 #include "../enums.h"
 #include "../game.h"
 #include "../iologindata.h"
 #include "../item.h"
 #include "../logger.h"
 #include "../player.h"
+#include "../save_manager.h"
 #include "../scriptmanager.h"
 #include "../store/store_repository.h"
 #include "../thread_pool.h"
@@ -227,6 +229,48 @@ TEST_CASE(lunar_orb_store_purchase_and_proficiency_consume_db_regressions)
 		    TEST_PLAYER_GUID, TEST_WEAPON_ID, 300000, "0:0,1:1,2:0", "0:0:281:10,1:1:282:10");
 		CHECK(consume3.status == IOLoginData::LunarOrbConsumeStatus::InsufficientOrbs);
 		CHECK(consume3.balance == 0);
+	}
+
+	// 10. Real DatabaseTasks ordering: flush() drains queued async proficiency writes
+	//     strictly before an atomic Lunar Orb proficiency commit executes, and shutdown
+	//     causes addTask() to return false (triggering synchronous fallback).
+	{
+		// Credit 1 Orb for the ordering test.
+		const auto buyAgain = repo.purchaseLunarAscensionOrb(
+		    TEST_ACCOUNT_ID, TEST_PLAYER_GUID, 100, 1, MAX_LUNAR_ASCENSION_ORBS, "Lunar Ascension Orb");
+		CHECK(buyAgain.status == StoreRepository::LunarOrbPurchaseStatus::Committed);
+		CHECK(buyAgain.newBalance == 1);
+
+		g_databaseTasks.start();
+		CHECK(g_databaseTasks.addTask(fmt::format(
+		    "INSERT INTO `player_weapon_proficiency` (`player_id`, `item_id`, `experience`, `perks`, `modifiers`) "
+		    "VALUES ({:d}, {:d}, 310000, '0:0,1:1,2:0', '0:0:281:5') "
+		    "ON DUPLICATE KEY UPDATE `experience` = VALUES(`experience`), `perks` = VALUES(`perks`), `modifiers` = VALUES(`modifiers`)",
+		    TEST_PLAYER_GUID, TEST_WEAPON_ID)));
+		g_databaseTasks.flush();
+
+		const auto consumeAfterDrain = IOLoginData::consumeLunarAscensionOrbForProficiency(
+		    TEST_PLAYER_GUID, TEST_WEAPON_ID, 320000, "0:0,1:1,2:0", "0:0:281:10");
+		CHECK(consumeAfterDrain.status == IOLoginData::LunarOrbConsumeStatus::Committed);
+		CHECK(consumeAfterDrain.balance == 0);
+		CHECK(queryInt(fmt::format(
+		          "SELECT `experience` AS `value` FROM `player_weapon_proficiency` "
+		          "WHERE `player_id` = {:d} AND `item_id` = {:d}",
+		          TEST_PLAYER_GUID, TEST_WEAPON_ID)) == 320000);
+		CHECK(queryStr(fmt::format(
+		          "SELECT `modifiers` AS `value` FROM `player_weapon_proficiency` "
+		          "WHERE `player_id` = {:d} AND `item_id` = {:d}",
+		          TEST_PLAYER_GUID, TEST_WEAPON_ID)) == "0:0:281:10");
+
+		g_databaseTasks.shutdown();
+		CHECK(!g_databaseTasks.addTask("SELECT 1"));
+	}
+
+	// 11. SaveManager quarantine integration: quarantining a GUID prevents future saves
+	//     from overwriting the database and reports hasFailedRecovery(guid) == true.
+	{
+		g_saveManager.quarantinePlayer(TEST_PLAYER_GUID, "test-incomplete-rollback", false);
+		CHECK(g_saveManager.hasFailedRecovery(TEST_PLAYER_GUID));
 	}
 
 	// Clean up fixture rows.

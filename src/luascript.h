@@ -395,7 +395,7 @@ public:
 	static std::string escapeString(std::string string);
 
 	static const luaL_Reg luaConfigManagerTable[5];
-	static const luaL_Reg luaDatabaseTable[14];
+	static const luaL_Reg luaDatabaseTable[15];
 	static const luaL_Reg luaResultTable[6];
 
 	static int protectedCall(lua_State* L, int nargs, int nresults);
@@ -555,6 +555,7 @@ private:
 
 	static int luaDatabaseExecute(lua_State* L);
 	static int luaDatabaseAsyncExecute(lua_State* L);
+	static int luaDatabaseFlushAsyncTasks(lua_State* L);
 	static int luaDatabaseStoreQuery(lua_State* L);
 	static int luaDatabaseAsyncStoreQuery(lua_State* L);
 	static int luaDatabaseEscapeString(lua_State* L);
