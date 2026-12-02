@@ -244,6 +244,42 @@ static std::string_view queryHeadForLog(std::string_view query)
 	return query.substr(0, std::min<size_t>(end == std::string_view::npos ? query.size() : end, 64));
 }
 
+enum class TransactionEnd { None, Commit, Rollback };
+
+// Classifies raw-SQL statements that end a transaction (ROLLBACK TO SAVEPOINT does not).
+static TransactionEnd transactionEndOf(std::string_view query)
+{
+	const auto isDelim = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';'; };
+	const auto nextWord = [&isDelim](std::string_view& q) {
+		while (!q.empty() && isDelim(q.front())) {
+			q.remove_prefix(1);
+		}
+		size_t len = 0;
+		while (len < q.size() && !isDelim(q[len])) {
+			++len;
+		}
+		std::string word;
+		for (size_t i = 0; i < len; ++i) {
+			word.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(q[i]))));
+		}
+		q.remove_prefix(len);
+		return word;
+	};
+	std::string_view q = query;
+	const std::string verb = nextWord(q);
+	if (verb == "COMMIT") {
+		return TransactionEnd::Commit;
+	}
+	if (verb == "ROLLBACK") {
+		std::string next = nextWord(q);
+		if (next == "WORK") {
+			next = nextWord(q);
+		}
+		return next == "TO" ? TransactionEnd::None : TransactionEnd::Rollback;
+	}
+	return TransactionEnd::None;
+}
+
 static bool isReadOnlyStatement(std::string_view query)
 {
 	while (!query.empty() && (query.front() == ' ' || query.front() == '\t' || query.front() == '\n' ||
@@ -610,20 +646,9 @@ bool Database::executeQuery(std::string_view query)
 	if (ctx.inTransaction && ctx.connectionBroken) {
 		// A raw-SQL COMMIT/ROLLBACK still has to end the broken transaction, or the
 		// connection would refuse every later statement.
-		std::string_view verb = query.substr(std::min(query.find_first_not_of(" \t\r\n"), query.size()));
-		verb = verb.substr(0, std::min(verb.find_first_of(" \t\r\n;"), verb.size()));
-		const auto iequals = [](std::string_view a, std::string_view b) {
-			return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-				return std::toupper(static_cast<unsigned char>(x)) == y;
-			});
-		};
-		if (iequals(verb, "ROLLBACK") && query.find(" TO ") == std::string_view::npos &&
-		    query.find(" to ") == std::string_view::npos) {
+		if (const TransactionEnd end = transactionEndOf(query); end != TransactionEnd::None) {
 			resetBrokenConnection(ctx);
-			return true; // the server already discarded the transaction
-		}
-		if (iequals(verb, "COMMIT")) {
-			resetBrokenConnection(ctx);
+			return end == TransactionEnd::Rollback; // the server already discarded the transaction
 		}
 		LOG_ERROR(">> Database: statement refused, the transaction connection was lost.");
 		return false;
@@ -649,6 +674,12 @@ bool Database::executeQuery(std::string_view query)
 			ctx.connectionBroken = true;
 			LOG_ERROR(fmt::format(">> Database: connection lost (error {}) inside a transaction: {}", mysqlError,
 			                      queryHeadForLog(query)));
+			if (const TransactionEnd end = transactionEndOf(query); end != TransactionEnd::None) {
+				// The statement that ends the transaction failed: discard the dead handle now.
+				// A lost COMMIT acknowledgement does not prove a rollback.
+				ctx.lastIndeterminate = end == TransactionEnd::Commit;
+				resetBrokenConnection(ctx);
+			}
 		} else if (!ctx.inTransaction && isLostConnectionError(mysqlError)) {
 			if (!isReadOnlyStatement(query)) {
 				ctx.lastIndeterminate = true;
