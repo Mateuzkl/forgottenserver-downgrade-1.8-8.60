@@ -66,6 +66,7 @@ public:
 		std::unordered_set<uint16_t> snapshotModifiedBestiaryRaceIds;
 		// Executed in the same commit as the snapshot; matches this WAL generation.
 		std::string walClearQuery;
+		uint64_t supplyStashRevision = 0;
 	};
 	enum class FlushResult { Failed, Committed, Indeterminate };
 	static FlushResult flushPlayerSaveChecked(const PlayerSaveSnapshot& snapshot);
@@ -84,6 +85,21 @@ public:
 	static bool getGuidByNameEx(uint32_t& guid, bool& specialVip, std::string& name);
 	static bool saveAutoLootConfig(Player* player);
 	static bool savePlayerDailyRewardStorages(Player* player);
+	enum class LunarOrbConsumeStatus : uint8_t
+	{
+		Committed,
+		InsufficientOrbs,
+		DatabaseError,
+		Indeterminate,
+	};
+	struct LunarOrbConsumeResult
+	{
+		LunarOrbConsumeStatus status = LunarOrbConsumeStatus::DatabaseError;
+		int64_t balance = 0;
+	};
+	static LunarOrbConsumeResult consumeLunarAscensionOrbForProficiency(uint32_t playerGuid, uint16_t itemId,
+	                                                                    uint32_t experience, std::string_view perks,
+	                                                                    std::string_view modifiers);
 	static bool loadAutoLootConfig(Player* player);
 	static std::string_view getNameByGuid(uint32_t guid);
 	static bool formatPlayerName(std::string& name);

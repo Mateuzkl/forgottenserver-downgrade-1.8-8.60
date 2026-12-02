@@ -603,6 +603,8 @@ inline constexpr int32_t STORAGE_DAILY_REWARD_STREAK = 90722;
 inline constexpr int32_t STORAGE_DAILY_REWARD_JOKER_TOKENS = 90723;
 inline constexpr int32_t STORAGE_DAILY_REWARD_INSTANT_TOKENS = 90724;
 inline constexpr int32_t STORAGE_DAILY_REWARD_JOKER_MONTH = 90725;
+inline constexpr uint32_t STORAGE_LUNAR_ASCENSION_ORBS = 90760;
+inline constexpr int64_t MAX_LUNAR_ASCENSION_ORBS = 1'000'000;
 
 enum ReturnValue
 {
@@ -866,6 +868,9 @@ struct CombatDamage
 	bool initialOriginCaptured = false;
 	bool equipmentDamageBonusApplied = false;
 	bool equipmentDamageReductionApplied = false;
+	bool monsterLevelBonusApplied = false;
+	bool resetDamageBonusesApplied = false;
+	bool avatarReductionApplied = false;
 	int32_t criticalDamage = 0;
 	int32_t criticalChance = 0;
 	int32_t perfectShotDamage = 0;

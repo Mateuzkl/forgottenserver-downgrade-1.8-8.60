@@ -21,6 +21,7 @@ public:
 	~HouseItemMoves();
 	ReturnValue move(Item* item, Cylinder* destination, uint32_t flags, Item* tradeItem = nullptr);
 	ReturnValue remove(Item* item, uint32_t count);
+	bool addTemporary(Item& item, Container& destination);
 	std::shared_ptr<Item> wrap(const std::shared_ptr<Item>& item, uint16_t wrapId);
 	void commit();
 	void discard() { changes.clear(); }
@@ -171,7 +172,7 @@ public:
 	std::string_view getOwnerName() const { return ownerName; }
 	bool setOwner(uint32_t guid_guild, bool updateDatabase = true, Player* previousPlayer = nullptr);
 	enum class GuildhallPurchase { Failed, GuildBank, PersonalFunds, InsufficientFunds, Indeterminate };
-	GuildhallPurchase purchaseGuildhall(Player* buyer, uint64_t price);
+	GuildhallPurchase purchaseGuildhall(Player* buyer, uint64_t price, Item* receipt);
 	enum class HousePurchase { Failed, Purchased, InsufficientFunds, Indeterminate };
 	HousePurchase purchaseHouse(Player* buyer, uint64_t price);
 	uint32_t getOwner() const { return owner; }

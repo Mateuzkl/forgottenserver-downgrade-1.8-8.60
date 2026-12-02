@@ -289,16 +289,23 @@ end
 
 -- Credits a player's bank without debiting anyone (caller already took the funds from elsewhere).
 function Player.creditBankByGuid(guid, amount)
+	if math.type(amount) ~= "integer" or amount <= 0 then
+		return false
+	end
 	local targetPlayer = Player(guid)
 	if targetPlayer then
-		targetPlayer:setBankBalance(targetPlayer:getBankBalance() + amount)
+		local balance = targetPlayer:getBankBalance()
+		if balance < 0 or amount > math.maxinteger - balance then
+			return false
+		end
+		targetPlayer:setBankBalance(balance + amount)
 		return true
 	end
 	if Game.isPlayerPersistenceBusy(guid) then
 		return false
 	end
 	return db.query("UPDATE `players` SET `balance` = `balance` + " .. amount ..
-		            " WHERE `id` = " .. math.floor(guid)) and true or false
+		            " WHERE `id` = " .. math.floor(guid)) and db.affectedRows() == 1
 end
 
 function Player.canCarryMoney(self, amount)

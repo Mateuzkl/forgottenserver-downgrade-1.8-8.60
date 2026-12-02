@@ -208,10 +208,18 @@ bool House::setOwner(uint32_t ownerId, bool updateDatabase, Player* previousPlay
 	try {
 		const auto details = ownerId ? initializeOwnerDataFromDatabase(ownerId, type) : OwnerData{};
 		// Detached, synchronous houses can supply their own persistence implementation.
+		HouseItemMoves moves;
 		if (updateDatabase) {
-			if ((owner && !BedItem::wakeUpAll(getBeds())) ||
-			    (owner && townId && previousPlayer && !transferToDepot(previousPlayer, nullptr)) ||
-			    !updateOwnerInDatabase(ownerId, ownerId == 0 || owner == 0)) {
+			auto& db = Database::getInstance();
+			if (db.isInTransaction() || (owner && !BedItem::wakeUpAll(getBeds())) ||
+			    (owner && townId && previousPlayer && !transferToDepot(previousPlayer, &moves))) {
+				return false;
+			}
+			if (!updateOwnerInDatabase(ownerId, ownerId == 0 || owner == 0)) {
+				if (db.lastFailureIndeterminate()) {
+					blockPersistence();
+					moves.discard();
+				}
 				return false;
 			}
 		}
@@ -219,6 +227,7 @@ bool House::setOwner(uint32_t ownerId, bool updateDatabase, Player* previousPlay
 			paidUntil = initialPaidUntil();
 		}
 		applyOwner(ownerId, details, updateDatabase);
+		moves.commit();
 		return true;
 	} catch (const std::runtime_error& err) {
 		LOG_ERROR("{}", err.what());
@@ -377,7 +386,22 @@ bool House::changeOwners(const std::vector<OwnerChange>& changes, std::vector<Pl
 		}
 	}
 
+	std::vector<uint32_t> newGuildOwners;
+	for (const auto& transition : transitions) {
+		if (transition->change.ownerId != 0 && transition->change.house->type == HOUSE_TYPE_GUILDHALL) {
+			newGuildOwners.push_back(transition->change.ownerId);
+		}
+	}
+	std::sort(newGuildOwners.begin(), newGuildOwners.end());
+	newGuildOwners.erase(std::unique(newGuildOwners.begin(), newGuildOwners.end()), newGuildOwners.end());
+
 	const auto result = g_saveManager.savePlayersAtomic(players, [&] {
+		// All ownership entry points serialize changes for the same guild.
+		for (const uint32_t guildId : newGuildOwners) {
+			if (!db.storeQuery(fmt::format("SELECT `id` FROM `guilds` WHERE `id` = {} FOR UPDATE", guildId))) {
+				return false;
+			}
+		}
 		if (extraQueries && !extraQueries()) {
 			return false;
 		}
@@ -389,6 +413,14 @@ bool House::changeOwners(const std::vector<OwnerChange>& changes, std::vector<Pl
 			                                 transition->paidUntil, house->id)) ||
 			    !db.executeQuery(fmt::format("DELETE FROM `house_lists` WHERE `house_id` = {}", house->id)) ||
 			    !IOMapSerialize::saveHouseInTransaction(house, releasedBeds)) {
+				return false;
+			}
+		}
+		for (const uint32_t guildId : newGuildOwners) {
+			const auto count = db.storeQuery(fmt::format(
+			    "SELECT COUNT(*) AS `total` FROM `houses` WHERE `owner` = {} AND `type` IN ('2', 'Guildhall')",
+			    guildId));
+			if (!count || count->getNumber<uint32_t>("total") > 1) {
 				return false;
 			}
 		}
@@ -440,10 +472,12 @@ bool House::changeOwners(const std::vector<OwnerChange>& changes, std::vector<Pl
 	return true;
 }
 
-House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price)
+House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price, Item* receipt)
 {
 	using Purchase = GuildhallPurchase;
-	if (!buyer || type != HOUSE_TYPE_GUILDHALL || owner || persistenceBlocked || ownerTransitionInProgress) {
+	if (!buyer || !receipt || receipt->getID() != ITEM_RECEIPT_SUCCESS ||
+	    receipt->getParent() != VirtualCylinder::virtualCylinder ||
+	    type != HOUSE_TYPE_GUILDHALL || owner || persistenceBlocked || ownerTransitionInProgress) {
 		return Purchase::Failed;
 	}
 	const auto guild = buyer->getGuild();
@@ -474,8 +508,21 @@ House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price)
 		return !other && db.getLastErrno() == 0;
 	};
 
+	if (!g_saveManager.canSavePlayersSync({buyer})) {
+		return Purchase::Failed;
+	}
+	HouseItemMoves purchaseMoves;
+	Item* backpack = buyer->getInventoryItem(CONST_SLOT_BACKPACK);
+	Container* receiptContainer = backpack ? backpack->getContainer() : nullptr;
+	if (!receiptContainer) {
+		receiptContainer = buyer->getInbox();
+	}
+	if (!receiptContainer || !purchaseMoves.addTemporary(*receipt, *receiptContainer)) {
+		return Purchase::Failed;
+	}
+
 	if (fromGuild) {
-		const bool purchased = changeOwners({{this, guildId, nullptr}}, {}, nullptr, [&] {
+		const bool purchased = changeOwners({{this, guildId, nullptr}}, {buyer}, &purchaseMoves, [&] {
 			return verifyGuild() &&
 			       (!price || (db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {}",
 			                                              price, guildId)) && db.getAffectedRows() == 1)) &&
@@ -497,16 +544,13 @@ House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price)
 		if (balance < debit) {
 			return Purchase::InsufficientFunds;
 		}
-		if (!g_saveManager.canSavePlayersSync({buyer})) {
-			return Purchase::Failed;
-		}
-		HouseItemMoves cashMoves;
 		uint64_t change = 0;
-		if (!g_game.removeMoney(buyer, cash, 0, &cashMoves, &change)) {
+		if (!g_game.removeMoney(buyer, cash, 0, &purchaseMoves, &change) ||
+		    change > std::numeric_limits<uint64_t>::max() - (balance - debit)) {
 			return Purchase::Failed;
 		}
 		buyer->setBankBalance(balance - debit + change);
-		if (changeOwners({{this, guildId, nullptr}}, {buyer}, &cashMoves, verifyGuild)) {
+		if (changeOwners({{this, guildId, nullptr}}, {buyer}, &purchaseMoves, verifyGuild)) {
 			return Purchase::PersonalFunds;
 		}
 		if (!persistenceBlocked) {
@@ -543,7 +587,8 @@ House::HousePurchase House::purchaseHouse(Player* buyer, uint64_t price)
 
 	HouseItemMoves cashMoves;
 	uint64_t change = 0;
-	if (!g_game.removeMoney(buyer, cash, 0, &cashMoves, &change)) {
+	if (!g_game.removeMoney(buyer, cash, 0, &cashMoves, &change) ||
+	    change > std::numeric_limits<uint64_t>::max() - (balance - debit)) {
 		return Purchase::Failed;
 	}
 	buyer->setBankBalance(balance - debit + change);
@@ -785,6 +830,17 @@ ReturnValue HouseItemMoves::remove(Item* item, uint32_t count)
 	return result;
 }
 
+bool HouseItemMoves::addTemporary(Item& item, Container& destination)
+{
+	auto ref = g_game.getItemSharedRef(&item);
+	if (!ref || item.getParent() != VirtualCylinder::virtualCylinder) {
+		return false;
+	}
+	changes.push_back({ref, ref, {}, nullptr, -1, item.getInstanceID(), item.getID(), item.getSubType(), true, true});
+	destination.internalAddThing(&item);
+	return destination.getThingIndex(&item) != -1;
+}
+
 std::shared_ptr<Item> HouseItemMoves::wrap(const std::shared_ptr<Item>& item, uint16_t wrapId)
 {
 	auto change = record(item);
@@ -808,9 +864,13 @@ void HouseItemMoves::commit()
 		Item* item = change.original.get();
 		Cylinder* destination = change.moved ? item->getParent() : nullptr;
 		const auto instanceId = item->getInstanceID();
-		item->setInstanceID(change.instanceId);
-		change.source->postRemoveNotification(item, destination, change.index);
-		item->setInstanceID(instanceId);
+		if (change.source) {
+			item->setInstanceID(change.instanceId);
+			change.source->postRemoveNotification(item, destination, change.index);
+			if (item->getParent() == destination && item->getInstanceID() == change.instanceId) {
+				item->setInstanceID(instanceId);
+			}
+		}
 		if (destination && item->getParent() == destination) {
 			const auto index = destination->getThingIndex(item);
 			if (index != -1) {
@@ -827,6 +887,13 @@ HouseItemMoves::~HouseItemMoves()
 		auto& change = *it;
 		Item* current = change.replacement.get();
 		Item* original = change.original.get();
+		if (!change.source) {
+			if (auto* parent = original->getParent(); parent && parent != VirtualCylinder::virtualCylinder) {
+				parent->removeThing(original, original->getItemCount());
+			}
+			original->setParent(VirtualCylinder::virtualCylinder);
+			continue;
+		}
 		if ((current == original || !current) && original->getParent() == change.source &&
 		    change.source->getThingIndex(original) != -1) {
 			if (original->getID() != change.id || original->getSubType() != change.subtype) {

@@ -185,6 +185,7 @@ private:
 		uint32_t charmPoints = 0;
 		uint64_t nextAttemptAt = 0;
 		uint8_t attempts = 0;
+		bool journaled = false;
 	};
 
 	[[nodiscard]] bool validateConfig(const EchoRaidConfig& candidate, std::string& error) const;
@@ -205,7 +206,8 @@ private:
 	void clearWardenProtection(RaidInstance& raid);
 	void cleanupRaid(uint64_t raidId);
 	void queueWardenRewardRetry(uint32_t playerGuid, uint16_t raceId, uint32_t charmPoints);
-	void retryPendingWardenRewards(uint64_t now);
+	void retryPendingWardenRewards(uint64_t now, bool shuttingDown = false);
+	void loadPendingWardenRewards();
 	[[nodiscard]] static bool persistWardenReward(uint32_t playerGuid, uint16_t raceId, uint32_t charmPoints,
 	                                               bool& insertedClaim);
 	[[nodiscard]] uint16_t selectBasicScroll() const;
@@ -221,6 +223,7 @@ private:
 	std::unordered_map<uint64_t, RaidInstance> raids;
 	std::unordered_map<uint32_t, uint64_t> creatureToRaid;
 	std::unordered_map<uint64_t, PendingWardenReward> pendingWardenRewards;
+	bool wardenRewardsLoaded = false;
 };
 
 extern EchoRaidManager g_echoRaidManager;

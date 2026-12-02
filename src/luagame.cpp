@@ -12,6 +12,7 @@
 #include "monster.h"
 #include "monsters.h"
 #include "npc.h"
+#include "save_manager.h"
 #include "script.h"
 #include "scriptmanager.h"
 #include "spells.h"
@@ -1505,28 +1506,43 @@ int luaGameGetSupplyStashRows(lua_State* L)
 	return 1;
 }
 
-int luaGameAddSupplyStashAmount(lua_State* L)
+int luaGameStowSupplyStash(lua_State* L)
 {
-	// Game.addSupplyStashAmount(playerId, itemId, amount[, tier = 0])
-	pushBoolean(L, Stash::addAmount(
-		getInteger<uint32_t>(L, 1), getInteger<uint16_t>(L, 2), getInteger<uint32_t>(L, 3),
-		Stash::normalizeTier(getInteger<uint32_t>(L, 4, 0))));
+	const auto player = g_game.getPlayerByGUID(getInteger<uint32_t>(L, 1));
+	if (!player || !lua_istable(L, 2)) {
+		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+		return 1;
+	}
+	std::vector<Item*> items;
+	const auto size = lua_objlen(L, 2);
+	items.reserve(size);
+	for (size_t index = 1; index <= size; ++index) {
+		lua_rawgeti(L, 2, static_cast<lua_Integer>(index));
+		Item* item = isType<Item>(L, -1) ? getUserdata<Item>(L, -1) : nullptr;
+		lua_pop(L, 1);
+		if (!item) {
+			lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+			return 1;
+		}
+		items.push_back(item);
+	}
+	lua_pushinteger(L, Stash::stow(*player, items));
 	return 1;
 }
 
-int luaGameRemoveSupplyStashAmount(lua_State* L)
+int luaGameWithdrawSupplyStash(lua_State* L)
 {
-	// Game.removeSupplyStashAmount(playerId, itemId, amount[, tier = 0])
-	pushBoolean(L, Stash::removeAmount(
-		getInteger<uint32_t>(L, 1), getInteger<uint16_t>(L, 2), getInteger<uint32_t>(L, 3),
-		Stash::normalizeTier(getInteger<uint32_t>(L, 4, 0))));
-	return 1;
-}
-
-int luaGameCleanupSupplyStash(lua_State* L)
-{
-	// Game.cleanupSupplyStash(playerId)
-	pushBoolean(L, Stash::cleanup(getInteger<uint32_t>(L, 1)));
+	const auto player = g_game.getPlayerByGUID(getInteger<uint32_t>(L, 1));
+	const auto itemId = getInteger<int64_t>(L, 2, 0);
+	const auto amount = getInteger<int64_t>(L, 3, 0);
+	const auto tier = getInteger<int64_t>(L, 4, 0);
+	if (!player || itemId <= 0 || itemId > std::numeric_limits<uint16_t>::max() ||
+	    amount <= 0 || amount > 100000 || tier < 0 || tier > Stash::MAX_ITEM_TIER) {
+		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
+		return 1;
+	}
+	lua_pushinteger(L, Stash::withdraw(*player, static_cast<uint16_t>(itemId), static_cast<uint32_t>(amount),
+	                                  static_cast<uint8_t>(tier)));
 	return 1;
 }
 
@@ -1995,6 +2011,44 @@ int luaGameAddBosstiaryPoints(lua_State* L)
 	return 2;
 }
 
+int luaGameQuarantinePlayer(lua_State* L)
+{
+	// Game.quarantinePlayer(guid, stage[, commitUnknown = false])
+	const uint32_t guid = getInteger<uint32_t>(L, 1, 0);
+	if (guid == 0) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	std::string stage = isString(L, 2) ? getString(L, 2) : "lua-persistence-failed";
+	if (stage.empty()) {
+		stage = "lua-persistence-failed";
+	}
+	const bool commitUnknown = getBoolean(L, 3, false);
+	g_saveManager.quarantinePlayer(guid, stage, commitUnknown);
+	pushBoolean(L, true);
+	return 1;
+}
+
+int luaGameIsPlayerQuarantined(lua_State* L)
+{
+	// Game.isPlayerQuarantined(guid)
+	const uint32_t guid = getInteger<uint32_t>(L, 1, 0);
+	if (guid == 0) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	if (g_saveManager.hasFailedRecovery(guid)) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	if (auto player = g_game.getPlayerByGUID(guid)) {
+		pushBoolean(L, player->isPersistenceQuarantined());
+		return 1;
+	}
+	pushBoolean(L, false);
+	return 1;
+}
+
 } // namespace
 
 void LuaScriptInterface::registerGame()
@@ -2023,9 +2077,8 @@ void LuaScriptInterface::registerGame()
 	registerMethod("Game", "getMarketDeliveryStatus", luaGameGetMarketDeliveryStatus);
 	registerMethod("Game", "refreshMarketStatistics", luaGameRefreshMarketStatistics);
 	registerMethod("Game", "getSupplyStashRows", luaGameGetSupplyStashRows);
-	registerMethod("Game", "addSupplyStashAmount", luaGameAddSupplyStashAmount);
-	registerMethod("Game", "removeSupplyStashAmount", luaGameRemoveSupplyStashAmount);
-	registerMethod("Game", "cleanupSupplyStash", luaGameCleanupSupplyStash);
+	registerMethod("Game", "stowSupplyStash", luaGameStowSupplyStash);
+	registerMethod("Game", "withdrawSupplyStash", luaGameWithdrawSupplyStash);
 	registerMethod("Game", "registerBestiaryMonsterData", luaGameRegisterBestiaryMonsterData);
 	registerMethod("Game", "configureEchoRaid", luaGameConfigureEchoRaid);
 	registerMethod("Game", "activateEchoRaid", luaGameActivateEchoRaid);
@@ -2128,4 +2181,6 @@ void LuaScriptInterface::registerGame()
 	registerMethod("Game", "stopSpy", luaGameStopSpy);
 	registerMethod("Game", "spyInventory", luaGameSpyInventory);
 	registerMethod("Game", "stopSpyInventory", luaGameStopSpyInventory);
+	registerMethod("Game", "quarantinePlayer", luaGameQuarantinePlayer);
+	registerMethod("Game", "isPlayerQuarantined", luaGameIsPlayerQuarantined);
 }

@@ -20,9 +20,15 @@
 x64/
 build/
 build-release/
+build-release-*/
 build-debug/
+build-low-memory/
+build-balanced/
+build-full-performance/
+build-bench/
 build-asan*/
 build-tsan*/
+build-ubsan*/
 build-tests*/
 build-callgrind/
 [Bb]in/
@@ -235,3 +241,10 @@ compile_commands.json
 
 # Emergency snapshots can contain private player data; retain locally for recovery.
 /data/save-quarantine/
+# build.sh non-production outputs (sanitizer / test builds)
+/tfs-low-memory*
+/tfs-balanced*
+/tfs-full-performance*
+/build-tsan-linux-tests/
+
+/data/echo-warden-pending/

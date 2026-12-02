@@ -28,6 +28,7 @@
 #include "monster.h"
 #include "monsters.h"
 #include "outputmessage.h"
+#include "performance_metrics.h"
 #include "player.h"
 #include "stash.h"
 #include "protocolgame.h"
@@ -37,6 +38,7 @@
 #include "familiar.h"
 #include "logger.h"
 #include "scheduler.h"
+#include "smallnetworkmessage.h"
 #include "scriptmanager.h"
 #include "spells.h"
 #include "thread_pool.h"
@@ -117,9 +119,7 @@ uint64_t customPingProcessEntropy() noexcept
 
 std::size_t getReadableBytes(const NetworkMessage& msg)
 {
-	const std::size_t end = static_cast<std::size_t>(msg.getLength()) + NetworkMessage::INITIAL_BUFFER_POSITION;
-	const std::size_t position = msg.getBufferPosition();
-	return position <= end ? end - position : 0;
+	return msg.getReadableBytes();
 }
 
 std::deque<std::pair<int64_t, uint32_t>> waitList; // (timeout, player guid)
@@ -573,6 +573,8 @@ void ProtocolGame::release()
 		}
 		player.reset();
 	}
+
+	discardIncomingPackets();
 
 	OutputMessagePool::getInstance().removeProtocolFromAutosend(shared_from_this());
 	Protocol::release();
@@ -1413,15 +1415,39 @@ void ProtocolGame::dispatchCancelMessage(ReturnValue message) const
 
 void ProtocolGame::writeToOutputBuffer(const NetworkMessage& msg)
 {
-	auto out = getOutputBuffer(msg.getLength());
-	if (msg.getLength() != 0 && traceMovementFor(player.get())) {
-		const auto opcode = msg.getBuffer()[NetworkMessage::INITIAL_BUFFER_POSITION];
+	writeToOutputBuffer(std::span<const uint8_t>{
+	    msg.getBuffer() + NetworkMessage::INITIAL_BUFFER_POSITION, msg.getLength()});
+}
+
+void ProtocolGame::writeToOutputBuffer(std::span<const uint8_t> bytes)
+{
+	if (bytes.empty()) {
+		return;
+	}
+	const size_t maxPayloadLength = std::min<size_t>(
+	    getMaxOutgoingPayloadLength(), static_cast<size_t>(OutputMessage::MAX_PAYLOAD_LENGTH));
+	if (bytes.size() > maxPayloadLength) [[unlikely]] {
+		LOG_ERROR("[ProtocolGame] Refusing to enqueue oversized outgoing chunk (opcode=0x{:02x}, bytes={}, max={}).",
+		          bytes.front(), bytes.size(), maxPayloadLength);
+		// Dropping the chunk silently would desync the client: builders such as the
+		// map description have already committed state (knownCreatureSet) for it.
+		disconnect();
+		return;
+	}
+	g_performanceMetrics.recordOutgoingGameChunk(bytes.front(), bytes.size());
+	auto out = getOutputBuffer(static_cast<int32_t>(bytes.size()));
+	if (traceMovementFor(player.get())) {
+		const auto opcode = bytes.front();
 		if ((opcode >= 0x64 && opcode <= 0x6D) || opcode == 0xC6 || opcode == 0xC7) {
 			LOG_INFO("[NetworkWalkTrace] ms={} viewer={} opcode=0x{:02x} output_offset={} bytes={}",
-			         OTSYS_TIME(), player->getID(), opcode, out->getLength(), msg.getLength());
+			         OTSYS_TIME(), player->getID(), opcode, out->getLength(), bytes.size());
 		}
 	}
-	out->append(msg);
+	// Own a copy before the sender's stack buffer goes out of scope.
+	if (!out->append(bytes)) [[unlikely]] {
+		LOG_ERROR("[ProtocolGame] Failed to append outgoing chunk (opcode=0x{:02x}, bytes={}, out_len={}).",
+		          bytes.front(), bytes.size(), out->getLength());
+	}
 }
 
 void ProtocolGame::parsePacket(NetworkMessage& msg)
@@ -1430,13 +1456,21 @@ void ProtocolGame::parsePacket(NetworkMessage& msg)
 		return;
 	}
 
+	const auto connection = getConnection();
+	if (!connection || connection->isClosed()) {
+		return;
+	}
+
 	const uint8_t opcode = msg.getBuffer()[msg.getBufferPosition()];
 	auto admission = packetBacklog.tryAcquire();
 	if (!admission) {
+		g_performanceMetrics.recordPacketBacklogRejection();
 		if (admission.requestDisconnect) {
 			LOG_NETWORK("[ProtocolGame] Packet backlog limit exceeded. Closing connection. pending={} limit={}",
 			            admission.observedPending, packetBacklog.limit());
-			g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->disconnect(); });
+			// Close directly from the network strand so flooding peers stop reading
+			// and decrypting immediately instead of waiting behind the dispatcher queue.
+			disconnect();
 		}
 		return;
 	}
@@ -1449,23 +1483,151 @@ void ProtocolGame::parsePacket(NetworkMessage& msg)
 	}
 #endif
 
-	// The ASIO thread only owns the incoming bytes. Protocol and player state
-	// are read exclusively by the dispatcher task below.
-	auto packet = tfs::net::make_network_message(msg);
-	auto task = [thisPtr = getThis(), packet = std::move(packet), ticket = std::move(admission.ticket)]() mutable {
-		(void)ticket;
-		if (thisPtr->isConnectionExpired()) {
+	// The ASIO thread only owns the incoming bytes. Copy only the active payload
+	// slice and keep at most one drain task per connection in the reactor so a
+	// flooding client cannot monopolize the dispatcher ahead of legitimate players.
+	auto packet = tfs::net::clone_incoming_packet(msg);
+	const bool expiring = tfs::net::shouldExpireQueuedGamePacket(opcode);
+	const bool metricsEnabled = g_performanceMetrics.isEnabled();
+	const auto now = (expiring || metricsEnabled) ? std::chrono::steady_clock::now()
+	                                              : std::chrono::steady_clock::time_point{};
+	const auto deadline = expiring ? (now + std::chrono::milliseconds(DISPATCHER_TASK_EXPIRATION))
+	                               : std::chrono::steady_clock::time_point::max();
+	const auto enqueuedAt = metricsEnabled ? now : std::chrono::steady_clock::time_point{};
+
+	bool shouldSchedule = false;
+	{
+		std::scoped_lock lock(incomingPacketsMutex);
+		// A receive callback may have started before a dispatcher-side disconnect.
+		if (connection->isClosed()) {
 			return;
 		}
+		incomingPackets.push_back(QueuedGamePacket{std::move(packet), std::move(admission.ticket), deadline, enqueuedAt});
+		if (!incomingDrainScheduled) {
+			incomingDrainScheduled = true;
+			shouldSchedule = true;
+		}
+	}
 
-		thisPtr->parsePacketOnDispatcher(packet);
+	if (shouldSchedule) {
+		scheduleIncomingDrain(*connection);
+	}
+}
+
+void ProtocolGame::discardIncomingPackets()
+{
+	std::scoped_lock lock(incomingPacketsMutex);
+	incomingPackets.clear();
+	incomingDrainScheduled = false;
+}
+
+void ProtocolGame::drainIncomingPacketsOnDispatcher()
+{
+	assert(g_dispatcher.isDispatcherThread() && "ProtocolGame packet state must be handled by the dispatcher");
+
+	// Drain a bounded batch per turn. One packet per turn capped each connection at
+	// one packet per dispatcher queue latency, so legitimate clients could overflow
+	// the backlog under load. A small batch keeps round-robin fairness (still at
+	// most one queued drain task per connection) while restoring throughput.
+	static constexpr size_t MAX_PACKETS_PER_DRAIN = 8;
+
+	const auto connection = getConnection();
+	if (!connection) {
+		discardIncomingPackets();
+		return;
+	}
+
+	const auto finishDrain = [&] {
+		{
+			std::scoped_lock lock(incomingPacketsMutex);
+			if (connection->isClosed()) {
+				incomingPackets.clear();
+			}
+			if (incomingPackets.empty()) {
+				incomingDrainScheduled = false;
+				return;
+			}
+		}
+		scheduleIncomingDrain(*connection);
 	};
 
-	if (tfs::net::shouldExpireQueuedGamePacket(opcode)) {
-		g_dispatcher.addTask(DISPATCHER_TASK_EXPIRATION, std::move(task));
-	} else {
-		g_dispatcher.addTask(std::move(task));
+	uint64_t expiredCount = 0;
+	bool morePackets = true;
+	for (size_t processed = 0; processed < MAX_PACKETS_PER_DRAIN && morePackets && !connection->isClosed();
+	     ++processed) {
+		QueuedGamePacket next;
+		{
+			std::scoped_lock lock(incomingPacketsMutex);
+			if (incomingPackets.empty()) {
+				break;
+			}
+			next = std::move(incomingPackets.front());
+			incomingPackets.pop_front();
+			morePackets = !incomingPackets.empty();
+		}
+
+		const bool expiring = next.deadline != std::chrono::steady_clock::time_point::max();
+		const bool measureLatency =
+		    next.enqueuedAt != std::chrono::steady_clock::time_point{} && g_performanceMetrics.isEnabled();
+		if (expiring || measureLatency) {
+			// Only read the clock when this packet actually needs it.
+			const auto now = std::chrono::steady_clock::now();
+			if (expiring && next.deadline <= now) {
+				// Dropped packets still consume the per-turn budget so one connection
+				// cannot discard an unbounded backlog in a single dispatcher turn.
+				++expiredCount;
+				continue;
+			}
+			if (measureLatency) {
+				const auto waitDuration = now > next.enqueuedAt ? (now - next.enqueuedAt)
+				                                                : std::chrono::steady_clock::duration::zero();
+				g_performanceMetrics.record(
+				    PerformanceMetric::ProtocolGameQueueLatency,
+				    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waitDuration).count()));
+			}
+		}
+
+		if (connection->isClosed()) {
+			break;
+		}
+		try {
+			parsePacketOnDispatcher(next.packet);
+		} catch (...) {
+			// Keep the queue consistent, then let the reactor report the failure.
+			finishDrain();
+			if (expiredCount > 0) {
+				g_performanceMetrics.recordTaskExpired(expiredCount);
+			}
+			throw;
+		}
 	}
+
+	if (expiredCount > 0) {
+		g_performanceMetrics.recordTaskExpired(expiredCount);
+	}
+
+	finishDrain();
+}
+
+void ProtocolGame::scheduleIncomingDrain(Connection& connection) noexcept
+{
+	// incomingDrainScheduled is still true here, so the network thread will not
+	// schedule a second drain. If we cannot schedule, the queued input would be
+	// stranded forever: drop it and close the connection instead of going silent.
+	try {
+		if (!connection.isClosed() &&
+		    g_dispatcher.addTask([thisPtr = getThis()]() { thisPtr->drainIncomingPacketsOnDispatcher(); })) {
+			return;
+		}
+	} catch (...) {
+	}
+	try {
+		if (!connection.isClosed()) {
+			connection.close();
+		}
+	} catch (...) {
+	}
+	discardIncomingPackets();
 }
 
 void ProtocolGame::parsePacketOnDispatcher(NetworkMessage_ptr& packet)
@@ -1478,6 +1640,7 @@ void ProtocolGame::parsePacketOnDispatcher(NetworkMessage_ptr& packet)
 	}
 
 	uint8_t recvbyte = msg.getByte();
+	g_performanceMetrics.recordIncomingGamePacket(recvbyte, msg.getLength());
 
 	if (!player) {
 		if (recvbyte == 0x0F) {
@@ -1894,10 +2057,10 @@ void ProtocolGame::parsePacketOnDispatcher(NetworkMessage_ptr& packet)
 				// Achievement requests are handled by the Lua PacketHandler. Rewind the
 				// payload after checking its type so the handler can read it normally.
 				const auto requestPosition = msg.getBufferPosition();
-				if (msg.getRemainingBufferLength() >= sizeof(uint32_t) + sizeof(uint8_t)) {
+				if (getReadableBytes(msg) >= sizeof(uint32_t) + sizeof(uint8_t)) {
 					msg.get<uint32_t>();
 					const uint8_t infoType = msg.getByte();
-					msg.setBufferPosition(requestPosition - NetworkMessage::INITIAL_BUFFER_POSITION);
+					msg.skipBytes(-static_cast<int16_t>(msg.getBufferPosition() - requestPosition));
 					if (infoType == 5 || infoType == 11) {
 						handlePlayerNetworkMessage(recvbyte);
 						break;
@@ -2253,8 +2416,12 @@ std::pair<bool, uint32_t> ProtocolGame::isKnownCreature(uint32_t id)
 		return {true, 0};
 	}
 
-	if (knownCreatureSet.size() > 250) {
-		auto unseenIt = std::find_if(knownCreatureSet.begin(), knownCreatureSet.end(), [this](uint32_t creatureId) {
+	const size_t knownCreatureBudget = isOTC ? 1300 : 250;
+	if (knownCreatureSet.size() > knownCreatureBudget) {
+		auto unseenIt = std::find_if(knownCreatureSet.begin(), knownCreatureSet.end(), [this, id](uint32_t creatureId) {
+			if (creatureId == id || (player && creatureId == player->getID())) {
+				return false;
+			}
 			auto creatureRef = g_game.getCreatureByIDShared(creatureId);
 			Creature* creature = creatureRef.get();
 			return !canSee(creature);
@@ -2266,15 +2433,24 @@ std::pair<bool, uint32_t> ProtocolGame::isKnownCreature(uint32_t id)
 			return {false, removedCreatureId};
 		}
 
-		auto it = knownCreatureSet.begin();
-		if (*it == id) {
-			++it;
+		// An OTC viewport can contain more creatures than the pruning budget.
+		// Evicting a visible ID makes the client forget it while it remains on
+		// screen, invalidating later known-creature and outfit/passability updates.
+		if (isOTC) {
+			return {false, 0};
 		}
 
-		uint32_t removedId = *it;
-		knownCreatureSet.erase(it);
-		pendingCreatureEmblems.erase(removedId);
-		return {false, removedId};
+		// Preserve the legacy CIP cache bound, without evicting the local player
+		// or the ID being introduced by this packet.
+		auto it = std::find_if(knownCreatureSet.begin(), knownCreatureSet.end(), [this, id](uint32_t creatureId) {
+			return creatureId != id && (!player || creatureId != player->getID());
+		});
+		if (it != knownCreatureSet.end()) {
+			uint32_t removedId = *it;
+			knownCreatureSet.erase(it);
+			pendingCreatureEmblems.erase(removedId);
+			return {false, removedId};
+		}
 	}
 	return {false, 0};
 }
@@ -3005,16 +3181,16 @@ void ProtocolGame::parseRuleViolationReport(NetworkMessage& msg)
 	std::string comment;
 	std::string translation;
 
-	if (looksLikeLegacyRuleViolationReport(msg.getRemainingBuffer(), msg.getRemainingBufferLength())) {
+	if (looksLikeLegacyRuleViolationReport(msg.getRemainingBuffer(), getReadableBytes(msg))) {
 		targetName = msg.getString();
 		reportReason = msg.getByte();
 		reportType = getRuleViolationTypeFromLegacyAction(msg.getByte());
 		comment = msg.getString();
 		translation = msg.getString();
-		if (msg.getRemainingBufferLength() >= sizeof(uint16_t)) {
+		if (getReadableBytes(msg) >= sizeof(uint16_t)) {
 			msg.get<uint16_t>(); // legacy statement id
 		}
-		if (msg.getRemainingBufferLength() >= 1) {
+		if (getReadableBytes(msg) >= 1) {
 			msg.getByte(); // legacy IP banishment flag
 		}
 	} else {
@@ -3092,7 +3268,7 @@ void ProtocolGame::sendOpenPrivateChannel(std::string_view receiver)
 
 void ProtocolGame::sendCreatureOutfit(const Creature* creature, const Outfit_t& outfit)
 {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || !knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -3140,6 +3316,12 @@ void ProtocolGame::sendCreatureEmblem(const Creature* creature)
 void ProtocolGame::sendCreatureLight(const Creature* creature)
 {
 	if (!canSee(creature)) {
+		return;
+	}
+
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -3329,7 +3511,7 @@ void ProtocolGame::sendImpactTracker(uint8_t analyzerType, uint32_t amount, Comb
 
 void ProtocolGame::sendCreatureWalkthrough(const Creature* creature, bool walkthrough)
 {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || !knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -3343,6 +3525,12 @@ void ProtocolGame::sendCreatureWalkthrough(const Creature* creature, bool walkth
 void ProtocolGame::sendCreatureShield(const Creature* creature)
 {
 	if (!canSee(creature)) {
+		return;
+	}
+
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -3365,7 +3553,7 @@ void ProtocolGame::sendCreatureSkull(const Creature* creature)
 		return;
 	}
 
-	if (!canSee(creature)) {
+	if (!canSee(creature) || !knownCreatureSet.contains(creature->getID())) {
 		return;
 	}
 
@@ -3382,11 +3570,17 @@ void ProtocolGame::sendCreatureSquare(const Creature* creature, SquareColor_t co
 		return;
 	}
 
-	NetworkMessage msg;
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
+	SmallNetworkMessage<6> msg;
 	msg.addByte(0x86);
 	msg.add<uint32_t>(creature->getID());
 	msg.addByte(color);
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendCreatureWeaponAttackMark(const Creature* target, uint8_t weaponType)
@@ -3502,15 +3696,19 @@ void ProtocolGame::sendBasicData()
 
 void ProtocolGame::sendTextMessage(const TextMessage& message)
 {
-	NetworkMessage msg;
-	msg.addByte(0xB4);
-	msg.addByte(message.type);
-	msg.addString(message.text);
-	writeToOutputBuffer(msg);
+	sendTextMessage(message.type, message.text);
 }
 
 void ProtocolGame::sendTextMessage(MessageClasses mclass, const std::string& message)
 {
+	if (message.size() <= 256) {
+		SmallNetworkMessage<260> msg;
+		msg.addByte(0xB4);
+		msg.addByte(mclass);
+		msg.addString(message);
+		writeToOutputBuffer(msg.bytes());
+		return;
+	}
 	NetworkMessage msg;
 	msg.addByte(0xB4);
 	msg.addByte(mclass);
@@ -3898,6 +4096,7 @@ void ProtocolGame::sendShop(const ShopInfoList& itemList)
 			AddShopItem(msg, *it);
 		}
 	} else {
+		const size_t shopMaxPayloadBytes = std::min<size_t>(maxPayloadBytes, getMaxOutgoingPayloadLength());
 		const size_t maxCount = std::min<size_t>(itemList.size(), std::numeric_limits<uint8_t>::max());
 		uint8_t itemsToSend = 0;
 		size_t currentBytes = sizeof(uint8_t) + sizeof(uint8_t); // 0x7A opcode + uint8 count
@@ -3908,11 +4107,16 @@ void ProtocolGame::sendShop(const ShopInfoList& itemList)
 			}
 			const size_t itemBytes = sizeof(uint16_t) + sizeof(uint8_t) + sizeof(uint16_t) + item.realName.size() +
 			                         sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t);
-			if (currentBytes + itemBytes > maxPayloadBytes) {
+			if (currentBytes + itemBytes > shopMaxPayloadBytes) {
 				break;
 			}
 			currentBytes += itemBytes;
 			++itemsToSend;
+		}
+
+		if (itemsToSend < maxCount) {
+			LOG_DEBUG("[ProtocolGame] Shop list truncated by frame budget: sending {} of {} items.", itemsToSend,
+			          itemList.size());
 		}
 
 		msg.addByte(itemsToSend);
@@ -4099,7 +4303,7 @@ void ProtocolGame::sendCreatureTurn(const Creature* creature, uint32_t stackpos)
 		return;
 	}
 
-	NetworkMessage msg;
+	SmallNetworkMessage<14> msg;
 	msg.addByte(0x6B);
 	msg.addPosition(creature->getPosition());
 	msg.addByte(static_cast<uint8_t>(stackpos));
@@ -4107,7 +4311,7 @@ void ProtocolGame::sendCreatureTurn(const Creature* creature, uint32_t stackpos)
 	msg.add<uint16_t>(0x63);
 	msg.add<uint32_t>(creature->getID());
 	msg.addByte(dir);
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendCreatureSay(const Creature* creature, SpeakClasses type, std::string_view text,
@@ -4117,30 +4321,35 @@ void ProtocolGame::sendCreatureSay(const Creature* creature, SpeakClasses type, 
 		return;
 	}
 
+	const std::string& speakerName = creature->getName();
+	uint16_t speakerLevel = 0x00;
+	if (const Player* speaker = creature->getPlayer()) {
+		if (!speaker->isAccessPlayer()) {
+			speakerLevel = static_cast<uint16_t>(speaker->getLevel());
+		}
+	}
+	const Position& targetPos = pos ? *pos : creature->getPosition();
+
+	if (speakerName.size() + text.size() <= 280) {
+		SmallNetworkMessage<320> msg;
+		msg.addByte(0xAA);
+		msg.add<uint32_t>(0x00);
+		msg.addString(speakerName);
+		msg.add<uint16_t>(speakerLevel);
+		msg.addByte(type);
+		msg.addPosition(targetPos);
+		msg.addString(text);
+		writeToOutputBuffer(msg.bytes());
+		return;
+	}
+
 	NetworkMessage msg;
 	msg.addByte(0xAA);
 	msg.add<uint32_t>(0x00);
-
-	msg.addString(creature->getName());
-
-	// Add level only for players
-	if (const Player* speaker = creature->getPlayer()) {
-		if (!speaker->isAccessPlayer()) {
-			msg.add<uint16_t>(static_cast<uint16_t>(speaker->getLevel()));
-		} else {
-			msg.add<uint16_t>(0x00);
-		}
-	} else {
-		msg.add<uint16_t>(0x00);
-	}
-
+	msg.addString(speakerName);
+	msg.add<uint16_t>(speakerLevel);
 	msg.addByte(type);
-	if (pos) {
-		msg.addPosition(*pos);
-	} else {
-		msg.addPosition(creature->getPosition());
-	}
-
+	msg.addPosition(targetPos);
 	msg.addString(text);
 	writeToOutputBuffer(msg);
 }
@@ -4201,27 +4410,33 @@ void ProtocolGame::sendPrivateMessage(const Player* speaker, SpeakClasses type, 
 
 void ProtocolGame::sendCancelTarget()
 {
-	NetworkMessage msg;
+	SmallNetworkMessage<5> msg;
 	msg.addByte(0xA3);
 	msg.add<uint32_t>(0x00);
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendChangeSpeed(const Creature* creature, uint32_t speed)
 {
-	NetworkMessage msg;
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
+	SmallNetworkMessage<7> msg;
 	msg.addByte(0x8F);
 	msg.add<uint32_t>(creature->getID());
 	msg.add<uint16_t>(static_cast<uint16_t>(speed));
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendCancelWalk()
 {
-	NetworkMessage msg;
+	SmallNetworkMessage<2> msg;
 	msg.addByte(0xB5);
 	msg.addByte(player->getDirection());
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendSkills()
@@ -4245,17 +4460,17 @@ void ProtocolGame::sendPing()
 		return;
 	}
 
-	NetworkMessage msg;
+	SmallNetworkMessage<1> msg;
 	msg.addByte(0x1E);
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendCustomClientPing(uint32_t pingId)
 {
-	NetworkMessage msg;
+	SmallNetworkMessage<5> msg;
 	msg.addByte(0x1E);
 	msg.add<uint32_t>(pingId);
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 uint32_t ProtocolGame::nextCustomPingId(uint32_t current)
@@ -4348,7 +4563,7 @@ ProtocolGame::CustomPongResult ProtocolGame::receiveCustomPong(uint32_t id, int6
 
 void ProtocolGame::sendDistanceShoot(const Position& from, const Position& to, uint16_t type, Creature* actor)
 {
-	NetworkMessage msg;
+	SmallNetworkMessage<14> msg;
 	msg.addByte(0x85);
 	msg.addPosition(from);
 	msg.addPosition(to);
@@ -4356,7 +4571,7 @@ void ProtocolGame::sendDistanceShoot(const Position& from, const Position& to, u
 	if (shouldSendEffectSource()) {
 		msg.addByte(actor ? (actor == player.get() ? 1 : (actor->getPlayer() ? 2 : 3)) : 0);
 	}
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendMagicEffect(const Position& pos, uint16_t type, Creature* actor)
@@ -4370,14 +4585,14 @@ void ProtocolGame::sendMagicEffect(const Position& pos, uint16_t type, Creature*
 		return;
 	}
 
-	NetworkMessage msg;
+	SmallNetworkMessage<9> msg;
 	msg.addByte(0x83);
 	msg.addPosition(pos);
 	msg.add<uint16_t>(type);
 	if (shouldSendEffectSource()) {
 		msg.addByte(actor ? (actor == player.get() ? 1 : (actor->getPlayer() ? 2 : 3)) : 0);
 	}
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendAmbientSound(uint32_t ambientId)
@@ -4426,7 +4641,13 @@ void ProtocolGame::sendDoubleSoundEffect(const Position& pos, uint16_t mainSound
 
 void ProtocolGame::sendCreatureHealth(const Creature* creature)
 {
-	NetworkMessage msg;
+	// The client drops (or debugs on) updates for creature IDs it no longer knows;
+	// the next full creature description carries this state anyway.
+	if (!knownCreatureSet.contains(creature->getID())) {
+		return;
+	}
+
+	SmallNetworkMessage<6> msg;
 	msg.addByte(0x8C);
 	msg.add<uint32_t>(creature->getID());
 
@@ -4436,7 +4657,7 @@ void ProtocolGame::sendCreatureHealth(const Creature* creature)
 		msg.addByte(std::ceil(
 		    (static_cast<double>(creature->getHealth()) / std::max<int32_t>(creature->getMaxHealth(), 1)) * 100));
 	}
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendFYIBox(std::string_view message)
@@ -4999,9 +5220,11 @@ void ProtocolGame::sendRemoveTileThing(const Position& pos, uint32_t stackpos)
 		return;
 	}
 
-	NetworkMessage msg;
-	RemoveTileThing(msg, pos, stackpos);
-	writeToOutputBuffer(msg);
+	SmallNetworkMessage<7> msg;
+	msg.addByte(0x6C);
+	msg.addPosition(pos);
+	msg.addByte(static_cast<uint8_t>(stackpos));
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendUpdateTileCreature(const Position& pos, uint32_t stackpos, const Creature* creature)
@@ -5031,7 +5254,10 @@ void ProtocolGame::sendUpdateTile(const Tile* tile, const Position& pos)
 		return;
 	}
 
-	NetworkMessage msg;
+	// Reuse a dispatcher-thread scratch buffer instead of zero-initializing 64 KiB
+	// on the stack for every spectator tile update in dense crowds.
+	static thread_local NetworkMessage msg;
+	msg.reset();
 	msg.addByte(0x69);
 	msg.addPosition(pos);
 
@@ -5105,6 +5331,10 @@ void ProtocolGame::sendAddCreature(const Creature* creature, const Position& pos
 	writeToOutputBuffer(msg);
 
 	sendMapDescription(pos);
+	if (!acceptPackets && !isSpectator && ConfigManager::getBoolean(ConfigManager::COLORIZED_LOOT_VALUE)) {
+		// Load rarity values before the initial inventory and containers are drawn.
+		sendItemValues();
+	}
 	for (const auto& visiblePlayer : g_game.getPlayers()) {
 		if (visiblePlayer->getInstanceID() == player->getInstanceID() && canSee(visiblePlayer->getPosition()) &&
 		    player->canSeeCreature(visiblePlayer.get())) {
@@ -5296,12 +5526,12 @@ void ProtocolGame::sendMoveCreature(const Creature* creature, const Position& ne
 			sendRemoveTileThing(oldPos, oldStackPos);
 			sendAddCreature(creature, newPos, newStackPos);
 		} else {
-			NetworkMessage msg;
+			SmallNetworkMessage<12> msg;
 			msg.addByte(0x6D);
 			msg.addPosition(oldPos);
 			msg.addByte(static_cast<uint8_t>(oldStackPos));
 			msg.addPosition(creature->getPosition());
-			writeToOutputBuffer(msg);
+			writeToOutputBuffer(msg.bytes());
 		}
 	} else if (canSee(oldPos)) {
 		sendRemoveTileThing(oldPos, oldStackPos);
@@ -6592,6 +6822,15 @@ void ProtocolGame::sendAnimatedText(std::string_view message, const Position& po
 	if (!canSee(pos)) {
 		return;
 	}
+	if (message.size() <= 256) {
+		SmallNetworkMessage<265> msg;
+		msg.addByte(0x84);
+		msg.addPosition(pos);
+		msg.addByte(color);
+		msg.addString(message);
+		writeToOutputBuffer(msg.bytes());
+		return;
+	}
 
 	NetworkMessage msg;
 	msg.addByte(0x84);
@@ -7214,10 +7453,10 @@ void ProtocolGame::sendNewPing(uint32_t pingId)
 {
 	// if (!isOTCv8) return;
 
-	NetworkMessage msg;
+	SmallNetworkMessage<5> msg;
 	msg.addByte(0x40);
 	msg.add<uint32_t>(pingId);
-	writeToOutputBuffer(msg);
+	writeToOutputBuffer(msg.bytes());
 }
 
 void ProtocolGame::sendExtendedOpcode(uint8_t opcode, std::string_view data)

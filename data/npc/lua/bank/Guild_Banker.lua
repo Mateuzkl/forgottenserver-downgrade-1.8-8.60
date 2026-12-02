@@ -444,7 +444,7 @@ function transferYes:callback(npc, player, message, handler)
             state[pid] = TOPIC.NONE
             return true, "The recipient's guild bank is temporarily unavailable."
         end
-        if not t or amt < 1 or amt > guild:getBankBalance() then
+        if not t or amt < 1 then
             state[pid] = TOPIC.NONE
             return true, "Your guild account cannot afford this transfer."
         end
@@ -456,7 +456,7 @@ function transferYes:callback(npc, player, message, handler)
         return true, "You have transferred " .. amt .. " gold to " .. t.name .. "."
 
     elseif state[pid] == TOPIC.TRANSFER_PLAYER_CONSENT then
-        if not t or amt < 1 or amt > guild:getBankBalance() then
+        if not t or amt < 1 then
             state[pid] = TOPIC.NONE
             return true, "Your guild account cannot afford this transfer."
         end

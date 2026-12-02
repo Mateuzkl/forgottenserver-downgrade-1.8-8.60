@@ -8,6 +8,7 @@
 #include "configmanager.h"
 #include "game.h"
 #include "globalevent.h"
+#include "logger.h"
 #include "scheduler.h"
 #include "outputmessage.h"
 #include "tasks.h"
@@ -222,10 +223,14 @@ void ProtocolAdmin::parsePacket(NetworkMessage& msg)
 					addLogLine("saving server");
 					g_dispatcher.addTask([]() {
 						if (g_game.getGameState() == GAME_STATE_SHUTDOWN || g_game.isSavingGameState()) {
+							LOG_WARN("[ProtocolAdmin] Save skipped during shutdown or an active save.");
 							return;
 						}
-						g_game.broadcastMessage("Server is saving...", MESSAGE_STATUS_WARNING);
-						g_game.saveGameState(false, "admin", true);
+						if (g_game.saveGameState(false, "admin", true)) {
+							g_game.broadcastMessage("Server is saving...", MESSAGE_STATUS_WARNING);
+						} else {
+							LOG_WARN("[ProtocolAdmin] Save request was refused.");
+						}
 					});
 					output->addByte(AP_MSG_COMMAND_OK);
 					break;

@@ -10,6 +10,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -27,6 +28,9 @@ public:
 
 	// Returns true if a save cycle actually ran/started (false: skipped, throttled, or already in progress).
 	bool saveAll(std::string_view reason = "manual", bool mandatory = false);
+	// Accessed by the dispatcher, including the periodic Lua save event.
+	uint64_t getPeriodicSaveCycle() const noexcept { return periodicSaveCycle; }
+	std::optional<bool> getPeriodicSaveOutcome(uint64_t cycle) const noexcept;
 	bool savePlayer(Player* player);
 	void saveMapAsync();
 	enum class SyncSaveResult { Failed, Committed, Queued };
@@ -45,6 +49,9 @@ public:
 	bool savePlayersSync(const std::vector<Player*>& players);
 
 	enum class AtomicSaveResult { Failed, Committed, Indeterminate };
+	enum class DeliverySaveResult { Failed, Queued, Indeterminate };
+	// Delivery is accepted once the affected player snapshots are durable in the WAL.
+	DeliverySaveResult queuePlayerDelivery(const std::vector<Player*>& players);
 	// Dispatcher only. Refuses stale snapshots/WAL; the callback must contain SQL only.
 	[[nodiscard]] bool canSavePlayersSync(const std::vector<Player*>& players) const;
 	AtomicSaveResult savePlayersAtomic(const std::vector<Player*>& players,
@@ -116,6 +123,7 @@ private:
 
 	// WAL helpers for crash-safe async saves
 	bool savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
+	bool writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
 	void preserveRejectedSnapshot(uint32_t guid, IOLoginData::PlayerSaveSnapshot save);
 
 	std::atomic<bool> saving{false};
@@ -124,7 +132,9 @@ private:
 	std::atomic<uint32_t> lastPlayersSaved{0};
 	std::atomic<int64_t> lastSaveTimestamp{0};
 	bool followupSaveRequested = false;
-	bool followupPlayersOnly = false;
+	bool currentCyclePeriodic = false;
+	uint64_t periodicSaveCycle = 0;
+	std::optional<bool> periodicSaveOutcome;
 	bool hasWalRow(uint32_t guid) const;
 	std::chrono::steady_clock::time_point cycleStarted;
 	uint64_t cycleSnapshotUs = 0, cycleWalUs = 0;

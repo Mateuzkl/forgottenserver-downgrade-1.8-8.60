@@ -512,6 +512,9 @@ ReturnValue Container::queryAdd(int32_t index, const Thing& thing, uint32_t coun
 				return RETURNVALUE_NOTPOSSIBLE;
 			}
 			if (house) {
+				if (actor && !topParent->getCreature() && house->isPersistenceBlocked()) {
+					return RETURNVALUE_NOTPOSSIBLE;
+				}
 				if (house->getProtected() && actor && !topParent->getCreature() && !house->canModifyItems(actor->getPlayer())) {
 					return RETURNVALUE_CANNOTMOVEITEMISPROTECTED;
 				}
@@ -622,6 +625,9 @@ ReturnValue Container::queryRemove(const Thing& thing, uint32_t count, uint32_t 
 				return RETURNVALUE_NOTPOSSIBLE;
 			}
 			if (house) {
+				if (actor && !topParent->getCreature() && house->isPersistenceBlocked()) {
+					return RETURNVALUE_NOTPOSSIBLE;
+				}
 				if (house->getProtected() && actor && !topParent->getCreature() && !house->canModifyItems(actor->getPlayer())) {
 					return RETURNVALUE_CANNOTMOVEITEMISPROTECTED;
 				}

@@ -46,6 +46,7 @@
 #include "tools.h"
 #include "weapons.h"
 #include "logger.h"
+#include "mailbox.h"
 #include <fmt/format.h>
 #include <fmt/color.h>
 #include "luascript.h"
@@ -646,6 +647,22 @@ void collectManagedContainerDestinations(Game& game, const ContainerPtr& root, s
 	}
 }
 
+bool isItemExcludedByActiveTrade(Player* player, const Item* candidate)
+{
+	if (!player || !candidate) {
+		return false;
+	}
+	const Item* activeTradeItem = player->getTradeItem();
+	if (!activeTradeItem) {
+		return false;
+	}
+	if (candidate == activeTradeItem) {
+		return true;
+	}
+	const Container* activeTradeContainer = activeTradeItem->getContainer();
+	return activeTradeContainer != nullptr && activeTradeContainer->isHoldingItem(candidate);
+}
+
 ReturnValue depositItemInManagedContainers(Game& game, Player* player, const std::shared_ptr<Item>& itemRef,
                                            const ContainerPtr& destination, uint32_t& remainderCount)
 {
@@ -661,7 +678,7 @@ ReturnValue depositItemInManagedContainers(Game& game, Player* player, const std
 	ReturnValue lastRet = RETURNVALUE_CONTAINERNOTENOUGHROOM;
 	for (const ContainerPtr& targetRef : destinations) {
 		Container* target = targetRef.get();
-		if (!target || target == item->getParent()) {
+		if (!target || target == item->getParent() || isItemExcludedByActiveTrade(player, target)) {
 			continue;
 		}
 
@@ -2789,6 +2806,18 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		}
 	}
 
+	// The mailbox must stage the delivery while the original cylinder still
+	// owns the parcel, so a rejected delivery leaves the source untouched.
+	if (auto* mailbox = dynamic_cast<Mailbox*>(toCylinder)) {
+		if (!mailbox->sendItem(item)) {
+			return RETURNVALUE_NOTPOSSIBLE;
+		}
+		if (_moveItem) {
+			*_moveItem = item;
+		}
+		return RETURNVALUE_NOERROR;
+	}
+
 	// remove the item
 	int32_t itemIndex = fromCylinder->getThingIndex(item);
 	Item* updateItem = nullptr;
@@ -2926,6 +2955,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t index, uint32_t flags, bool test,
                                   uint32_t& remainderCount)
 {
+	remainderCount = 0;
 	if (toCylinder == nullptr || item == nullptr) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
@@ -2958,6 +2988,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 
 	if (item->isStackable() && item->equals(toItem)) {
 		uint32_t m = std::min<uint32_t>(item->getItemCount(), maxQueryCount);
+		const uint32_t unmerged = item->getItemCount() > m ? item->getItemCount() - m : 0;
 		uint32_t n = std::min<uint32_t>(toItem->getStackSize() - toItem->getItemCount(), m);
 
 		toCylinder->updateThing(toItem, toItem->getID(), toItem->getItemCount() + n);
@@ -2968,11 +2999,14 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 			if (item->getItemCount() != count) {
 				clonedRemainderItem = item->clone();
 				Item* remainderItem = clonedRemainderItem.get();
-				remainderItem->setItemCount(static_cast<uint8_t>(count));
-				if (internalAddItem(destCylinder, remainderItem, INDEX_WHEREEVER, flags, false) !=
+				remainderItem->setItemCount(static_cast<uint16_t>(count));
+				uint32_t subRemainder = 0;
+				if (internalAddItem(destCylinder, remainderItem, INDEX_WHEREEVER, flags, false, subRemainder) !=
 				    RETURNVALUE_NOERROR) {
 					ReleaseItem(remainderItem);
-					remainderCount = count;
+					remainderCount = static_cast<uint32_t>(count) + unmerged;
+				} else {
+					remainderCount = subRemainder + unmerged;
 				}
 
 				// The original stackable item only served as the merge source.
@@ -2982,6 +3016,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 				ReleaseItem(item);
 			} else {
 				toCylinder->addThing(index, item);
+				remainderCount = unmerged;
 
 				int32_t itemIndex = toCylinder->getThingIndex(item);
 				if (itemIndex != -1) {
@@ -2992,6 +3027,7 @@ ReturnValue Game::internalAddItem(Cylinder* toCylinder, Item* item, int32_t inde
 			// fully merged with toItem, item will be destroyed
 			item->onRemoved();
 			ReleaseItem(item);
+			remainderCount = unmerged;
 
 			int32_t itemIndex = toCylinder->getThingIndex(toItem);
 			if (itemIndex != -1) {
@@ -3088,43 +3124,558 @@ ReturnValue Game::internalRemoveItem(Item* item, int32_t count /*= -1*/, bool te
 	return RETURNVALUE_NOERROR;
 }
 
+namespace {
+
+struct InventoryItemSnapshot
+{
+	std::unordered_map<const Item*, uint16_t> counts;
+};
+
+InventoryItemSnapshot snapshotPlayerInventoryItems(const Player& player, uint16_t itemId)
+{
+	InventoryItemSnapshot snapshot;
+	for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
+		Item* slotItem = player.getInventoryItem(static_cast<slots_t>(slot));
+		if (!slotItem) {
+			continue;
+		}
+		if (slotItem->getID() == itemId) {
+			snapshot.counts.emplace(slotItem, slotItem->getItemCount());
+		}
+		if (Container* container = slotItem->getContainer()) {
+			for (ContainerIterator it = container->iterator(); it.hasNext(); it.advance()) {
+				const auto& containerItem = *it;
+				if (containerItem && containerItem->getID() == itemId) {
+					snapshot.counts.emplace(containerItem.get(), containerItem->getItemCount());
+				}
+			}
+		}
+	}
+	return snapshot;
+}
+
+void quarantinePlayerForRollbackFailure(Player* player, std::string_view stage)
+{
+	if (!player) {
+		return;
+	}
+	const uint32_t guid = player->getGUID();
+	if (guid != 0) {
+		g_saveManager.quarantinePlayer(guid, stage, false);
+	}
+	if (!player->isPersistenceQuarantined()) {
+		player->disconnectForPersistenceFailure();
+	}
+}
+
+bool rollbackPlayerInventoryAdditions(Game& game, Player& player, uint16_t itemId,
+                                      const InventoryItemSnapshot& snapshot)
+{
+	// Collect shared references first because internalRemoveItem mutates containers.
+	std::vector<std::shared_ptr<Item>> matchingItems;
+	for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
+		Item* slotItem = player.getInventoryItem(static_cast<slots_t>(slot));
+		if (!slotItem) {
+			continue;
+		}
+		if (slotItem->getID() == itemId) {
+			if (auto ref = game.getItemSharedRef(slotItem)) {
+				matchingItems.push_back(std::move(ref));
+			}
+		}
+		if (Container* container = slotItem->getContainer()) {
+			for (ContainerIterator it = container->iterator(); it.hasNext(); it.advance()) {
+				const auto& containerItem = *it;
+				if (containerItem && containerItem->getID() == itemId) {
+					matchingItems.push_back(containerItem);
+				}
+			}
+		}
+	}
+
+	bool allRolledBack = true;
+	for (const auto& item : matchingItems) {
+		if (!item || item->isRemoved()) {
+			continue;
+		}
+		const auto original = snapshot.counts.find(item.get());
+		if (original == snapshot.counts.end()) {
+			const ReturnValue ret = game.internalRemoveItem(item.get());
+			if (ret != RETURNVALUE_NOERROR) {
+				allRolledBack = false;
+				LOG_ERROR(fmt::format(
+				    "[Game::rollbackPlayerInventoryAdditions] CRITICAL: Failed to remove newly inserted item "
+				    "id={} (ret={}) for player={}",
+				    item->getID(), static_cast<int>(ret), player.getName()));
+			}
+			continue;
+		}
+		if (item->isStackable() && item->getItemCount() > original->second) {
+			const uint16_t delta = item->getItemCount() - original->second;
+			const ReturnValue ret = game.internalRemoveItem(item.get(), delta);
+			if (ret != RETURNVALUE_NOERROR) {
+				allRolledBack = false;
+				LOG_ERROR(fmt::format(
+				    "[Game::rollbackPlayerInventoryAdditions] CRITICAL: Failed to trim stack id={} by {} "
+				    "(ret={}) for player={}",
+				    item->getID(), delta, static_cast<int>(ret), player.getName()));
+			}
+		}
+	}
+	return allRolledBack;
+}
+
+ReturnValue internalPlayerAddItemCore(Game& game, Player* player, Item* item, bool dropOnMap, slots_t slot,
+                                      bool manageOwnRollback, uint32_t& remainderCount)
+{
+	remainderCount = 0;
+	if (!player || !item) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	const uint16_t itemId = item->getID();
+	const bool stackable = item->isStackable();
+	const int32_t querySubType = stackable ? -1 : static_cast<int32_t>(item->getSubType());
+	std::shared_ptr<Item> itemSnapshot;
+	if (slot == CONST_SLOT_WHEREEVER || !dropOnMap) {
+		itemSnapshot = item->clone();
+	}
+
+	InventoryItemSnapshot preSnapshot;
+	uint32_t beforeCount = 0;
+	if (manageOwnRollback && !dropOnMap && stackable) {
+		beforeCount = player->getItemTypeCount(itemId, querySubType);
+		preSnapshot = snapshotPlayerInventoryItems(*player, itemId);
+	}
+
+	ReturnValue ret;
+	bool usedManagedRouting = false;
+	if (slot == CONST_SLOT_WHEREEVER) {
+		const ObjectCategory_t category = getQuickLootObjectCategory(item);
+		ret = internalCollectManagedItems(game, player, item, category, false, remainderCount);
+		if (ret == RETURNVALUE_NOERROR) {
+			usedManagedRouting = true;
+		} else {
+			remainderCount = 0;
+			ret = game.internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
+		}
+	} else {
+		ret = game.internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
+	}
+
+	if (ret == RETURNVALUE_NOERROR && remainderCount != 0 && usedManagedRouting && slot == CONST_SLOT_WHEREEVER) {
+		std::shared_ptr<Item> remainderItem =
+		    itemSnapshot ? itemSnapshot->clone() : Item::CreateItem(itemId, static_cast<uint16_t>(remainderCount));
+		if (remainderItem) {
+			remainderItem->setItemCount(static_cast<uint16_t>(remainderCount));
+			uint32_t fallbackRemainder = 0;
+			const ReturnValue fallbackRet =
+			    game.internalAddItem(player, remainderItem.get(), static_cast<int32_t>(slot), 0, false, fallbackRemainder);
+			if (fallbackRet == RETURNVALUE_NOERROR) {
+				remainderCount = fallbackRemainder;
+			}
+		}
+	}
+
+	if (remainderCount != 0) {
+		if (!dropOnMap) {
+			if (manageOwnRollback) {
+				const bool rollbackOk = rollbackPlayerInventoryAdditions(game, *player, itemId, preSnapshot);
+				const uint32_t afterRollbackCount = player->getItemTypeCount(itemId, querySubType);
+				if (!rollbackOk || afterRollbackCount != beforeCount) {
+					LOG_CRITICAL(fmt::format(
+					    "[Game::internalPlayerAddItem] Incomplete partial-merge rollback for player={} guid={} "
+					    "itemId={} count={}->{}; quarantining player",
+					    player->getName(), player->getGUID(), itemId, beforeCount, afterRollbackCount));
+					quarantinePlayerForRollbackFailure(player, "player-add-item-rollback");
+				}
+			}
+			return RETURNVALUE_NOTENOUGHROOM;
+		}
+
+		if (Tile* tile = player->getTile()) {
+			std::shared_ptr<Item> remainderItem;
+			if (itemSnapshot) {
+				remainderItem = itemSnapshot->clone();
+				remainderItem->setItemCount(static_cast<uint16_t>(remainderCount));
+			} else {
+				remainderItem = Item::CreateItem(itemId, static_cast<uint16_t>(remainderCount));
+			}
+			if (remainderItem) {
+				game.internalAddItem(tile, remainderItem.get(), INDEX_WHEREEVER, FLAG_NOLIMIT);
+			}
+		}
+	}
+
+	if (ret != RETURNVALUE_NOERROR && dropOnMap) {
+		if (Tile* tile = player->getTile()) {
+			ret = game.internalAddItem(tile, item, INDEX_WHEREEVER, FLAG_NOLIMIT);
+		}
+	}
+
+	return ret;
+}
+
+} // namespace
+
 ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnMap /*= true*/,
                                         slots_t slot /*= CONST_SLOT_WHEREEVER*/)
 {
 	uint32_t remainderCount = 0;
-	std::shared_ptr<Item> itemSnapshot;
-	if (slot == CONST_SLOT_WHEREEVER && item) {
-		itemSnapshot = item->clone();
+	const ReturnValue ret = internalPlayerAddItemCore(*this, player, item, dropOnMap, slot, true, remainderCount);
+	if (ret != RETURNVALUE_NOERROR && !dropOnMap && remainderCount != 0 && player) {
+		player->updateInventoryWeight();
+		player->sendStats();
+	}
+	return ret;
+}
+
+ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count,
+                                              int32_t subType, uint8_t tier)
+{
+	if (!player || count == 0 || player->isPersistenceQuarantined()) {
+		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
-	ReturnValue ret;
-	if (slot == CONST_SLOT_WHEREEVER) {
-		const ObjectCategory_t category = getQuickLootObjectCategory(item);
-		ret = internalCollectManagedItems(*this, player, item, category, false, remainderCount);
-		if (ret != RETURNVALUE_NOERROR) {
-			remainderCount = 0;
-			ret = internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
+	const ItemType& it = Item::items[itemId];
+	if (it.id == 0) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	const int32_t effectiveSubType = subType >= 0 ? subType : (it.hasSubType() ? 1 : -1);
+	const int32_t querySubType = it.stackable ? -1 : effectiveSubType;
+	const uint16_t stackLimit = it.stackable ? std::max<uint16_t>(1, it.stackSize) : 1;
+
+	auto probeItem = Item::CreateItem(
+	    itemId, it.stackable ? static_cast<uint16_t>(std::min<uint32_t>(count, stackLimit))
+	                         : static_cast<uint16_t>(std::max<int32_t>(1, effectiveSubType)));
+	if (!probeItem) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	if (tier != 0) {
+		probeItem->setTier(tier);
+		if (probeItem->getTier() != tier) {
+			return RETURNVALUE_NOTPOSSIBLE;
+		}
+	}
+
+	uint32_t maxQueryCount = 0;
+	const ReturnValue capacityRet = player->queryMaxCount(INDEX_WHEREEVER, *probeItem, count, maxQueryCount, 0);
+	if (capacityRet != RETURNVALUE_NOERROR || maxQueryCount < count) {
+		return capacityRet != RETURNVALUE_NOERROR ? capacityRet : RETURNVALUE_NOTENOUGHROOM;
+	}
+
+	const uint32_t beforeCount = player->getItemTypeCount(itemId, querySubType);
+	const InventoryItemSnapshot preSnapshot = snapshotPlayerInventoryItems(*player, itemId);
+
+	ReturnValue failureRet = RETURNVALUE_NOERROR;
+	if (it.stackable) {
+		uint32_t remaining = count;
+		while (remaining > 0) {
+			const uint16_t batch = static_cast<uint16_t>(std::min<uint32_t>(remaining, stackLimit));
+			auto itemPtr = Item::CreateItem(itemId, batch);
+			if (!itemPtr || itemPtr->getItemCount() != batch) {
+				failureRet = RETURNVALUE_NOTPOSSIBLE;
+				break;
+			}
+			if (tier != 0) {
+				itemPtr->setTier(tier);
+			}
+			uint32_t batchRemainder = 0;
+			const ReturnValue addRet =
+			    internalPlayerAddItemCore(*this, player, itemPtr.get(), false, CONST_SLOT_WHEREEVER, false, batchRemainder);
+			if (addRet != RETURNVALUE_NOERROR || batchRemainder != 0) {
+				failureRet = addRet != RETURNVALUE_NOERROR ? addRet : RETURNVALUE_NOTENOUGHROOM;
+				break;
+			}
+			remaining -= batch;
 		}
 	} else {
-		ret = internalAddItem(player, item, static_cast<int32_t>(slot), 0, false, remainderCount);
-	}
-
-	if (remainderCount != 0) {
-		std::shared_ptr<Item> remainderItem;
-		if (itemSnapshot) {
-			remainderItem = itemSnapshot->clone();
-			remainderItem->setItemCount(static_cast<uint16_t>(remainderCount));
-		} else {
-			remainderItem = Item::CreateItem(item->getID(), static_cast<uint16_t>(remainderCount));
+		for (uint32_t i = 0; i < count; ++i) {
+			auto itemPtr = Item::CreateItem(itemId, static_cast<uint16_t>(std::max<int32_t>(1, effectiveSubType)));
+			if (!itemPtr) {
+				failureRet = RETURNVALUE_NOTPOSSIBLE;
+				break;
+			}
+			if (tier != 0) {
+				itemPtr->setTier(tier);
+			}
+			uint32_t batchRemainder = 0;
+			const ReturnValue addRet =
+			    internalPlayerAddItemCore(*this, player, itemPtr.get(), false, CONST_SLOT_WHEREEVER, false, batchRemainder);
+			if (addRet != RETURNVALUE_NOERROR || batchRemainder != 0) {
+				failureRet = addRet != RETURNVALUE_NOERROR ? addRet : RETURNVALUE_NOTENOUGHROOM;
+				break;
+			}
 		}
-		internalAddItem(player->getTile(), remainderItem.get(), INDEX_WHEREEVER, FLAG_NOLIMIT);
 	}
 
-	if (ret != RETURNVALUE_NOERROR && dropOnMap) {
-		ret = internalAddItem(player->getTile(), item, INDEX_WHEREEVER, FLAG_NOLIMIT);
+	const uint32_t afterCount = player->getItemTypeCount(itemId, querySubType);
+	if (failureRet != RETURNVALUE_NOERROR || afterCount < beforeCount || (afterCount - beforeCount) != count) {
+		const bool rollbackOk = rollbackPlayerInventoryAdditions(*this, *player, itemId, preSnapshot);
+		player->updateInventoryWeight();
+		player->sendStats();
+		const uint32_t afterRollbackCount = player->getItemTypeCount(itemId, querySubType);
+		if (!rollbackOk || afterRollbackCount != beforeCount) {
+			LOG_CRITICAL(fmt::format(
+			    "[Game::internalPlayerAddItemsExact] Incomplete rollback for player={} guid={} itemId={} "
+			    "requested={} count={}->{}; quarantining player",
+			    player->getName(), player->getGUID(), itemId, count, beforeCount, afterRollbackCount));
+			quarantinePlayerForRollbackFailure(player, "player-add-items-exact-rollback");
+		}
+		return failureRet != RETURNVALUE_NOERROR ? failureRet : RETURNVALUE_NOTENOUGHROOM;
 	}
 
-	return ret;
+	return RETURNVALUE_NOERROR;
+}
+
+ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t removeItemId, uint32_t removeCount,
+                                                   uint16_t addItemId, uint32_t addCount,
+                                                   int32_t removeSubType /*= -1*/, int32_t addSubType /*= -1*/)
+{
+	if (!player || removeCount == 0 || addCount == 0 || player->isPersistenceQuarantined()) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	const ItemType& removeIt = Item::items[removeItemId];
+	const ItemType& addIt = Item::items[addItemId];
+	if (removeIt.id == 0 || addIt.id == 0) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	const int32_t addEffectiveSubType = addSubType >= 0 ? addSubType : (addIt.hasSubType() ? 1 : -1);
+	const int32_t addQuerySubType = addIt.stackable ? -1 : addEffectiveSubType;
+	const uint32_t beforeRemoveCount = player->getItemTypeCount(removeItemId, removeSubType);
+	const uint32_t beforeAddCount = player->getItemTypeCount(addItemId, addQuerySubType);
+
+	struct RemovalSlice
+	{
+		bool parentIsPlayer = false;
+		std::weak_ptr<Container> parentContainer;
+		int32_t index = INDEX_WHEREEVER;
+		std::shared_ptr<Item> item;
+		std::shared_ptr<Item> backupClone;
+		uint16_t takeAmount = 0;
+		uint16_t originalCount = 0;
+		bool fullRemoval = false;
+	};
+
+	std::vector<RemovalSlice> plan;
+	uint32_t remainingToTake = removeCount;
+
+	auto collectCandidate = [&](const std::shared_ptr<Item>& candidate) {
+		if (remainingToTake == 0 || !candidate || candidate->isRemoved() || candidate->getID() != removeItemId) {
+			return;
+		}
+		if (isItemExcludedByActiveTrade(player, candidate.get())) {
+			return;
+		}
+		const uint32_t available = Item::countByType(candidate.get(), removeSubType);
+		if (available == 0) {
+			return;
+		}
+		Cylinder* parent = candidate->getParent();
+		if (!parent) {
+			return;
+		}
+
+		bool parentIsPlayer = (parent == player);
+		std::weak_ptr<Container> parentContainer;
+		if (!parentIsPlayer) {
+			Item* parentItem = parent->getItem();
+			Container* container = parentItem ? parentItem->getContainer() : nullptr;
+			if (!container || isItemExcludedByActiveTrade(player, container)) {
+				return;
+			}
+			ContainerPtr containerRef = getContainerSharedRef(container);
+			if (!containerRef) {
+				return;
+			}
+			parentContainer = containerRef;
+		}
+
+		const uint32_t take = std::min<uint32_t>(available, remainingToTake);
+		const int32_t removeArg = removeIt.stackable ? static_cast<int32_t>(take) : -1;
+		if (internalRemoveItem(candidate.get(), removeArg, true) != RETURNVALUE_NOERROR) {
+			return;
+		}
+
+		const bool isFull = !removeIt.stackable || take >= candidate->getItemCount();
+		std::shared_ptr<Item> backup = candidate->clone();
+		if (!backup) {
+			return;
+		}
+		if (removeIt.stackable) {
+			backup->setItemCount(static_cast<uint16_t>(take));
+		}
+
+		plan.push_back(RemovalSlice{
+		    parentIsPlayer,
+		    std::move(parentContainer),
+		    parent->getThingIndex(candidate.get()),
+		    candidate,
+		    std::move(backup),
+		    static_cast<uint16_t>(take),
+		    candidate->getItemCount(),
+		    isFull,
+		});
+		remainingToTake -= take;
+	};
+
+	for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST && remainingToTake > 0; ++slot) {
+		Item* slotItem = player->getInventoryItem(static_cast<slots_t>(slot));
+		if (!slotItem || isItemExcludedByActiveTrade(player, slotItem)) {
+			continue;
+		}
+		if (slotItem->getID() == removeItemId) {
+			if (auto ref = getItemSharedRef(slotItem)) {
+				collectCandidate(ref);
+			}
+		} else if (Container* container = slotItem->getContainer()) {
+			for (ContainerIterator it = container->iterator(); it.hasNext() && remainingToTake > 0; it.advance()) {
+				collectCandidate(*it);
+			}
+		}
+	}
+
+	if (remainingToTake != 0) {
+		return RETURNVALUE_NOTPOSSIBLE;
+	}
+
+	// Execute removals while keeping exact slices for lossless rollback.
+	std::vector<RemovalSlice> executedRemovals;
+	executedRemovals.reserve(plan.size());
+
+	auto restoreRemovals = [&]() {
+		bool restoredAll = true;
+		for (auto it = executedRemovals.rbegin(); it != executedRemovals.rend(); ++it) {
+			const RemovalSlice& slice = *it;
+			uint32_t pendingRestore = removeIt.stackable ? slice.takeAmount : 1;
+
+			if (!slice.fullRemoval && removeIt.stackable && slice.item && !slice.item->isRemoved() &&
+			    slice.item->getParent() != nullptr && slice.item->getTopParent() == player) {
+				Cylinder* currentParent = slice.item->getParent();
+				currentParent->updateThing(slice.item.get(), slice.item->getID(), slice.originalCount);
+				const int32_t itemIndex = currentParent->getThingIndex(slice.item.get());
+				if (itemIndex != -1) {
+					currentParent->postAddNotification(slice.item.get(), nullptr, itemIndex);
+				}
+				const uint16_t actualCount = slice.item->getItemCount();
+				if (actualCount >= slice.originalCount) {
+					pendingRestore = 0;
+				} else {
+					pendingRestore = slice.originalCount - actualCount;
+				}
+			}
+
+			if (pendingRestore == 0) {
+				continue;
+			}
+
+			if (!slice.backupClone) {
+				restoredAll = false;
+				LOG_CRITICAL(fmt::format(
+				    "[Game::internalPlayerExchangeItemsExact] Missing backup clone while restoring id={} "
+				    "pending={} for player={} guid={}",
+				    removeItemId, pendingRestore, player->getName(), player->getGUID()));
+				continue;
+			}
+
+			bool triedPlayerAnywhere = false;
+
+			// Attempt 1: restore to original parent (equipment slot or live container).
+			Cylinder* originalTarget = nullptr;
+			int32_t originalIndex = INDEX_WHEREEVER;
+			ContainerPtr heldParentContainer;
+			if (slice.parentIsPlayer) {
+				originalTarget = player;
+				originalIndex = slice.index;
+				triedPlayerAnywhere = (originalIndex == INDEX_WHEREEVER);
+			} else if (auto container = slice.parentContainer.lock()) {
+				if (!container->isRemoved() && container->getTopParent() == player &&
+				    !isItemExcludedByActiveTrade(player, container.get())) {
+					heldParentContainer = std::move(container);
+					originalTarget = heldParentContainer.get();
+					originalIndex = INDEX_WHEREEVER;
+				}
+			}
+
+			if (originalTarget) {
+				std::shared_ptr<Item> attemptItem = slice.backupClone->clone();
+				if (attemptItem) {
+					if (removeIt.stackable) {
+						attemptItem->setItemCount(static_cast<uint16_t>(pendingRestore));
+					}
+					uint32_t remainder = 0;
+					const ReturnValue restoreRet =
+					    internalAddItem(originalTarget, attemptItem.get(), originalIndex, FLAG_NOLIMIT, false, remainder);
+					if (restoreRet == RETURNVALUE_NOERROR) {
+						pendingRestore = removeIt.stackable ? remainder : 0;
+					}
+				}
+			}
+
+			// Attempt 2: if anything remains (either failure OR RETURNVALUE_NOERROR with remainder > 0),
+			// restore ONLY the remaining pendingRestore units into general player inventory (never floor).
+			if (pendingRestore > 0 && !triedPlayerAnywhere) {
+				std::shared_ptr<Item> fallbackItem = slice.backupClone->clone();
+				if (fallbackItem) {
+					if (removeIt.stackable) {
+						fallbackItem->setItemCount(static_cast<uint16_t>(pendingRestore));
+					}
+					uint32_t fallbackRemainder = 0;
+					const ReturnValue fallbackRet =
+					    internalAddItem(player, fallbackItem.get(), INDEX_WHEREEVER, FLAG_NOLIMIT, false, fallbackRemainder);
+					if (fallbackRet == RETURNVALUE_NOERROR) {
+						pendingRestore = removeIt.stackable ? fallbackRemainder : 0;
+					}
+				}
+			}
+
+			if (pendingRestore > 0) {
+				restoredAll = false;
+				LOG_CRITICAL(fmt::format(
+				    "[Game::internalPlayerExchangeItemsExact] Failed to restore removed item id={} "
+				    "remaining={} (originalTake={}) for player={} guid={}",
+				    removeItemId, pendingRestore, slice.takeAmount, player->getName(), player->getGUID()));
+			}
+		}
+
+		player->updateInventoryWeight();
+		player->sendStats();
+
+		const uint32_t afterRemoveCount = player->getItemTypeCount(removeItemId, removeSubType);
+		const uint32_t afterAddCount = player->getItemTypeCount(addItemId, addQuerySubType);
+		if (!restoredAll || afterRemoveCount != beforeRemoveCount || afterAddCount != beforeAddCount) {
+			LOG_CRITICAL(fmt::format(
+			    "[Game::internalPlayerExchangeItemsExact] Incomplete exchange rollback for player={} guid={} "
+			    "removeId={} ({}->{}) addId={} ({}->{}); quarantining player",
+			    player->getName(), player->getGUID(), removeItemId, beforeRemoveCount, afterRemoveCount,
+			    addItemId, beforeAddCount, afterAddCount));
+			quarantinePlayerForRollbackFailure(player, "player-exchange-items-rollback");
+			return false;
+		}
+		return true;
+	};
+
+	for (auto& slice : plan) {
+		const int32_t removeArg = removeIt.stackable ? static_cast<int32_t>(slice.takeAmount) : -1;
+		const ReturnValue remRet = internalRemoveItem(slice.item.get(), removeArg);
+		if (remRet != RETURNVALUE_NOERROR) {
+			restoreRemovals();
+			return remRet;
+		}
+		executedRemovals.push_back(std::move(slice));
+	}
+
+	const ReturnValue addRet = internalPlayerAddItemsExact(player, addItemId, addCount, addSubType);
+	if (addRet != RETURNVALUE_NOERROR) {
+		restoreRemovals();
+		return addRet;
+	}
+
+	return RETURNVALUE_NOERROR;
 }
 
 Item* Game::findItemOfType(Cylinder* cylinder, uint16_t itemId, bool depthSearch /*= true*/,
@@ -5522,6 +6073,7 @@ void Game::playerAcceptTrade(uint32_t playerId)
 		eraseTradeItem(partnerTradeItem);
 
 		bool isSuccess = false;
+		bool persistenceUnconfirmed = false;
 
 		ReturnValue tradePartnerRet = RETURNVALUE_NOERROR;
 		ReturnValue playerRet = RETURNVALUE_NOERROR;
@@ -5575,13 +6127,25 @@ void Game::playerAcceptTrade(uint32_t playerId)
 						partnerTradeItem->onTradeEvent(ON_TRADE_TRANSFER, player);
 						isSuccess = true;
 					} else {
+						persistenceUnconfirmed = player->isPersistenceQuarantined() ||
+						                         tradePartner->isPersistenceQuarantined();
 						tradePartnerRet = playerRet = RETURNVALUE_NOTPOSSIBLE;
 					}
 				}
 			}
 		}
 
-		if (!isSuccess) {
+		if (persistenceUnconfirmed) {
+			constexpr auto message = "The house trade could not be confirmed. Contact an administrator.";
+			player->sendTextMessage(MESSAGE_EVENT_ADVANCE, message);
+			tradePartner->sendTextMessage(MESSAGE_EVENT_ADVANCE, message);
+			if (auto* deed = dynamic_cast<HouseTransferItem*>(playerTradeItem)) {
+				deed->onTradeEvent(ON_TRADE_CANCEL, player);
+			}
+			if (auto* deed = dynamic_cast<HouseTransferItem*>(partnerTradeItem)) {
+				deed->onTradeEvent(ON_TRADE_CANCEL, tradePartner);
+			}
+		} else if (!isSuccess) {
 			std::string errorDescription;
 
 			if (partnerTradeItem) {
@@ -5597,7 +6161,9 @@ void Game::playerAcceptTrade(uint32_t playerId)
 			}
 		}
 
-		g_events->eventPlayerOnTradeCompleted(player, tradePartner, playerTradeItem, partnerTradeItem, isSuccess);
+		if (!persistenceUnconfirmed) {
+			g_events->eventPlayerOnTradeCompleted(player, tradePartner, playerTradeItem, partnerTradeItem, isSuccess);
+		}
 
 		player->setTradeState(TRADE_NONE);
 		player->tradeItem.reset();
@@ -7209,13 +7775,14 @@ void Game::combatGetTypeInfo(CombatType_t combatType, Creature* target, TextColo
 	}
 }
 
-static uint16_t getPreyDamageBoostPercent(const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target)
+static uint16_t getPreyDamageBoostPercent(Player* player, const std::shared_ptr<Creature>& target)
 {
 	if (!player || !target) {
 		return 0;
 	}
 
-	auto targetMonster = std::dynamic_pointer_cast<Monster>(target);
+	// The shared target keeps this borrowed monster pointer alive.
+	Monster* const targetMonster = target->getMonster();
 	if (!targetMonster || targetMonster->getMaster()) {
 		return 0;
 	}
@@ -7223,13 +7790,14 @@ static uint16_t getPreyDamageBoostPercent(const std::shared_ptr<Player>& player,
 	return player->getPreyDamageBoost(targetMonster->getName());
 }
 
-static uint16_t getPreyDamageReductionPercent(const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& attacker)
+static uint16_t getPreyDamageReductionPercent(Player* player, const std::shared_ptr<Creature>& attacker)
 {
 	if (!player || !attacker) {
 		return 0;
 	}
 
-	auto attackerMonster = std::dynamic_pointer_cast<Monster>(attacker);
+	// The shared attacker keeps this borrowed monster pointer alive.
+	Monster* const attackerMonster = attacker->getMonster();
 	if (!attackerMonster || attackerMonster->getMaster()) {
 		return 0;
 	}
@@ -7244,7 +7812,7 @@ static void applyPreyCombatBonuses(CombatDamage& damage, const std::shared_ptr<C
 	}
 	damage.preyApplied = true;
 
-	auto attackerPlayer = std::dynamic_pointer_cast<Player>(attacker);
+	Player* const attackerPlayer = attacker ? attacker->getPlayer() : nullptr;
 	if (attackerPlayer) {
 		const uint16_t boost = getPreyDamageBoostPercent(attackerPlayer, target);
 		damage.primary.value = EquipmentCombatBonus::increaseDamageByPercent(damage.primary.value, boost);
@@ -7252,7 +7820,7 @@ static void applyPreyCombatBonuses(CombatDamage& damage, const std::shared_ptr<C
 		return;
 	}
 
-	auto targetPlayer = std::dynamic_pointer_cast<Player>(target);
+	Player* const targetPlayer = target ? target->getPlayer() : nullptr;
 	if (targetPlayer) {
 		const uint16_t reduction = getPreyDamageReductionPercent(targetPlayer, attacker);
 		damage.primary.value = EquipmentCombatBonus::reduceDamageByPercent(damage.primary.value, reduction);
@@ -7262,11 +7830,17 @@ static void applyPreyCombatBonuses(CombatDamage& damage, const std::shared_ptr<C
 
 void Game::applyResetSystemBonuses(CombatDamage& damage, Player* attackerPlayer, Player* targetPlayer)
 {
+	const bool isHeal = (damage.primary.type == COMBAT_HEALING);
+	// Healing returns without recursive reentry and area leech reuses its
+	// CombatDamage for separate heals. Only the damage stage needs this guard.
+	if (!isHeal) {
+		if (damage.resetDamageBonusesApplied) {
+			return;
+		}
+	}
 	if (!ConfigManager::getBoolean(ConfigManager::RESET_SYSTEM_ENABLED)) {
 		return;
 	}
-
-	const bool isHeal = (damage.primary.type == COMBAT_HEALING);
 
 	// Damage bonus: Attacker is player, target is NOT a player (PvE only)
 	if (!isHeal && attackerPlayer && !targetPlayer) {
@@ -7279,6 +7853,7 @@ void Game::applyResetSystemBonuses(CombatDamage& damage, Player* attackerPlayer,
 			if (damage.secondary.value != 0) {
 				damage.secondary.value += static_cast<int32_t>(damage.secondary.value * dmgPct / 100.0f);
 			}
+			damage.resetDamageBonusesApplied = true;
 		}
 	}
 
@@ -7291,6 +7866,7 @@ void Game::applyResetSystemBonuses(CombatDamage& damage, Player* attackerPlayer,
 			if (damage.secondary.value != 0) {
 				damage.secondary.value -= static_cast<int32_t>(damage.secondary.value * defPct / 100.0f);
 			}
+			damage.resetDamageBonusesApplied = true;
 		}
 	}
 
@@ -7351,8 +7927,20 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 				map.getSpectators(spectators, targetPos, false, true);
 				InstanceUtils::filterByInstanceInPlace(spectators, target->getInstanceID());
 
-				addAnimatedText(spectators, fmt::format("{:d}", realHeal), targetPos,
-				                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				if (target->isInGhostMode()) {
+					// The animated number would reveal a hidden creature's position.
+					SpectatorVec visibleSpectators;
+					for (const auto& spectator : spectators) {
+						if (static_cast<Player*>(spectator.get())->canSeeCreature(target)) {
+							visibleSpectators.emplace_back(spectator);
+						}
+					}
+					addAnimatedText(visibleSpectators, fmt::format("{:d}", realHeal), targetPos,
+					                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				} else {
+					addAnimatedText(spectators, fmt::format("{:d}", realHeal), targetPos,
+					                static_cast<TextColor_t>(getInteger(ConfigManager::HEALTH_GAIN_COLOUR)));
+				}
 
 				Player* attackerPlayer = attacker ? attacker->getPlayer() : nullptr;
 				Player* targetPlayer = target->getPlayer();
@@ -7361,6 +7949,7 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 						party->analyzerMemberStats(attackerPlayer->getID()).healing += realHeal;
 					}
 				}
+				std::string observerMessage;
 				for (const auto& spectator : spectators) {
 					Player* tmpPlayer = static_cast<Player*>(spectator.get());
 					if (tmpPlayer == attackerPlayer && attackerPlayer != targetPlayer) {
@@ -7373,6 +7962,24 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 						} else {
 							tmpPlayer->sendTextMessage(MESSAGE_STATUS_DEFAULT, fmt::format("You were healed by {:s} for {:d} hitpoints.", attacker->getNameDescription(), realHeal));
 						}
+					} else {
+						// Never reveal hidden (ghost-mode) creatures to observers, and keep
+						// monster self-heals silent as in 8.60 (avoids one packet per viewer).
+						if (!tmpPlayer->canSeeCreature(target) || (attacker && !tmpPlayer->canSeeCreature(attacker)) ||
+						    (!targetPlayer && attacker == target)) {
+							continue;
+						}
+						if (observerMessage.empty()) {
+							if (!attacker) {
+								observerMessage = fmt::format("{} was healed for {} hitpoints.", target->getNameDescription(), realHeal);
+							} else if (attacker == target) {
+								observerMessage = fmt::format("{} healed {} for {} hitpoints.", target->getName(), !targetPlayer ? "itself" : (targetPlayer->getSex() == PLAYERSEX_FEMALE ? "herself" : "himself"), realHeal);
+							} else {
+								observerMessage = fmt::format("{} healed {} for {} hitpoints.", attacker->getNameDescription(), target->getNameDescription(), realHeal);
+							}
+							observerMessage[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(observerMessage[0])));
+						}
+						tmpPlayer->sendTextMessage(MESSAGE_STATUS_DEFAULT, observerMessage);
 					}
 				}
 
@@ -7486,6 +8093,7 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 						spectatorMessage[0] = static_cast<char>(std::toupper(spectatorMessage[0]));
 					}
 					message.type = MESSAGE_STATUS_DEFAULT;
+					message.text = spectatorMessage;
 				}
 				tmpPlayer->sendTextMessage(message);
 			}
@@ -7511,13 +8119,14 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 			return false;
 		}
 
-		if (ConfigManager::getBoolean(ConfigManager::MONSTER_LEVEL_ENABLED)) {
+		if (!damage.monsterLevelBonusApplied) {
 			Monster* monster = attacker ? attacker->getMonster() : nullptr;
-			if (monster && monster->getLevel() > 0) {
+			if (ConfigManager::getBoolean(ConfigManager::MONSTER_LEVEL_ENABLED) && monster && monster->getLevel() > 0) {
 				float bonusDmg = monster_level::getBonusDamage() * monster->getLevel();
 				if (bonusDmg != 0.0f) {
 					damage.primary.value += static_cast<int32_t>(std::round(damage.primary.value * bonusDmg));
 					damage.secondary.value += static_cast<int32_t>(std::round(damage.secondary.value * bonusDmg));
+					damage.monsterLevelBonusApplied = true;
 				}
 			}
 		}
@@ -7540,9 +8149,12 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 		// Reset system: apply damage/defense bonuses (PvE only)
 		applyResetSystemBonuses(damage, attackerPlayer, targetPlayer);
 
-		if (targetPlayer && targetPlayer->isAvatarActive()) {
-			damage.primary.value -= static_cast<int32_t>(std::ceil(damage.primary.value * AVATAR_DAMAGE_REDUCTION_PERCENT / 100.0));
-			damage.secondary.value -= static_cast<int32_t>(std::ceil(damage.secondary.value * AVATAR_DAMAGE_REDUCTION_PERCENT / 100.0));
+		if (!damage.avatarReductionApplied) {
+			if (targetPlayer && targetPlayer->isAvatarActive()) {
+				damage.primary.value -= static_cast<int32_t>(std::ceil(damage.primary.value * AVATAR_DAMAGE_REDUCTION_PERCENT / 100.0));
+				damage.secondary.value -= static_cast<int32_t>(std::ceil(damage.secondary.value * AVATAR_DAMAGE_REDUCTION_PERCENT / 100.0));
+				damage.avatarReductionApplied = true;
+			}
 		}
 
 		applyPreyCombatBonuses(damage, attackerRef, targetRef);
@@ -7595,8 +8207,8 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 				addAnimatedText(spectators, fmt::format("{:+d}", -manaDamage), targetPos,
 				                static_cast<TextColor_t>(getInteger(ConfigManager::MANA_LOSS_COLOUR)));
 
-				const uint16_t preyBoost = getPreyDamageBoostPercent(std::dynamic_pointer_cast<Player>(attackerRef), targetRef);
-				const uint16_t preyReduction = getPreyDamageReductionPercent(std::dynamic_pointer_cast<Player>(targetRef), attackerRef);
+				const uint16_t preyBoost = getPreyDamageBoostPercent(attackerPlayer, targetRef);
+				const uint16_t preyReduction = getPreyDamageReductionPercent(targetPlayer, attackerRef);
 
 				for (const auto& spectator : spectators) {
 					Player* tmpPlayer = static_cast<Player*>(spectator.get());
@@ -7642,6 +8254,7 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 							}
 							spectatorMessage[0] = static_cast<char>(std::toupper(spectatorMessage[0]));
 						}
+						message.text = spectatorMessage;
 					}
 					tmpPlayer->sendTextMessage(message);
 				}
@@ -7740,8 +8353,8 @@ bool Game::combatChangeHealth(Creature* attacker, Creature* target, CombatDamage
 			auto damageString = getHitpointStatusString(realDamage);
 
 			std::string spectatorMessage;
-			const uint16_t preyBoost = getPreyDamageBoostPercent(std::dynamic_pointer_cast<Player>(attackerRef), targetRef);
-			const uint16_t preyReduction = getPreyDamageReductionPercent(std::dynamic_pointer_cast<Player>(targetRef), attackerRef);
+			const uint16_t preyBoost = getPreyDamageBoostPercent(attackerPlayer, targetRef);
+			const uint16_t preyReduction = getPreyDamageReductionPercent(targetPlayer, attackerRef);
 
 			for (const auto& spectator : spectators) {
 				Player* tmpPlayer = static_cast<Player*>(spectator.get());
@@ -7875,17 +8488,18 @@ bool Game::combatChangeMana(Creature* attacker, Creature* target, CombatDamage& 
 		}
 	}
 
-	if (ConfigManager::getBoolean(ConfigManager::MONSTER_LEVEL_ENABLED)) {
+	if (!damage.monsterLevelBonusApplied) {
 		Monster* monster = attacker ? attacker->getMonster() : nullptr;
-		if (monster && monster->getLevel() > 0) {
+		if (ConfigManager::getBoolean(ConfigManager::MONSTER_LEVEL_ENABLED) && monster && monster->getLevel() > 0) {
 			float bonusDmg = monster_level::getBonusDamage() * monster->getLevel();
-			if (bonusDmg != 0.0f) {
+			if (bonusDmg != 0.0f && (damage.primary.value < 0 || damage.secondary.value < 0)) {
 				if (damage.primary.value < 0) {
 					damage.primary.value += static_cast<int32_t>(std::round(damage.primary.value * bonusDmg));
 				}
 				if (damage.secondary.value < 0) {
 					damage.secondary.value += static_cast<int32_t>(std::round(damage.secondary.value * bonusDmg));
 				}
+				damage.monsterLevelBonusApplied = true;
 			}
 		}
 	}
@@ -8043,6 +8657,7 @@ bool Game::combatChangeMana(Creature* attacker, Creature* target, CombatDamage& 
 					}
 					spectatorMessage[0] = static_cast<char>(std::toupper(spectatorMessage[0]));
 				}
+				message.text = spectatorMessage;
 			}
 			tmpPlayer->sendTextMessage(message);
 		}
@@ -9033,6 +9648,11 @@ void Game::playerInviteToParty(uint32_t playerId, uint32_t invitedId)
 		return;
 	}
 
+	// The Lua callback can dissolve the group and release its self owner.
+	const auto partyRef = party->weak_from_this().lock();
+	if (!partyRef) {
+		return;
+	}
 	if (!g_events->eventPartyOnInvite(party, invitedPlayer)) {
 		if (party->empty()) {
 			party->disband();
@@ -9040,6 +9660,10 @@ void Game::playerInviteToParty(uint32_t playerId, uint32_t invitedId)
 		return;
 	}
 
+	if (player->isRemoved() || invitedPlayer->isRemoved() || player->getParty() != party ||
+	    party->getLeader().get() != player || invitedPlayer->getParty()) {
+		return;
+	}
 	party->invitePlayer(*invitedPlayer);
 }
 

@@ -51,12 +51,18 @@ local MAX_MODIFIED_SLOTS = 2
 local MAX_MODIFIER_RANK = 10
 local MIN_SHAPING_UNLOCKED_LEVELS = 3
 local FIRST_MODIFY_DUST_COST = 250
-local SECOND_MODIFY_DUST_COST = 1000
+-- The normally attainable Forge Dust limit is 325.
+local SECOND_MODIFY_DUST_COST = 325
 local RESHAPE_DUST_COST = 250
 local RESHAPE_OFFER_COUNT = 3
 local RESHAPE_OFFER_TTL_MS = 30000
 local RESOURCE_FORGE_DUST = 23
 local RESOURCE_PROFICIENCY_DUST_LIMIT = 88
+local RESOURCE_LUNAR_ASCENSION_ORBS = 73
+local SAVE_RETRY_BASE_MS = 2000
+local MAX_SAVE_RETRIES = 5
+local IN_FLIGHT_TIMEOUT_MS = 30000
+local MAX_TRACKED_PERSISTENCE_ENTRIES = 1024
 
 -- The first MAX_PERK_LEVEL thresholds unlock perk slots. The remaining
 -- thresholds keep mastery progression active until the final experience cap.
@@ -68,6 +74,10 @@ local EXPERIENCE_TABLES = {
 
 local WEAPON_CATALOG = dofile(DATA_DIRECTORY .. "/scripts/network/proficiency/weapon_catalog.lua")
 local playerCache = {}
+local persistenceTrackers = {}
+local trackedPersistenceEntryCount = 0
+local nextDispatchId = 0
+local proficiencyLocks = {}
 local catalogEntries
 local catalogByServerId = {}
 local serverIdByClientId = {}
@@ -542,22 +552,438 @@ local function canUseAliasedUpsert()
 	return supportsAliasedUpsert
 end
 
-local function saveState(guid, itemId, state)
-	if not ensureTables() then
-		return
+local function cloneWeaponState(state)
+	local perksCopy = {}
+	for level, position in pairs(state.perks or {}) do
+		perksCopy[level] = position
 	end
 
+	local modifiersCopy = {}
+	for key, modifier in pairs(state.modifiers or {}) do
+		modifiersCopy[key] = {
+			level = modifier.level,
+			position = modifier.position,
+			modifierEnum = modifier.modifierEnum,
+			refineLevel = modifier.refineLevel,
+		}
+	end
+
+	return {
+		experience = state.experience or 0,
+		perks = perksCopy,
+		modifiers = modifiersCopy,
+	}
+end
+
+local function currentTimeMs()
+	return os.mtime and os.mtime() or (os.time() * 1000)
+end
+
+local function flushDatabaseAsyncTasks()
+	if db and db.flushAsyncTasks then
+		return db.flushAsyncTasks()
+	end
+	return false
+end
+
+local function isGuidQuarantined(guid)
+	if not guid or guid == 0 then
+		return false
+	end
+	if Game and Game.isPlayerQuarantined then
+		local ok, quarantined = pcall(Game.isPlayerQuarantined, guid)
+		if ok and quarantined == true then
+			return true
+		end
+	end
+	if Player then
+		local okPlayer, online = pcall(Player, guid)
+		if okPlayer and online and online.isPersistenceQuarantined then
+			local okQuar, quarantined = pcall(online.isPersistenceQuarantined, online)
+			if okQuar and quarantined == true then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function quarantineProficiencyGuid(guid, stage)
+	if not guid or guid == 0 then
+		return false
+	end
+	if Game and Game.quarantinePlayer then
+		local ok, res = pcall(Game.quarantinePlayer, guid, stage, false)
+		if ok and res == true then
+			return true
+		end
+	end
+	if Player then
+		local okPlayer, online = pcall(Player, guid)
+		if okPlayer and online and online.quarantinePersistence then
+			pcall(online.quarantinePersistence, online, stage, false)
+			return true
+		end
+	end
+	return false
+end
+
+local function getPersistenceEntry(guid, itemId)
+	local perGuid = persistenceTrackers[guid]
+	return perGuid and perGuid[itemId] or nil
+end
+
+local function removePersistenceEntry(guid, itemId)
+	local perGuid = persistenceTrackers[guid]
+	if not perGuid then
+		return
+	end
+	local entry = perGuid[itemId]
+	if not entry then
+		return
+	end
+	if entry.retryEvent then
+		stopEvent(entry.retryEvent)
+		entry.retryEvent = nil
+	end
+	perGuid[itemId] = nil
+	trackedPersistenceEntryCount = math.max(0, trackedPersistenceEntryCount - 1)
+	if next(perGuid) == nil then
+		persistenceTrackers[guid] = nil
+	end
+end
+
+local function cancelPendingPersistenceForQuarantinedGuid(guid)
+	if not guid or guid == 0 then
+		return
+	end
+	local profile = playerCache[guid]
+	if profile then
+		if profile.saveEvent then
+			stopEvent(profile.saveEvent)
+			profile.saveEvent = nil
+		end
+		profile.dirty = {}
+		playerCache[guid] = nil
+	end
+	local perGuid = persistenceTrackers[guid]
+	if perGuid then
+		local itemIds = {}
+		for itemId in pairs(perGuid) do
+			itemIds[#itemIds + 1] = itemId
+		end
+		for _, itemId in ipairs(itemIds) do
+			removePersistenceEntry(guid, itemId)
+		end
+	end
+	proficiencyLocks[guid] = nil
+end
+
+local function evictOldestExhaustedOfflineEntry()
+	local oldestGuid, oldestItemId, oldestAt
+	for guid, perGuid in pairs(persistenceTrackers) do
+		if not playerCache[guid] then
+			for itemId, entry in pairs(perGuid) do
+				if entry.exhausted and entry.activeCount == 0 then
+					if not oldestAt or (entry.lastTouchedAt or 0) < oldestAt then
+						oldestGuid = guid
+						oldestItemId = itemId
+						oldestAt = entry.lastTouchedAt or 0
+					end
+				end
+			end
+		end
+	end
+	if oldestGuid and oldestItemId then
+		removePersistenceEntry(oldestGuid, oldestItemId)
+		return true
+	end
+	return false
+end
+
+local function ensurePersistenceEntry(guid, itemId)
+	local perGuid = persistenceTrackers[guid]
+	if perGuid and perGuid[itemId] then
+		return perGuid[itemId]
+	end
+	if trackedPersistenceEntryCount >= MAX_TRACKED_PERSISTENCE_ENTRIES then
+		evictOldestExhaustedOfflineEntry()
+	end
+	if not perGuid then
+		perGuid = {}
+		persistenceTrackers[guid] = perGuid
+	end
+	local entry = {
+		latestSeq = 0,
+		confirmedSeq = 0,
+		latestSnapshot = nil,
+		activeDispatches = {},
+		activeCount = 0,
+		retryCount = 0,
+		retryEvent = nil,
+		exhausted = false,
+		lastTouchedAt = currentTimeMs(),
+	}
+	perGuid[itemId] = entry
+	trackedPersistenceEntryCount = trackedPersistenceEntryCount + 1
+	return entry
+end
+
+local function cleanupIfConfirmed(guid, itemId)
+	local entry = getPersistenceEntry(guid, itemId)
+	if entry and entry.activeCount == 0 and entry.confirmedSeq >= entry.latestSeq then
+		removePersistenceEntry(guid, itemId)
+		return true
+	end
+	return false
+end
+
+local scheduleRetry
+
+local function pruneStaleDispatches(guid, itemId)
+	local entry = getPersistenceEntry(guid, itemId)
+	if not entry or entry.activeCount == 0 then
+		return 0
+	end
+
+	local now = currentTimeMs()
+	local pruned = 0
+	for dispatchId, info in pairs(entry.activeDispatches) do
+		if now - (info.dispatchedAt or 0) >= IN_FLIGHT_TIMEOUT_MS then
+			entry.activeDispatches[dispatchId] = nil
+			entry.activeCount = math.max(0, entry.activeCount - 1)
+			pruned = pruned + 1
+		end
+	end
+
+	if pruned > 0 then
+		logError(string.format(
+			"[WeaponProficiency] Pruned %d timed-out async save dispatch(es) for player %d item %d (confirmed=%d latest=%d).",
+			pruned, guid, itemId, entry.confirmedSeq, entry.latestSeq))
+		if entry.activeCount == 0 and entry.confirmedSeq < entry.latestSeq and not entry.exhausted then
+			scheduleRetry(guid, itemId)
+		end
+	end
+	return pruned
+end
+
+local function hasInFlightAsyncSave(guid, itemId)
+	pruneStaleDispatches(guid, itemId)
+	local entry = getPersistenceEntry(guid, itemId)
+	return entry ~= nil and entry.activeCount > 0
+end
+
+local function hasExhaustedSave(guid, itemId)
+	local entry = getPersistenceEntry(guid, itemId)
+	return entry ~= nil and entry.exhausted == true
+end
+
+local function buildStateUpsertQuery(guid, itemId, state)
 	local upsertClause = "ON DUPLICATE KEY UPDATE `experience` = VALUES(`experience`), `perks` = VALUES(`perks`), `modifiers` = VALUES(`modifiers`)"
 	if canUseAliasedUpsert() then
 		upsertClause = "AS new ON DUPLICATE KEY UPDATE `experience` = new.`experience`, `perks` = new.`perks`, `modifiers` = new.`modifiers`"
 	end
 
-	db.asyncQuery(string.format(
+	return string.format(
 		"INSERT INTO `player_weapon_proficiency` (`player_id`, `item_id`, `experience`, `perks`, `modifiers`) VALUES (%d, %d, %d, %s, %s) " ..
 		upsertClause,
 		guid, itemId, state.experience, db.escapeString(encodePerks(state.perks)),
 		db.escapeString(encodeModifiers(state.modifiers))
-	))
+	)
+end
+
+local flushProfile
+local dispatchTrackedSave
+
+local function runScheduledRetry(guid, itemId)
+	local entry = getPersistenceEntry(guid, itemId)
+	if not entry then
+		return
+	end
+	entry.retryEvent = nil
+	if entry.confirmedSeq >= entry.latestSeq or not entry.latestSnapshot then
+		cleanupIfConfirmed(guid, itemId)
+		return
+	end
+	if entry.activeCount > 0 then
+		return
+	end
+	dispatchTrackedSave(guid, itemId, false, false)
+end
+
+scheduleRetry = function(guid, itemId)
+	local entry = getPersistenceEntry(guid, itemId)
+	if not entry or entry.confirmedSeq >= entry.latestSeq or not entry.latestSnapshot then
+		cleanupIfConfirmed(guid, itemId)
+		return false
+	end
+	if entry.retryEvent then
+		return true
+	end
+	if entry.retryCount >= MAX_SAVE_RETRIES then
+		if not entry.exhausted then
+			entry.exhausted = true
+			logError(string.format(
+				"[WeaponProficiency] CRITICAL: Exhausted %d save retries for player %d item %d (seq=%d); quarantining player.",
+				MAX_SAVE_RETRIES, guid, itemId, entry.latestSeq))
+			quarantineProficiencyGuid(guid, "proficiency-save-retries-exhausted")
+		end
+		return false
+	end
+
+	entry.retryCount = entry.retryCount + 1
+	local delayMs = SAVE_RETRY_BASE_MS * (2 ^ (entry.retryCount - 1))
+	entry.lastTouchedAt = currentTimeMs()
+	entry.retryEvent = addEvent(runScheduledRetry, delayMs, guid, itemId)
+	return true
+end
+
+dispatchTrackedSave = function(guid, itemId, synchronous, isShutdown)
+	if isGuidQuarantined(guid) then
+		cancelPendingPersistenceForQuarantinedGuid(guid)
+		return false
+	end
+	local entry = getPersistenceEntry(guid, itemId)
+	if not entry or not entry.latestSnapshot or entry.confirmedSeq >= entry.latestSeq then
+		cleanupIfConfirmed(guid, itemId)
+		return true
+	end
+	if not ensureTables() then
+		if isShutdown then
+			quarantineProficiencyGuid(guid, "proficiency-shutdown-table-error")
+		else
+			scheduleRetry(guid, itemId)
+		end
+		return false
+	end
+
+	if entry.retryEvent then
+		stopEvent(entry.retryEvent)
+		entry.retryEvent = nil
+	end
+
+	pruneStaleDispatches(guid, itemId)
+	local targetSeq = entry.latestSeq
+	local query = buildStateUpsertQuery(guid, itemId, entry.latestSnapshot)
+	entry.lastTouchedAt = currentTimeMs()
+
+	-- Never allow a synchronous write to overtake an already-queued async write on
+	-- DatabaseTasks unless we drain the worker first during shutdown.
+	if synchronous and entry.activeCount > 0 then
+		if isShutdown then
+			flushDatabaseAsyncTasks()
+			entry.activeDispatches = {}
+			entry.activeCount = 0
+		else
+			synchronous = false
+		end
+	end
+
+	if synchronous then
+		local ok = db.query(query)
+		if ok == false then
+			logError(string.format(
+				"[WeaponProficiency] Failed synchronous save for player %d item %d (seq=%d).",
+				guid, itemId, targetSeq))
+			if isShutdown then
+				entry.exhausted = true
+				quarantineProficiencyGuid(guid, "proficiency-shutdown-save-failed")
+			else
+				scheduleRetry(guid, itemId)
+			end
+			return false
+		end
+		entry.confirmedSeq = math.max(entry.confirmedSeq, targetSeq)
+		entry.retryCount = 0
+		entry.exhausted = false
+		cleanupIfConfirmed(guid, itemId)
+		return true
+	end
+
+	nextDispatchId = nextDispatchId + 1
+	local dispatchId = nextDispatchId
+	entry.activeDispatches[dispatchId] = {
+		seq = targetSeq,
+		dispatchedAt = currentTimeMs(),
+	}
+	entry.activeCount = entry.activeCount + 1
+
+	local accepted = db.asyncQuery(query, function(success)
+		local currentEntry = getPersistenceEntry(guid, itemId)
+		if not currentEntry or not currentEntry.activeDispatches[dispatchId] then
+			return
+		end
+		currentEntry.activeDispatches[dispatchId] = nil
+		currentEntry.activeCount = math.max(0, currentEntry.activeCount - 1)
+		currentEntry.lastTouchedAt = currentTimeMs()
+
+		if success then
+			currentEntry.confirmedSeq = math.max(currentEntry.confirmedSeq, targetSeq)
+			if currentEntry.confirmedSeq >= currentEntry.latestSeq then
+				currentEntry.retryCount = 0
+				currentEntry.exhausted = false
+				cleanupIfConfirmed(guid, itemId)
+			elseif currentEntry.activeCount == 0 then
+				-- A newer snapshot arrived while this older write was in flight.
+				dispatchTrackedSave(guid, itemId, false, false)
+			end
+			return
+		end
+
+		logError(string.format(
+			"[WeaponProficiency] Failed async save for player %d item %d (sentSeq=%d latestSeq=%d active=%d).",
+			guid, itemId, targetSeq, currentEntry.latestSeq, currentEntry.activeCount))
+
+		-- Never re-send an obsolete snapshot if a newer write is already in flight.
+		if currentEntry.activeCount == 0 and currentEntry.confirmedSeq < currentEntry.latestSeq then
+			scheduleRetry(guid, itemId)
+		end
+	end)
+
+	-- If the async database worker is stopped (e.g. during shutdown), drain any
+	-- remaining queued tasks first so synchronous fallback can NEVER overtake an
+	-- older draining async write, then persist synchronously.
+	if accepted == false then
+		entry.activeDispatches[dispatchId] = nil
+		entry.activeCount = math.max(0, entry.activeCount - 1)
+		flushDatabaseAsyncTasks()
+		entry.activeDispatches = {}
+		entry.activeCount = 0
+
+		local ok = db.query(query)
+		if ok == false then
+			logError(string.format(
+				"[WeaponProficiency] Failed fallback synchronous save for player %d item %d (seq=%d).",
+				guid, itemId, targetSeq))
+			if isShutdown then
+				entry.exhausted = true
+				quarantineProficiencyGuid(guid, "proficiency-shutdown-save-failed")
+			else
+				scheduleRetry(guid, itemId)
+			end
+			return false
+		end
+		entry.confirmedSeq = math.max(entry.confirmedSeq, targetSeq)
+		entry.retryCount = 0
+		entry.exhausted = false
+		cleanupIfConfirmed(guid, itemId)
+	end
+
+	return true
+end
+
+local function saveState(guid, itemId, state, synchronous, isShutdown)
+	if isGuidQuarantined(guid) then
+		cancelPendingPersistenceForQuarantinedGuid(guid)
+		return false
+	end
+	local entry = ensurePersistenceEntry(guid, itemId)
+	entry.latestSeq = entry.latestSeq + 1
+	entry.latestSnapshot = cloneWeaponState(state)
+	entry.retryCount = 0
+	entry.exhausted = false
+	entry.lastTouchedAt = currentTimeMs()
+	return dispatchTrackedSave(guid, itemId, synchronous == true, isShutdown == true)
 end
 
 local function loadProfile(player)
@@ -588,6 +1014,20 @@ local function loadProfile(player)
 		end
 	end
 
+	-- Overlay any unconfirmed snapshots (in-flight async saves OR failed post-logout
+	-- saves awaiting retry) so relogin never hydrates stale state from the database.
+	local tracked = persistenceTrackers[guid]
+	if tracked then
+		for itemId, entry in pairs(tracked) do
+			if entry.latestSnapshot and entry.confirmedSeq < entry.latestSeq then
+				profile.weapons[itemId] = cloneWeaponState(entry.latestSnapshot)
+				if entry.activeCount == 0 and not entry.exhausted then
+					profile.dirty[itemId] = true
+				end
+			end
+		end
+	end
+
 	playerCache[guid] = profile
 	player:registerEvent("WeaponProficiencyLogout")
 	if refreshProfileSpellAugments then
@@ -596,27 +1036,48 @@ local function loadProfile(player)
 	return profile
 end
 
-local function flushProfile(guid)
+flushProfile = function(guid, preferSync, isShutdown)
+	if isGuidQuarantined(guid) then
+		cancelPendingPersistenceForQuarantinedGuid(guid)
+		return
+	end
 	local profile = playerCache[guid]
 	if not profile then
 		return
 	end
 
 	profile.saveEvent = nil
+	local remainingDirty = {}
 	for itemId in pairs(profile.dirty) do
 		local state = profile.weapons[itemId]
 		if state then
-			saveState(guid, itemId, state)
+			-- Only flush synchronously when no async query for this weapon is already
+			-- in flight on the DatabaseTasks worker (or during shutdown after drain).
+			local runSync = preferSync == true and (isShutdown == true or not hasInFlightAsyncSave(guid, itemId))
+			if not saveState(guid, itemId, state, runSync, isShutdown == true) then
+				remainingDirty[itemId] = true
+			end
 		end
 	end
-	profile.dirty = {}
+	profile.dirty = remainingDirty
+	if next(profile.dirty) ~= nil and not preferSync and not isShutdown and not profile.saveEvent then
+		profile.saveEvent = addEvent(flushProfile, SAVE_DELAY_MS, guid)
+	end
 end
 
 local function queueSave(player, itemId)
+	if not player then
+		return
+	end
+	local guid = player:getGuid()
+	if (player.isPersistenceQuarantined and player:isPersistenceQuarantined()) or isGuidQuarantined(guid) then
+		cancelPendingPersistenceForQuarantinedGuid(guid)
+		return
+	end
 	local profile = loadProfile(player)
 	profile.dirty[itemId] = true
 	if not profile.saveEvent then
-		profile.saveEvent = addEvent(flushProfile, SAVE_DELAY_MS, player:getGuid())
+		profile.saveEvent = addEvent(flushProfile, SAVE_DELAY_MS, guid)
 	end
 end
 
@@ -957,6 +1418,26 @@ local function getForgeDustLimit(player)
 	return value
 end
 
+local function getLunarOrbBalance(player)
+	local value = player:getStorageValue(PlayerStorageKeys.lunarAscensionOrbs)
+	return math.max(0, tonumber(value) or 0)
+end
+
+local function sendLunarOrbBalance(player)
+	if not supportsCustomNetwork(player) then return false end
+	local out = NetworkMessage(player)
+	out:addByte(OPCODE_RESOURCE_BALANCE)
+	out:addByte(RESOURCE_LUNAR_ASCENSION_ORBS)
+	out:addU64(getLunarOrbBalance(player))
+	return out:sendToPlayer(player)
+end
+
+System.sendLunarOrbBalance = sendLunarOrbBalance
+
+-- Lunar Ascension Orb store purchases are handled atomically inside
+-- StoreService::purchase / StoreRepository::purchaseLunarAscensionOrb so the
+-- coin debit, orb credit, and shop_history entry commit in one DB transaction.
+
 local function sendForgeDustBalance(player)
 	if not supportsCustomNetwork(player) then
 		return false
@@ -972,15 +1453,21 @@ local function sendForgeDustBalance(player)
 	limitOut:addByte(RESOURCE_PROFICIENCY_DUST_LIMIT)
 	limitOut:addU64(getForgeDustLimit(player))
 	local limitSent = limitOut:sendToPlayer(player)
-	return balanceSent and limitSent
+	local orbSent = sendLunarOrbBalance(player)
+	return balanceSent and limitSent and orbSent
 end
 
 local function removeForgeDust(player, amount)
-	local current = getForgeDust(player)
-	if current < amount then
+	if player.isPersistenceQuarantined and player:isPersistenceQuarantined() then
 		return false
 	end
-	player:setStorageValue(PlayerStorageKeys.forgeDust, current - amount)
+	local current = getForgeDust(player)
+	if type(amount) ~= "number" or amount <= 0 or current < amount then
+		return false
+	end
+	if player:setStorageValue(PlayerStorageKeys.forgeDust, current - amount) ~= true then
+		return false
+	end
 	sendForgeDustBalance(player)
 	return true
 end
@@ -1177,7 +1664,7 @@ local function getModifyDustCost(state)
 end
 
 local function getRefineDustCost(refineLevel)
-	return 125 + math.max(0, tonumber(refineLevel) or 0) * 75
+	return math.min(325, 125 + math.max(0, tonumber(refineLevel) or 0) * 75)
 end
 
 local function finishShapeChange(player, itemId)
@@ -1206,7 +1693,9 @@ local function modifySlot(player, itemId, level, position)
 	if not modifierEnum then
 		return sendShapeFailure(player, "No valid proficiency modifier is available.")
 	end
-	if not removeForgeDust(player, dustCost) then return end
+	if not removeForgeDust(player, dustCost) then
+		return sendShapeFailure(player, "Could not spend Forge Dust. Try again.")
+	end
 	state.modifiers[modifierKey(level, position)] = {
 		level = level,
 		position = position,
@@ -1236,9 +1725,90 @@ local function maximiseSlot(player, itemId, level, position)
 	if modifier.refineLevel >= MAX_MODIFIER_RANK then
 		return sendShapeFailure(player, "This modifier is already at maximum rank.")
 	end
-	-- The official action consumes a Lunar Ascension Orb. That item is not part of this
-	-- server's current OTB, so never grant a free maximum-rank upgrade.
-	return sendShapeFailure(player, "Maximise requires a Lunar Ascension Orb, which is not available yet.")
+	if player.isPersistenceQuarantined and player:isPersistenceQuarantined() then
+		return sendShapeFailure(player, "Weapon proficiency persistence is unavailable. Please reconnect.")
+	end
+
+	local guid = player:getGuid()
+	if proficiencyLocks[guid] then
+		return sendShapeFailure(player, "Weapon proficiency action already in progress.")
+	end
+
+	-- Prevent any in-flight asynchronous proficiency write for this weapon from
+	-- overwriting the synchronous atomic Orb+rank commit, and block exhausted saves.
+	if hasInFlightAsyncSave(guid, itemId) then
+		return sendShapeFailure(player, "Weapon proficiency is currently saving. Please try again in a moment.")
+	end
+	if hasExhaustedSave(guid, itemId) then
+		return sendShapeFailure(player, "Weapon proficiency persistence is unavailable. Please reconnect.")
+	end
+
+	local balance = getLunarOrbBalance(player)
+	if balance < 1 then
+		return sendShapeFailure(player, "You need one Lunar Ascension Orb to maximise this perk.")
+	end
+
+	-- Ensure table exists before starting the SQL transaction (DDL causes implicit commit).
+	if not ensureTables() then
+		return sendShapeFailure(player, "Could not save your weapon proficiency upgrade. Try again.")
+	end
+
+	local targetKey = modifierKey(level, position)
+	local candidateModifiers = {}
+	for key, existing in pairs(state.modifiers) do
+		candidateModifiers[key] = {
+			level = existing.level,
+			position = existing.position,
+			modifierEnum = existing.modifierEnum,
+			refineLevel = (key == targetKey) and MAX_MODIFIER_RANK or existing.refineLevel,
+		}
+	end
+
+	local encodedPerks = encodePerks(state.perks)
+	local encodedModifiers = encodeModifiers(candidateModifiers)
+
+	proficiencyLocks[guid] = true
+	local ok, committed, _, status = pcall(
+		player.consumeLunarAscensionOrbForProficiency,
+		player,
+		itemId,
+		state.experience,
+		encodedPerks,
+		encodedModifiers
+	)
+	proficiencyLocks[guid] = nil
+
+	if not ok or committed ~= true then
+		if status == "quarantined" or status == "indeterminate" or
+			(player.isPersistenceQuarantined and player:isPersistenceQuarantined()) or isGuidQuarantined(guid) then
+			-- Never allow a previously scheduled saveEvent or offline retry to overwrite
+			-- an indeterminate rank-10 commit with stale pre-commit cached proficiency state.
+			cancelPendingPersistenceForQuarantinedGuid(guid)
+			return sendShapeFailure(player, "Weapon proficiency persistence is unavailable. Please reconnect to verify your balance.")
+		end
+		sendLunarOrbBalance(player)
+		if status == "insufficient_orbs" then
+			return sendShapeFailure(player, "You need one Lunar Ascension Orb to maximise this perk.")
+		end
+		return sendShapeFailure(player, "Could not use your Lunar Ascension Orb. Try again.")
+	end
+
+	-- Both Orb debit and rank-10 weapon proficiency state are durably committed.
+	-- Confirm and clear any pending retry tracker for this weapon so an older
+	-- retry snapshot can never overwrite the newly committed rank-10 state.
+	modifier.refineLevel = MAX_MODIFIER_RANK
+	local profile = loadProfile(player)
+	profile.dirty[itemId] = nil
+	local entry = getPersistenceEntry(guid, itemId)
+	if entry then
+		entry.confirmedSeq = entry.latestSeq
+		entry.retryCount = 0
+		entry.exhausted = false
+		cleanupIfConfirmed(guid, itemId)
+	end
+	refreshProfileSpellAugments(player)
+	sendLunarOrbBalance(player)
+	sendInfo(player, itemId)
 end
 
 local function clearSlot(player, itemId, level, position)
@@ -1283,7 +1853,9 @@ local function reshapeSlot(player, itemId, level, position)
 		excluded[offer] = true
 		offers[#offers + 1] = offer
 	end
-	if not removeForgeDust(player, RESHAPE_DUST_COST) then return end
+	if not removeForgeDust(player, RESHAPE_DUST_COST) then
+		return sendShapeFailure(player, "Could not spend Forge Dust. Try again.")
+	end
 
 	local profile = loadProfile(player)
 	profile.pendingReshape = {
@@ -1383,11 +1955,13 @@ function System.clearPlayerCache(player)
 		if profile then
 			if profile.saveEvent then
 				stopEvent(profile.saveEvent)
+				profile.saveEvent = nil
 			end
 			profile.catalogSent = false
-			flushProfile(guid)
+			flushProfile(guid, true)
 			playerCache[guid] = nil
 		end
+		proficiencyLocks[guid] = nil
 		if player.clearProficiencySpellAugments then
 			player:clearProficiencySpellAugments()
 		end
@@ -1453,6 +2027,7 @@ local loginEvent = CreatureEvent("WeaponProficiencyLogin")
 
 function loginEvent.onLogin(player)
 	loadProfile(player)
+	sendLunarOrbBalance(player)
 	local itemId = getEquippedWeaponId(player)
 	if itemId and itemId ~= 0 then
 		sendExperience(player, itemId)
@@ -1471,3 +2046,116 @@ function logoutEvent.onLogout(player)
 end
 
 logoutEvent:register()
+
+local saveEvent = GlobalEvent("WeaponProficiencySave")
+
+function saveEvent.onSave()
+	local guidsToFlush = {}
+	for guid, profile in pairs(playerCache) do
+		if profile and next(profile.dirty) ~= nil then
+			guidsToFlush[#guidsToFlush + 1] = guid
+		end
+	end
+	for _, guid in ipairs(guidsToFlush) do
+		if isGuidQuarantined(guid) then
+			cancelPendingPersistenceForQuarantinedGuid(guid)
+		else
+			local profile = playerCache[guid]
+			if profile then
+				if profile.saveEvent then
+					stopEvent(profile.saveEvent)
+					profile.saveEvent = nil
+				end
+				flushProfile(guid, false, false)
+			end
+		end
+	end
+	local pendingRetries = {}
+	for guid, perGuid in pairs(persistenceTrackers) do
+		if isGuidQuarantined(guid) then
+			pendingRetries[#pendingRetries + 1] = { guid = guid, quarantined = true }
+		else
+			for itemId, entry in pairs(perGuid) do
+				if entry.activeCount == 0 and entry.confirmedSeq < entry.latestSeq and not entry.exhausted then
+					pendingRetries[#pendingRetries + 1] = { guid = guid, itemId = itemId }
+				end
+			end
+		end
+	end
+	for _, item in ipairs(pendingRetries) do
+		if item.quarantined then
+			cancelPendingPersistenceForQuarantinedGuid(item.guid)
+		else
+			dispatchTrackedSave(item.guid, item.itemId, false, false)
+		end
+	end
+	return true
+end
+
+saveEvent:register()
+
+local shutdownEvent = GlobalEvent("WeaponProficiencyShutdown")
+
+function shutdownEvent.onShutdown()
+	-- Drain all queued DatabaseTasks first so synchronous shutdown writes can
+	-- never be overtaken by older draining asynchronous tasks.
+	flushDatabaseAsyncTasks()
+
+	local onlineGuids = {}
+	for guid in pairs(playerCache) do
+		onlineGuids[#onlineGuids + 1] = guid
+	end
+	for _, guid in ipairs(onlineGuids) do
+		if isGuidQuarantined(guid) then
+			cancelPendingPersistenceForQuarantinedGuid(guid)
+		else
+			local profile = playerCache[guid]
+			if profile then
+				if profile.saveEvent then
+					stopEvent(profile.saveEvent)
+					profile.saveEvent = nil
+				end
+				for itemId in pairs(profile.dirty) do
+					local state = profile.weapons[itemId]
+					if state then
+						local entry = ensurePersistenceEntry(guid, itemId)
+						entry.latestSeq = entry.latestSeq + 1
+						entry.latestSnapshot = cloneWeaponState(state)
+						entry.lastTouchedAt = currentTimeMs()
+					end
+				end
+				profile.dirty = {}
+			end
+		end
+	end
+
+	local pendingList = {}
+	local quarantinedGuids = {}
+	for guid, perGuid in pairs(persistenceTrackers) do
+		if isGuidQuarantined(guid) then
+			quarantinedGuids[#quarantinedGuids + 1] = guid
+		else
+			for itemId, entry in pairs(perGuid) do
+				if entry.retryEvent then
+					stopEvent(entry.retryEvent)
+					entry.retryEvent = nil
+				end
+				entry.activeDispatches = {}
+				entry.activeCount = 0
+				if entry.latestSnapshot and entry.confirmedSeq < entry.latestSeq then
+					pendingList[#pendingList + 1] = { guid = guid, itemId = itemId }
+				end
+			end
+		end
+	end
+
+	for _, guid in ipairs(quarantinedGuids) do
+		cancelPendingPersistenceForQuarantinedGuid(guid)
+	end
+	for _, item in ipairs(pendingList) do
+		dispatchTrackedSave(item.guid, item.itemId, true, true)
+	end
+	return true
+end
+
+shutdownEvent:register()

@@ -59,7 +59,54 @@ function talkaction.onSay(player, words, param)
 
     local price = house:getTileCount() * housePrice
 
-    local paymentSource = house:purchaseGuildhall(player, price)
+    local currentTime = os.time()
+    local receipt = Game.createItem(ITEM_RECEIPT_SUCCESS, 1)
+    if not receipt then
+        player:sendCancelMessage("Could not create the required purchase receipt.")
+        return false
+    end
+
+    local purchaseDate = os.date("%d %B %Y, %H:%M:%S", currentTime)
+
+    local town = house:getTown()
+    local townName = town and town:getName() or "Unknown"
+
+    local receiptText = string.format(
+        "Guild Bank Receipt\n\n" ..
+        "Date: %s\n" ..
+        "Type: Guildhall Purchase\n" ..
+        "Category: House Rent\n\n" ..
+        "Property: %s\n" ..
+        "City: %s\n" ..
+        "Amount Paid: %d gold\n\n" ..
+        "Guild: %s\n" ..
+        "Purchased by: %s\n\n" ..
+        "This receipt is required to leave the guildhall.\n" ..
+        "Keep it safe!",
+        purchaseDate,
+        house:getName(),
+        townName,
+        price,
+        guild:getName(),
+        player:getName()
+    )
+
+    receipt:setAttribute(ITEM_ATTRIBUTE_TEXT, receiptText)
+    receipt:setAttribute(ITEM_ATTRIBUTE_DESCRIPTION,
+        "Guild: " .. guild:getName() ..
+        " | Property: " .. house:getName() ..
+        " | City: " .. townName ..
+        " | Purchased: " .. purchaseDate
+    )
+
+    receipt:setCustomAttribute("guildhall_receipt", 1)
+    receipt:setCustomAttribute("guild_id", guild:getId())
+    receipt:setCustomAttribute("house_id", house:getId())
+    receipt:setCustomAttribute("town_id", town and town:getId() or 0)
+    receipt:setCustomAttribute("purchase_time", currentTime)
+    receipt:setCustomAttribute("buyer_guid", player:getGuid())
+
+    local paymentSource = house:purchaseGuildhall(player, price, receipt)
     if paymentSource == "insufficient funds" then
         player:sendCancelMessage("Neither the guild bank nor you can cover the price of " .. price .. " gold.")
         return false
@@ -71,74 +118,7 @@ function talkaction.onSay(player, words, param)
         return false
     end
 
-    local currentTime = os.time()
-    local receipt = Game.createItem(ITEM_RECEIPT_SUCCESS, 1)
-    if receipt then
-        local purchaseDate = os.date("%d %B %Y, %H:%M:%S", currentTime)
-
-        local town = house:getTown()
-        local townName = town and town:getName() or "Unknown"
-
-        local receiptText = string.format(
-            "Guild Bank Receipt\n\n" ..
-            "Date: %s\n" ..
-            "Type: Guildhall Purchase\n" ..
-            "Category: House Rent\n\n" ..
-            "Property: %s\n" ..
-            "City: %s\n" ..
-            "Amount Paid: %d gold\n\n" ..
-            "Guild: %s\n" ..
-            "Purchased by: %s\n\n" ..
-            "This receipt is required to leave the guildhall.\n" ..
-            "Keep it safe!",
-            purchaseDate,
-            house:getName(),
-            townName,
-            price,
-            guild:getName(),
-            player:getName()
-        )
-
-        receipt:setAttribute(ITEM_ATTRIBUTE_TEXT, receiptText)
-        receipt:setAttribute(ITEM_ATTRIBUTE_DESCRIPTION,
-            "Guild: " .. guild:getName() ..
-            " | Property: " .. house:getName() ..
-            " | City: " .. townName ..
-            " | Purchased: " .. purchaseDate
-        )
-
-        receipt:setCustomAttribute("guildhall_receipt", 1)
-        receipt:setCustomAttribute("guild_id", guild:getId())
-        receipt:setCustomAttribute("house_id", house:getId())
-        receipt:setCustomAttribute("town_id", town and town:getId() or 0)
-        receipt:setCustomAttribute("purchase_time", currentTime)
-        receipt:setCustomAttribute("buyer_guid", player:getGuid())
-
-        local backpack = player:getSlotItem(CONST_SLOT_BACKPACK)
-        local ret = RETURNVALUE_NOTPOSSIBLE
-
-        if backpack then
-            ret = backpack:addItemEx(receipt, INDEX_WHEREEVER, FLAG_NOLIMIT)
-        end
-
-        if ret ~= RETURNVALUE_NOERROR then
-            ret = player:addItemEx(receipt, INDEX_WHEREEVER, FLAG_NOLIMIT)
-        end
-
-        if ret ~= RETURNVALUE_NOERROR then
-            local playerPos = player:getPosition()
-            local groundTile = Tile(playerPos)
-            if groundTile and groundTile:addItemEx(receipt, FLAG_NOLIMIT) == RETURNVALUE_NOERROR then
-                player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "The receipt has been placed on the floor because your inventory is full.")
-            else
-                player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Could not create receipt. Please contact an administrator.")
-            end
-        else
-            player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "The receipt has been added to your inventory.")
-        end
-    end
-
-    player:saveAsync()
+    player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "The receipt was delivered to your backpack or inbox.")
     player:sendTextMessage(MESSAGE_INFO_DESCR, "You have successfully bought this guildhall for " .. price .. " gold from " .. paymentSource .. ". Be sure to have the money for rent in the guild bank.")
     return false
 end

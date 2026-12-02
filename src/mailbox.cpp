@@ -6,9 +6,12 @@
 #include "mailbox.h"
 
 #include "game.h"
+#include "house.h"
 #include "iologindata.h"
 #include "logger.h"
 #include "save_manager.h"
+
+#include <optional>
 
 extern Game g_game;
 
@@ -146,61 +149,61 @@ bool Mailbox::sendItem(Item* item) const
 	}
 
 	auto player = g_game.getPlayerByName(receiver);
-	if (player) {
-		Inbox* inbox = getDestinationInbox(*player, town);
-		if (!inbox) {
+	std::optional<Player> offlinePlayer;
+	Player* recipient = player.get();
+	if (!recipient) {
+		auto& offline = offlinePlayer.emplace(nullptr);
+		if (!IOLoginData::loadPlayerByName(&offline, receiver) ||
+		    g_saveManager.isPlayerPersistenceBusy(offline.getGUID())) {
 			return false;
 		}
-
-		if (g_game.internalMoveItem(item->getParent(), inbox, INDEX_WHEREEVER, item, item->getItemCount(),
-		                            nullptr, FLAG_NOLIMIT) == RETURNVALUE_NOERROR) {
-			g_game.transformItem(item, item->getID() + 1);
-			player->onReceiveMail();
-			return true;
-		}
-	} else {
-		// Player is final and offline loads elsewhere in the codebase use this short-lived stack instance.
-		Player tmpPlayer(nullptr);
-		if (!IOLoginData::loadPlayerByName(&tmpPlayer, receiver)) {
-			return false;
-		}
-
-		// Never mutate/save an offline copy while a live async flush or recovery quarantine is active for this GUID.
-		const uint32_t targetGuid = tmpPlayer.getGUID();
-		if (g_saveManager.hasPendingPlayerSave(targetGuid) || g_saveManager.hasFailedRecovery(targetGuid) ||
-		    g_saveManager.isPlayerPersistenceBusy(targetGuid) || !g_saveManager.canSavePlayersSync({&tmpPlayer})) {
-			return false;
-		}
-
-		Inbox* inbox = getDestinationInbox(tmpPlayer, town);
-		if (!inbox) {
-			return false;
-		}
-
-		Cylinder* originalParent = item->getParent();
-		const int32_t originalIndex = originalParent ? originalParent->getThingIndex(item) : -1;
-		const uint16_t originalItemId = item->getID();
-		if (g_game.internalMoveItem(originalParent, inbox, INDEX_WHEREEVER, item, item->getItemCount(), nullptr,
-		                            FLAG_NOLIMIT) == RETURNVALUE_NOERROR) {
-			g_game.transformItem(item, originalItemId + 1);
-			const auto result = g_saveManager.savePlayersAtomic({&tmpPlayer}, [] { return true; });
-			if (result == SaveManager::AtomicSaveResult::Committed) {
-				return true;
-			}
-			if (result == SaveManager::AtomicSaveResult::Indeterminate) {
-				// The parcel may already be committed in the receiver's inbox; do not return it to the sender.
-				LOG_ERROR("[Mailbox] Offline delivery to GUID {} has an unknown commit outcome; parcel not returned.",
-				          targetGuid);
-				return true;
-			}
-
-			g_game.transformItem(item, originalItemId);
-			g_game.internalMoveItem(inbox, originalParent, originalIndex, item, item->getItemCount(), nullptr,
-			                        FLAG_NOLIMIT);
-			return false;
-		}
+		recipient = &offline;
 	}
-	return false;
+	Inbox* inbox = getDestinationInbox(*recipient, town);
+	if (!inbox) {
+		return false;
+	}
+
+	const auto* holder = item->getHoldingPlayer();
+	const auto sender = holder && holder != recipient ? g_game.getPlayerByGUID(holder->getGUID()) : nullptr;
+	if (holder && holder != recipient && !sender) {
+		return false;
+	}
+	std::vector<Player*> affected{recipient};
+	if (sender) {
+		affected.push_back(sender.get());
+	}
+	if (!g_saveManager.canSavePlayersSync(affected)) {
+		return false;
+	}
+
+	// Journal the removal from the source and stamp change so a definite WAL
+	// rejection restores the original parcel, including nested contents.
+	HouseItemMoves moves;
+	if (moves.move(item, inbox, FLAG_NOLIMIT) != RETURNVALUE_NOERROR) {
+		return false;
+	}
+	const auto stamped = moves.wrap(g_game.getItemSharedRef(item), item->getID() + 1);
+	if (!stamped) {
+		return false;
+	}
+
+	const auto result = g_saveManager.queuePlayerDelivery(affected);
+	if (result == SaveManager::DeliverySaveResult::Failed) {
+		return false;
+	}
+	if (result == SaveManager::DeliverySaveResult::Indeterminate) {
+		moves.discard();
+		LOG_ERROR("[Mailbox] Delivery to GUID {} has an unknown WAL outcome; parcel held for reconciliation.",
+		          recipient->getGUID());
+		return true;
+	}
+
+	moves.commit();
+	if (player) {
+		player->onReceiveMail();
+	}
+	return true;
 }
 
 bool Mailbox::getReceiver(Item* item, std::string& receiver, std::string& townName) const

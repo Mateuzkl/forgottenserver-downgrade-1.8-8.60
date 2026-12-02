@@ -7,6 +7,11 @@
 #include <cstdint>
 #include <vector>
 
+#include "enums.h"
+
+class Item;
+class Player;
+
 struct StashRecord
 {
 	uint16_t itemId = 0;
@@ -21,9 +26,16 @@ public:
 
 	[[nodiscard]] static uint8_t normalizeTier(uint32_t tier);
 	[[nodiscard]] static std::vector<StashRecord> getRows(uint32_t playerId);
-	[[nodiscard]] static bool addAmount(uint32_t playerId, uint16_t itemId, uint32_t amount, uint8_t tier);
-	[[nodiscard]] static bool removeAmount(uint32_t playerId, uint16_t itemId, uint32_t amount, uint8_t tier);
-	[[nodiscard]] static bool cleanup(uint32_t playerId);
+	[[nodiscard]] static ReturnValue stow(Player& player, const std::vector<Item*>& items);
+	[[nodiscard]] static ReturnValue withdraw(Player& player, uint16_t itemId, uint32_t amount, uint8_t tier);
+	[[nodiscard]] static bool captureSave(const Player& player);
+	[[nodiscard]] static bool isMutating(const Player& player);
+	static void acknowledgeSaved(Player& player, uint64_t revision);
+
+private:
+	static bool load(Player& player);
+	static bool canMutate(const Player& player);
+	static bool save(Player& player);
 };
 
 #endif // FS_STASH_H

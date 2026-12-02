@@ -41,13 +41,9 @@ bool ServiceManager::hasOpenServices() const
 
 void ServiceManager::die()
 {
-	// Release protocols before closing connections — the dispatcher is already
-	// shut down so closeLocked's dispatched release() would be lost.
-	ConnectionManager::getInstance().releaseAllProtocols();
-	ConnectionManager::getInstance().closeAll();
 	workGuard.reset();
-	LOG_NETWORK("Stopping network io_context.");
 	io_context.stop();
+	LOG_NETWORK("Stopping network io_context.");
 }
 
 void ServiceManager::runIoContext() noexcept
@@ -66,15 +62,16 @@ void ServiceManager::runIoContext() noexcept
 
 void ServiceManager::run(std::function<void()> onStarted)
 {
-	bool expected = false;
-	if (!running.compare_exchange_strong(expected, true)) {
+	if (started.exchange(true, std::memory_order_acq_rel)) {
 		return;
 	}
+	running.store(true, std::memory_order_release);
 
 	// Spawn additional io_context threads for parallel I/O (XTEA encrypt + async_write).
 	// The main thread also runs io_context.run(), so total = networkThreads.
 	int networkThreads = std::max(1, static_cast<int>(getInteger(ConfigManager::NETWORK_THREADS)));
 	int extraThreads = networkThreads - 1;
+	std::vector<std::jthread> ioThreads;
 
 	if (extraThreads > 0) {
 		ioThreads.reserve(extraThreads);
@@ -87,12 +84,10 @@ void ServiceManager::run(std::function<void()> onStarted)
 	}
 
 	runIoContext();
-	running.store(false, std::memory_order_release);
-
-	// After io_context.stop() is called in die(), all io_context.run() calls return.
-	// Now we are back on the main thread (startServer → serviceManager.run()),
-	// so it is safe to join the I/O threads without risk of self-join deadlock.
+	// stop() leaves executing handlers alone. The run() owner joins the other
+	// workers before the engine can tear down connections and protocols.
 	ioThreads.clear();
+	running.store(false, std::memory_order_release);
 }
 
 void ServiceManager::stop()
@@ -174,6 +169,11 @@ void ServicePort::accept()
 
 void ServicePort::onAccept(Connection_ptr connection, const asio::error_code& error)
 {
+	if (stopped.load()) {
+		connection->close(Connection::FORCE_CLOSE);
+		return;
+	}
+
 	if (error) {
 		connection->close(Connection::FORCE_CLOSE);
 		if (error == asio::error::operation_aborted) {
@@ -285,13 +285,8 @@ Protocol_ptr ServicePort::make_protocol(bool checksummed, NetworkMessage& msg, c
 
 void ServicePort::onStopServer()
 {
-	asio::dispatch(strand, [thisPtr = shared_from_this()] { thisPtr->stopOnStrand(); });
-}
-
-void ServicePort::stopOnStrand()
-{
 	stopped.store(true);
-	close();
+	asio::dispatch(strand, [thisPtr = shared_from_this()] { thisPtr->close(); });
 }
 
 void ServicePort::scheduleAccept(std::chrono::milliseconds delay)

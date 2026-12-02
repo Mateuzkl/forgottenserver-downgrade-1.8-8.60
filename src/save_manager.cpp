@@ -16,6 +16,7 @@
 #include "logger.h"
 #include "thread_pool.h"
 #include "tasks.h"
+#include "stash.h"
 #include "tools.h"
 #include "kv/kv.h"
 
@@ -61,15 +62,20 @@ void SaveManager::saveWorldState(uint32_t& failures)
 	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-mapStart).count(), mapSaved));
 }
 
+std::optional<bool> SaveManager::getPeriodicSaveOutcome(uint64_t cycle) const noexcept
+{
+	if (cycle == 0 || cycle != periodicSaveCycle) {
+		return false;
+	}
+	return periodicSaveOutcome;
+}
+
 bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 {
 	if (!g_dispatcher.isDispatcherThread()) {
 		LOG_ERROR("[SaveManager] saveAll must be called on the dispatcher thread.");
 		return false;
 	}
-	// Follow-up cycles only re-save players: world state was already written by the cycle that just finished.
-	const bool playersOnly = std::exchange(followupPlayersOnly, false);
-
 	if (mandatory) {
 		(void)drainForShutdown();
 		if (isSaving()) {
@@ -115,6 +121,11 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 		return false;
 	}
 
+	currentCyclePeriodic = reason == "periodic";
+	if (currentCyclePeriodic) {
+		++periodicSaveCycle;
+		periodicSaveOutcome.reset();
+	}
 	lastSaveTimestamp.store(nowMs, std::memory_order_relaxed);
 	auto startTime = std::chrono::high_resolution_clock::now();
 	cycleStarted = std::chrono::steady_clock::now();
@@ -142,9 +153,7 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 
 	// Persist global storages, account storages, KV store, and house/map state on dispatcher.
 	beginTrackedFlush();
-	if (!playersOnly) {
-		saveWorldState(cycleFailures);
-	}
+	saveWorldState(cycleFailures);
 	completeTrackedFlush();
 
 	auto endTime = std::chrono::high_resolution_clock::now();
@@ -193,7 +202,8 @@ bool SaveManager::savePlayer(Player* player)
 SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player)
 {
 	using R = SyncSaveResult;
-	if (!player || !g_dispatcher.isDispatcherThread() || hasFailedRecovery(player->getGUID())) {
+	if (!player || !g_dispatcher.isDispatcherThread() || Stash::isMutating(*player) ||
+	    Database::getInstance().isInTransaction() || hasFailedRecovery(player->getGUID())) {
 		return R::Failed;
 	}
 	const uint32_t guid = player->getGUID();
@@ -208,10 +218,6 @@ SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player)
 		}
 		LOG_WARN(fmt::format(
 		    "[SaveManager] Rejected offline savePlayerSync for guid={} while an async flush is in flight.", guid));
-		return R::Failed;
-	}
-	if (Database::getInstance().isInTransaction()) {
-		LOG_ERROR(fmt::format("[SaveManager] savePlayerSync for guid={} refused: database already in a transaction.", guid));
 		return R::Failed;
 	}
 	auto save = IOLoginData::buildPlayerSave(player);
@@ -290,8 +296,8 @@ bool SaveManager::canSavePlayersSync(const std::vector<Player*>& players) const
 		return false;
 	}
 	for (const Player* player : players) {
-		if (!player || !player->getSaveFlag() || hasPendingPlayerSave(player->getGUID()) ||
-		    hasFailedRecovery(player->getGUID())) {
+		if (!player || !player->getSaveFlag() || Stash::isMutating(*player) ||
+		    hasPendingPlayerSave(player->getGUID()) || hasFailedRecovery(player->getGUID())) {
 			return false;
 		}
 		// An offline mutation racing a login would be overwritten by the stale snapshot the login loads.
@@ -384,7 +390,7 @@ SaveManager::AtomicSaveResult SaveManager::savePlayersAtomic(
 	if (!transaction.commit()) {
 		// A lost COMMIT acknowledgement does not prove rollback. Never refund RAM
 		// or let a later snapshot overwrite the database in this state.
-		return quarantine();
+		return db.lastFailureIndeterminate() ? quarantine() : AtomicSaveResult::Failed;
 	}
 	for (size_t i = 0; i < players.size(); ++i) {
 		const auto& save = saves[i];
@@ -392,8 +398,54 @@ SaveManager::AtomicSaveResult SaveManager::savePlayersAtomic(
 		    save.storageSnapshotId, save.snapshotModifiedKeys, save.snapshotRemovedKeys});
 		players[i]->acknowledgeBestiaryDirty(Player::BestiaryDirtySnapshot{
 		    save.bestiarySnapshotId, save.snapshotModifiedBestiaryRaceIds});
+		Stash::acknowledgeSaved(*players[i], save.supplyStashRevision);
 	}
 	return AtomicSaveResult::Committed;
+}
+
+SaveManager::DeliverySaveResult SaveManager::queuePlayerDelivery(const std::vector<Player*>& players)
+{
+	if (players.empty() || !canSavePlayersSync(players)) {
+		return DeliverySaveResult::Failed;
+	}
+	std::vector<PendingPlayerFlush> snapshots;
+	snapshots.reserve(players.size());
+	for (Player* player : players) {
+		auto save = IOLoginData::buildPlayerSave(player);
+		if (!save) {
+			return DeliverySaveResult::Failed;
+		}
+		snapshots.push_back({player->getName(), std::move(*save), false, true});
+	}
+
+	DBTransaction transaction;
+	if (!transaction.begin()) {
+		return DeliverySaveResult::Failed;
+	}
+	for (size_t index = 0; index < players.size(); ++index) {
+		if (!writePendingFlushRows(players[index]->getGUID(), snapshots[index].save)) {
+			return DeliverySaveResult::Failed;
+		}
+	}
+	if (!transaction.commit()) {
+		if (!Database::getInstance().lastFailureIndeterminate()) {
+			return DeliverySaveResult::Failed;
+		}
+		// No player snapshot can be overwritten until the batch outcome is known.
+		for (size_t index = 0; index < players.size(); ++index) {
+			const auto guid = players[index]->getGUID();
+			preserveRejectedSnapshot(guid, std::move(snapshots[index].save));
+			quarantinePlayer(guid, "mailbox-wal", true);
+		}
+		return DeliverySaveResult::Indeterminate;
+	}
+
+	for (size_t index = 0; index < players.size(); ++index) {
+		const auto guid = players[index]->getGUID();
+		flushInFlight.insert(guid);
+		dispatchPlayerFlush(guid, std::move(snapshots[index]));
+	}
+	return DeliverySaveResult::Queued;
 }
 
 void SaveManager::drainPlayerFlushAsync(uint32_t guid, std::function<void(bool)> callback)
@@ -416,7 +468,8 @@ void SaveManager::drainPlayerFlushAsync(uint32_t guid, std::function<void(bool)>
 
 bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = false */)
 {
-	if (!player || !g_dispatcher.isDispatcherThread() || hasFailedRecovery(player->getGUID())) {
+	if (!player || !g_dispatcher.isDispatcherThread() || Stash::isMutating(*player) ||
+	    Database::getInstance().isInTransaction() || hasFailedRecovery(player->getGUID())) {
 		return false;
 	}
 	const uint32_t guid = player->getGUID();
@@ -435,6 +488,7 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 		const bool trackNext = oldTracked || trackSaveAll ||
 		    (active != activeFlushes.end() && active->second.trackedBySaveAll);
 		if (old != pendingFlushes.end() && old->second.save.queries == save->queries) {
+			old->second.save.supplyStashRevision = save->supplyStashRevision;
 			if (trackNext && !oldTracked) {
 				old->second.trackedBySaveAll = true;
 				beginTrackedFlush();
@@ -556,6 +610,7 @@ void SaveManager::acknowledgePlayerSave(uint32_t guid, const IOLoginData::Player
 			save.bestiarySnapshotId,
 			save.snapshotModifiedBestiaryRaceIds
 		});
+		Stash::acknowledgeSaved(*player, save.supplyStashRevision);
 	}
 }
 
@@ -574,16 +629,15 @@ void SaveManager::completeTrackedFlush() noexcept
 		return;
 	}
 	if (prev == 1) {
+		if (currentCyclePeriodic) {
+			periodicSaveOutcome = cycleFailures == 0;
+		}
 		saving.store(false, std::memory_order_release);
 		LOG_INFO(fmt::format("[SaveManager] cycle_flush_complete status={} elapsed_ms={} snapshot_us={} wal_us={} failures={}",
 		    cycleFailures ? "partial" : "complete", std::chrono::duration_cast<std::chrono::milliseconds>(
 		    std::chrono::steady_clock::now() - cycleStarted).count(), cycleSnapshotUs, cycleWalUs, cycleFailures));
 		if (std::exchange(followupSaveRequested, false) && g_game.getGameState() != GAME_STATE_SHUTDOWN) {
-			g_dispatcher.addTask([this] {
-				followupPlayersOnly = true;
-				saveAll("coalesced-manual");
-				followupPlayersOnly = false;
-			});
+			g_dispatcher.addTask([this] { saveAll("coalesced-manual"); });
 		}
 	}
 }
@@ -625,6 +679,16 @@ void SaveManager::preserveRejectedSnapshot(uint32_t guid, IOLoginData::PlayerSav
 
 bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
 {
+	if (Database::getInstance().isInTransaction()) {
+		LOG_ERROR(fmt::format("[SaveManager] guid={} WAL write refused: database already in a transaction.", guid));
+		return false;
+	}
+	DBTransaction transaction;
+	return transaction.begin() && writePendingFlushRows(guid, save) && transaction.commit();
+}
+
+bool SaveManager::writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
+{
 	const auto walStart = std::chrono::steady_clock::now();
 	struct WalTimer {
 		uint64_t& elapsed;
@@ -635,11 +699,6 @@ bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSna
 		return false;
 	}
 	Database& db = Database::getInstance();
-	if (db.isInTransaction()) {
-		// START TRANSACTION would implicitly commit the caller's open transaction.
-		LOG_ERROR(fmt::format("[SaveManager] guid={} WAL write refused: database already in a transaction.", guid));
-		return false;
-	}
 	std::string fingerprint;
 	for (const auto& query : save.queries) {
 		fingerprint += std::to_string(query.size()) + ":" + query;
@@ -650,9 +709,7 @@ bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSna
 	save.walClearQuery = fmt::format(
 	    "DELETE w FROM `player_save_async_pending` w INNER JOIN `player_save_async_pending` h ON h.`guid`=w.`guid` "
 	    "AND h.`query_index`=0 AND h.`query_text`={} WHERE w.`guid`={}", header, guid);
-	DBTransaction transaction;
-	if (!transaction.begin() || !db.executeQuery(fmt::format(
-	    "DELETE FROM `player_save_async_pending` WHERE `guid`={}", guid))) {
+	if (!db.executeQuery(fmt::format("DELETE FROM `player_save_async_pending` WHERE `guid`={}", guid))) {
 		return false;
 	}
 	DBInsert insert("INSERT INTO `player_save_async_pending` (`guid`,`query_index`,`query_text`,`created_at`) VALUES ");
@@ -665,7 +722,7 @@ bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSna
 			return false;
 		}
 	}
-	return insert.execute() && transaction.commit();
+	return insert.execute();
 }
 
 bool SaveManager::normalizeLegacyOnlineTimeQuery(std::string& query)

@@ -20,6 +20,7 @@
 #include "matrixarea.h"
 #include "monster.h"
 #include "npc.h"
+#include "party.h"
 #include "player.h"
 #include "protocolstatus.h"
 #include "save_manager.h"
@@ -1119,14 +1120,24 @@ int32_t Lua::popCallback(lua_State* L) { return luaL_ref(L, LUA_REGISTRYINDEX); 
 // Metatables
 void Lua::setMetatable(lua_State* L, int32_t index, std::string_view name)
 {
+	const int userdataIndex = lua_absindex(L, index);
 	luaL_getmetatable(L, name.data());
-	lua_setmetatable(L, index - 1);
-	if (name == "Tile") {
-		if (Tile** userdata = static_cast<Tile**>(lua_touserdata(L, index))) {
+	lua_setmetatable(L, userdataIndex);
+	if (name == "Party") {
+		auto** userdata = static_cast<Party**>(lua_touserdata(L, userdataIndex));
+		if (userdata && *userdata) {
+			new (lua_newuserdatauv(L, sizeof(std::weak_ptr<Party>), 0))
+			    std::weak_ptr<Party>((*userdata)->weak_from_this());
+			luaL_getmetatable(L, "_tfs_party_lifetime");
+			lua_setmetatable(L, -2);
+			lua_setiuservalue(L, userdataIndex, 1);
+		}
+	} else if (name == "Tile") {
+		if (Tile** userdata = static_cast<Tile**>(lua_touserdata(L, userdataIndex))) {
 			if (*userdata) {
 				new (lua_newuserdatauv(L, sizeof(std::weak_ptr<Tile>), 0))
 				    std::weak_ptr<Tile>((*userdata)->weak_from_this());
-				lua_setiuservalue(L, index - 1, 1);
+				lua_setiuservalue(L, userdataIndex, 1);
 			}
 		}
 	}
@@ -1725,6 +1736,7 @@ void LuaScriptInterface::registerFunctions()
 
 	// saveServer()
 	lua_register(luaState, "saveServer", LuaScriptInterface::luaSaveServer);
+	lua_register(luaState, "getPeriodicSaveOutcome", LuaScriptInterface::luaGetPeriodicSaveOutcome);
 
 	// cleanMap()
 	lua_register(luaState, "cleanMap", LuaScriptInterface::luaCleanMap);
@@ -4722,7 +4734,26 @@ int LuaScriptInterface::luaSaveServer(lua_State* L)
 		return 1;
 	}
 	// Returns true only if a save cycle actually started (false while a previous async flush is still pending).
-	Lua::pushBoolean(L, g_game.saveGameState(false, lua_isstring(L, 1) ? Lua::getString(L, 1) : "manual", true));
+	const auto reason = lua_isstring(L, 1) ? Lua::getString(L, 1) : "manual";
+	const auto previousCycle = g_saveManager.getPeriodicSaveCycle();
+	const bool accepted = g_game.saveGameState(false, reason, true);
+	Lua::pushBoolean(L, accepted);
+	const auto cycle = g_saveManager.getPeriodicSaveCycle();
+	if (accepted && reason == "periodic" && cycle != previousCycle) {
+		lua_pushinteger(L, static_cast<lua_Integer>(cycle));
+		return 2;
+	}
+	return 1;
+}
+
+int LuaScriptInterface::luaGetPeriodicSaveOutcome(lua_State* L)
+{
+	const auto outcome = g_saveManager.getPeriodicSaveOutcome(Lua::getInteger<uint64_t>(L, 1, 0));
+	if (outcome.has_value()) {
+		Lua::pushBoolean(L, *outcome);
+	} else {
+		lua_pushnil(L);
+	}
 	return 1;
 }
 
@@ -4853,6 +4884,7 @@ int LuaScriptInterface::luaConfigManagerGetFloat(lua_State* L)
 const luaL_Reg LuaScriptInterface::luaDatabaseTable[] = {
     {"query", LuaScriptInterface::luaDatabaseExecute},
     {"asyncQuery", LuaScriptInterface::luaDatabaseAsyncExecute},
+    {"flushAsyncTasks", LuaScriptInterface::luaDatabaseFlushAsyncTasks},
     {"storeQuery", LuaScriptInterface::luaDatabaseStoreQuery},
     {"asyncStoreQuery", LuaScriptInterface::luaDatabaseAsyncStoreQuery},
     {"escapeString", LuaScriptInterface::luaDatabaseEscapeString},
@@ -4904,10 +4936,24 @@ int LuaScriptInterface::luaDatabaseAsyncExecute(lua_State* L)
 	// The worker is not running, so the callback that owns this reference will never
 	// run. Release it here or it — and everything the referenced closure keeps alive —
 	// stays in the registry until shutdown.
-	if (!g_databaseTasks.addTask(Lua::getString(L, -1), callback) && callbackRef != LUA_NOREF) {
+	const bool accepted = g_databaseTasks.addTask(Lua::getString(L, -1), callback);
+	if (!accepted && callbackRef != LUA_NOREF) {
 		luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
 	}
-	return 0;
+	Lua::pushBoolean(L, accepted);
+	return 1;
+}
+
+int LuaScriptInterface::luaDatabaseFlushAsyncTasks(lua_State* L)
+{
+	// db.flushAsyncTasks()
+	if (Database::getInstance().isInTransaction()) {
+		Lua::pushBoolean(L, false);
+		return 1;
+	}
+	g_databaseTasks.flush();
+	Lua::pushBoolean(L, true);
+	return 1;
 }
 
 int LuaScriptInterface::luaDatabaseStoreQuery(lua_State* L)

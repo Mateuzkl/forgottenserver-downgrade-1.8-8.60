@@ -265,11 +265,12 @@ int luaHouseSetOwnerGuid(lua_State* L)
 
 int luaHousePurchaseGuildhall(lua_State* L)
 {
-	// house:purchaseGuildhall(player, price)
+	// house:purchaseGuildhall(player, price, receipt)
 	House* house = getSharedUserdata<House>(L, 1);
 	Player* buyer = getUserdata<Player>(L, 2);
 	const auto price = getInteger<uint64_t>(L, 3);
-	const auto result = house ? house->purchaseGuildhall(buyer, price) : House::GuildhallPurchase::Failed;
+	Item* receipt = isType<Item>(L, 4) ? getUserdata<Item>(L, 4) : nullptr;
+	const auto result = house ? house->purchaseGuildhall(buyer, price, receipt) : House::GuildhallPurchase::Failed;
 	switch (result) {
 		case House::GuildhallPurchase::GuildBank:
 			lua_pushliteral(L, "guild bank");

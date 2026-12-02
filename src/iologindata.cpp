@@ -13,6 +13,7 @@
 #include "inbox.h"
 #include "player.h"
 #include "save_manager.h"
+#include "stash.h"
 #include "vocation.h"
 #include "logger.h"
 #include "tools.h"
@@ -1195,7 +1196,7 @@ bool IOLoginData::addRewardItems(uint32_t playerId, const ItemBlockList& itemLis
 
 std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Player* player)
 {
-	if (!player) {
+	if (!player || Stash::isMutating(*player)) {
 		return std::nullopt;
 	}
 
@@ -1207,7 +1208,7 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 	std::vector<std::string> queries;
 	try {
 		QueryCaptureScope capture{queries};
-		if (!savePlayerQueries(player, bestiarySnapshot)) {
+		if (!savePlayerQueries(player, bestiarySnapshot) || !Stash::captureSave(*player)) {
 			return std::nullopt;
 		}
 	} catch (const std::exception& e) {
@@ -1222,7 +1223,8 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 		storageSnapshot.removedKeys,
 		bestiarySnapshot.snapshotId,
 		bestiarySnapshot.modifiedRaceIds,
-		{} // walClearQuery is assigned when the SaveManager records this generation.
+		{}, // walClearQuery is assigned when the SaveManager records this generation.
+		player->supplyStashRevision
 	};
 }
 
@@ -1260,7 +1262,10 @@ IOLoginData::FlushResult IOLoginData::flushPlayerSaveChecked(const PlayerSaveSna
 			return FlushResult::Failed;
 		}
 		// Never retry a lost COMMIT acknowledgement on the worker.
-		return transaction.commit() ? FlushResult::Committed : FlushResult::Indeterminate;
+		if (transaction.commit()) {
+			return FlushResult::Committed;
+		}
+		return db.lastFailureIndeterminate() ? FlushResult::Indeterminate : FlushResult::Failed;
 	}
 	return FlushResult::Failed;
 }
@@ -1283,6 +1288,7 @@ bool IOLoginData::savePlayer(Player* player)
 			queries->bestiarySnapshotId,
 			queries->snapshotModifiedBestiaryRaceIds
 		});
+		Stash::acknowledgeSaved(*player, queries->supplyStashRevision);
 	}
 	return success;
 }
@@ -1604,6 +1610,12 @@ bool IOLoginData::savePlayerQueries(Player* player, const Player::BestiaryDirtyS
 
 				bool first = true;
 				for (const uint32_t key : removedStorageKeys) {
+					// Lunar Ascension Orbs are exclusively persisted via atomic SQL transactions
+					// (Store purchase and Weapon Proficiency maximise). Never overwrite or delete
+					// this key from asynchronous/periodic player save snapshots.
+					if (key == STORAGE_LUNAR_ASCENSION_ORBS) {
+						continue;
+					}
 					if (!first) {
 						deleteQuery << ',';
 					}
@@ -1612,7 +1624,7 @@ bool IOLoginData::savePlayerQueries(Player* player, const Player::BestiaryDirtyS
 				}
 				deleteQuery << ')';
 
-				if (!db.executeQuery(deleteQuery.str())) {
+				if (!first && !db.executeQuery(deleteQuery.str())) {
 					return false;
 				}
 			}
@@ -1623,7 +1635,11 @@ bool IOLoginData::savePlayerQueries(Player* player, const Player::BestiaryDirtyS
 				storageQuery.upsert(std::vector<std::string>{"value"});
 
 				const auto& storageMap = player->getStorageMap();
+				bool hasRows = false;
 				for (const uint32_t key : modifiedStorageKeys) {
+					if (key == STORAGE_LUNAR_ASCENSION_ORBS) {
+						continue;
+					}
 					const auto it = storageMap.find(key);
 					if (it == storageMap.end()) {
 						continue;
@@ -1632,9 +1648,10 @@ bool IOLoginData::savePlayerQueries(Player* player, const Player::BestiaryDirtyS
 					if (!storageQuery.addRow(fmt::format("{:d}, {:d}, {:d}", playerId, key, it->second))) {
 						return false;
 					}
+					hasRows = true;
 				}
 
-				if (!storageQuery.execute()) {
+				if (hasRows && !storageQuery.execute()) {
 					return false;
 				}
 			}
@@ -1765,6 +1782,95 @@ bool IOLoginData::savePlayerDailyRewardStorages(Player* player)
 	}
 	player->acknowledgeStorageDirty(acknowledgedSnapshot);
 	return true;
+}
+
+IOLoginData::LunarOrbConsumeResult IOLoginData::consumeLunarAscensionOrbForProficiency(
+    uint32_t playerGuid, uint16_t itemId, uint32_t experience, std::string_view perks, std::string_view modifiers)
+{
+	LunarOrbConsumeResult outcome;
+	if (playerGuid == 0 || itemId == 0) {
+		return outcome;
+	}
+
+	Database& db = Database::getInstance();
+	if (db.isInTransaction()) {
+		LOG_ERROR("[IOLoginData::consumeLunarAscensionOrbForProficiency] Refused nested transaction.");
+		return outcome;
+	}
+
+	const std::string escapedPerks = db.escapeString(perks);
+	const std::string escapedModifiers = db.escapeString(modifiers);
+
+	for (uint8_t attempt = 1; attempt <= DBTransaction::TRANSACTION_MAX_ATTEMPTS; ++attempt) {
+		DBTransaction transaction;
+		if (!transaction.begin()) {
+			return outcome;
+		}
+
+		bool retryable = false;
+		outcome = {};
+
+		auto balanceRow = db.storeQuery(fmt::format(
+		    "SELECT `value` FROM `player_storage` WHERE `player_id` = {:d} AND `key` = {:d} FOR UPDATE",
+		    playerGuid, STORAGE_LUNAR_ASCENSION_ORBS));
+		if (!balanceRow && db.getLastErrno() != 0) {
+			retryable = db.lastQueryWasDeadlock();
+		} else {
+			const int64_t currentBalance =
+			    balanceRow ? std::max<int64_t>(0, balanceRow->getNumber<int64_t>("value")) : 0;
+			outcome.balance = currentBalance;
+
+			if (currentBalance < 1) {
+				outcome.status = LunarOrbConsumeStatus::InsufficientOrbs;
+			} else if (!db.executeQuery(fmt::format(
+			               "UPDATE `player_storage` SET `value` = `value` - 1 "
+			               "WHERE `player_id` = {:d} AND `key` = {:d} AND `value` >= 1",
+			               playerGuid, STORAGE_LUNAR_ASCENSION_ORBS)) ||
+			           db.getAffectedRows() != 1) {
+				retryable = db.lastQueryWasDeadlock();
+				if (!retryable && db.getLastErrno() == 0) {
+					outcome.status = LunarOrbConsumeStatus::InsufficientOrbs;
+					outcome.balance = 0;
+				}
+			} else if (!db.executeQuery(fmt::format(
+			               "INSERT INTO `player_weapon_proficiency` "
+			               "(`player_id`, `item_id`, `experience`, `perks`, `modifiers`) "
+			               "VALUES ({:d}, {:d}, {:d}, {:s}, {:s}) "
+			               "ON DUPLICATE KEY UPDATE `experience` = VALUES(`experience`), "
+			               "`perks` = VALUES(`perks`), `modifiers` = VALUES(`modifiers`)",
+			               playerGuid, itemId, experience, escapedPerks, escapedModifiers))) {
+				retryable = db.lastQueryWasDeadlock();
+			} else {
+				if (transaction.commit()) {
+					outcome.status = LunarOrbConsumeStatus::Committed;
+					outcome.balance = currentBalance - 1;
+					return outcome;
+				}
+				if (db.lastQueryWasDeadlock() && attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS) {
+					LOG_WARN(fmt::format(
+					    "[IOLoginData::consumeLunarAscensionOrbForProficiency] Commit deadlock, retrying ({}/{})",
+					    attempt, DBTransaction::TRANSACTION_MAX_ATTEMPTS));
+					continue;
+				}
+				outcome.status = LunarOrbConsumeStatus::Indeterminate;
+				return outcome;
+			}
+		}
+
+		if (!transaction.rollback()) {
+			outcome.status = LunarOrbConsumeStatus::Indeterminate;
+			return outcome;
+		}
+		if (retryable && attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS) {
+			LOG_WARN(fmt::format(
+			    "[IOLoginData::consumeLunarAscensionOrbForProficiency] Deadlock/lock timeout, retrying ({}/{})",
+			    attempt, DBTransaction::TRANSACTION_MAX_ATTEMPTS));
+			continue;
+		}
+		return outcome;
+	}
+
+	return outcome;
 }
 
 bool IOLoginData::loadAutoLootConfig(Player* player)

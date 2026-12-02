@@ -364,7 +364,8 @@ TEST_CASE(save_system_audit_database_regressions)
 		// Non-mandatory saveAll must report that no cycle started while a flush is pending.
 		CHECK(!g_saveManager.saveAll("manual", false));
 		CHECK(g_saveManager.isPlayerPersistenceBusy(999999));
-		g_saveManager.saveAll("shutdown", true);
+		CHECK(g_saveManager.saveAll("shutdown", true));
+		CHECK(g_saveManager.isPlayerPersistenceBusy(999999));
 		SaveManagerTestAccess::clearStuckSaveCycle(g_saveManager, 999999);
 
 		CHECK(queryNumber(fmt::format("SELECT `value` AS value FROM `account_storage` WHERE `account_id`={} AND `key`=501", ACCOUNT_DATA_A)) == 111);
@@ -444,10 +445,11 @@ TEST_CASE(save_system_audit_database_regressions)
 			recovered.recoverPendingFlushes();
 			CHECK(!recovered.hasFailedRecovery(PLAYER_A));
 			CHECK(queryNumber(fmt::format("SELECT `balance` AS value FROM `players` WHERE `id`={}", PLAYER_A)) == 99999);
-			// Second recovery run is a no-op (idempotent).
+			// Recovery must not restore stale values over a newer committed balance.
+			execSql(fmt::format("UPDATE `players` SET `balance`=12345 WHERE `id`={}", PLAYER_A));
 			recovered.recoverPendingFlushes();
 			CHECK(!recovered.hasFailedRecovery(PLAYER_A));
-			CHECK(queryNumber(fmt::format("SELECT `balance` AS value FROM `players` WHERE `id`={}", PLAYER_A)) == 99999);
+			CHECK(queryNumber(fmt::format("SELECT `balance` AS value FROM `players` WHERE `id`={}", PLAYER_A)) == 12345);
 			CHECK(queryNumber(fmt::format("SELECT COUNT(*) AS value FROM `player_save_async_pending` WHERE `guid`={}", PLAYER_A)) == 0);
 		});
 	}

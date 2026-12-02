@@ -345,6 +345,7 @@ public:
 		}
 
 		if (!Database::getInstance().commit()) {
+			state = STATE_NO_START; // Database::commit closes or rolls back the original context.
 			return false;
 		}
 

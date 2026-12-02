@@ -4,17 +4,33 @@ local config = {
 
 local SAVE_RETRY_MAX, SAVE_RETRY_DELAY = 10, 30000
 
-local function RetryServerSave(attempt)
-    addEvent(function()
-        if saveServer("periodic") then
-            print(string.format("[ServerSave] retry %d succeeded.", attempt))
-        elseif attempt < SAVE_RETRY_MAX then
-            print(string.format("[ServerSave] retry %d failed.", attempt))
-            RetryServerSave(attempt + 1)
+local function AttemptServerSave(attempt)
+    local function retry()
+        if attempt < SAVE_RETRY_MAX then
+            print(string.format("[ServerSave] attempt %d incomplete; retrying.", attempt + 1))
+            addEvent(AttemptServerSave, SAVE_RETRY_DELAY, attempt + 1)
         else
             print("[ServerSave] giving up after " .. SAVE_RETRY_MAX .. " retries.")
         end
-    end, SAVE_RETRY_DELAY)
+    end
+
+    local accepted, cycle = saveServer("periodic")
+    if not accepted or not cycle then
+        retry()
+        return
+    end
+
+    local function checkOutcome()
+        local completed = getPeriodicSaveOutcome(cycle)
+        if completed == nil then
+            addEvent(checkOutcome, 1000)
+        elseif completed then
+            print(string.format("[ServerSave] attempt %d completed.", attempt + 1))
+        else
+            retry()
+        end
+    end
+    checkOutcome()
 end
 
 local function ServerSave()
@@ -29,10 +45,7 @@ local function ServerSave()
         if closeAtServerSave then
             Game.setGameState(GAME_STATE_CLOSED)
         else
-            if not saveServer("periodic") then
-                print("[ServerSave] saveServer() failed; will retry.")
-                RetryServerSave(1)
-            end
+            AttemptServerSave(0)
         end
 
         if configManager.getBoolean(configKeys.SERVER_SAVE_CLEAN_MAP) then

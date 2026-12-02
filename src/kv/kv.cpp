@@ -199,7 +199,7 @@ void KVStore::flush() {
 		std::scoped_lock lock(mutex_);
 		for (const auto &[k, v] : snapshot) {
 			auto it = store_.find(k);
-			if (it != store_.end() && it->second.first == v) {
+			if (it != store_.end() && it->second.first.isDeleted() == v.isDeleted() && it->second.first == v) {
 				lruQueue_.erase(it->second.second);
 				store_.erase(it);
 			}
@@ -212,7 +212,7 @@ void KVStore::flush() {
 		std::erase_if(pendingEvictions_, [&savedByKey](const auto &pending) {
 			auto range = savedByKey.equal_range(std::string_view{pending.first});
 			for (auto it = range.first; it != range.second; ++it) {
-				if (*it->second == pending.second) {
+				if (it->second->isDeleted() == pending.second.isDeleted() && *it->second == pending.second) {
 					return true;
 				}
 			}

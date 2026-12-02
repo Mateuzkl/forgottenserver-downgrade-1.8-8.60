@@ -240,12 +240,62 @@ bool IOGuild::isBankBalanceBlocked(uint32_t guildId)
 	return blockedGuildBanks.contains(guildId);
 }
 
-void Guild::refreshBankBalance()
+uint64_t Guild::getBankBalance() const
+{
+	if (!bankBalance) {
+		refreshBankBalance();
+	}
+	return bankBalance.value_or(0);
+}
+
+void Guild::refreshBankBalance() const
 {
 	if (DBResult_ptr result = Database::getInstance().storeQuery(
 	        fmt::format("SELECT `balance` FROM `guilds` WHERE `id` = {:d}", id))) {
 		bankBalance = result->getNumber<uint64_t>("balance");
+	} else {
+		bankBalance.reset();
 	}
+}
+
+bool Guild::transferLeadership(Player& leader, uint32_t targetGuid)
+{
+	const auto leaderGuid = leader.getGUID();
+	const auto leaderRank = getRankByLevel(3);
+	const auto viceRank = getRankByLevel(2);
+	if (leaderGuid != ownerGUID || leader.getGuild().get() != this || targetGuid == 0 ||
+	    targetGuid == leaderGuid || !leaderRank || !viceRank) {
+		return false;
+	}
+
+	auto& db = Database::getInstance();
+	const auto saved = g_saveManager.savePlayersAtomic({}, [&] {
+		return db.executeQuery(fmt::format("UPDATE `guilds` SET `ownerid` = {} WHERE `id` = {} AND `ownerid` = {}",
+		                                   targetGuid, id, leaderGuid)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format(
+		           "UPDATE `guild_membership` SET `rank_id` = {} WHERE `guild_id` = {} AND `player_id` = {} AND `rank_id` = {}",
+		           viceRank->id, id, leaderGuid, leaderRank->id)) &&
+		       db.getAffectedRows() == 1 &&
+		       db.executeQuery(fmt::format(
+		           "UPDATE `guild_membership` SET `rank_id` = {} WHERE `guild_id` = {} AND `player_id` = {} AND `rank_id` <> {}",
+		           leaderRank->id, id, targetGuid, leaderRank->id)) &&
+		       db.getAffectedRows() == 1;
+	});
+	if (saved == SaveManager::AtomicSaveResult::Indeterminate) {
+		g_saveManager.quarantinePlayer(leaderGuid, "guild-leadership", true);
+		g_saveManager.quarantinePlayer(targetGuid, "guild-leadership", true);
+	}
+	if (saved != SaveManager::AtomicSaveResult::Committed) {
+		return false;
+	}
+
+	ownerGUID = targetGuid;
+	leader.setGuildRank(viceRank);
+	if (const auto target = g_game.getPlayerByGUID(targetGuid); target && target->getGuild().get() == this) {
+		target->setGuildRank(leaderRank);
+	}
+	return true;
 }
 
 bool Guild::addBankBalance(uint64_t amount)
@@ -262,8 +312,9 @@ bool Guild::addBankBalance(uint64_t amount)
 		}
 		return false;
 	}
+	const bool applied = db.getAffectedRows() == 1;
 	refreshBankBalance();
-	return true;
+	return applied;
 }
 
 bool Guild::removeBankBalance(uint64_t amount)
@@ -298,6 +349,7 @@ bool Guild::depositFromPlayer(Player* player, uint64_t amount)
 	player->setBankBalance(playerBalance - amount);
 	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
 		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, id)) &&
+		       db.getAffectedRows() == 1 &&
 		       db.executeQuery(fmt::format(
 		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `category`, `balance`, `time`) "
 		           "VALUES ({}, {}, 'DEPOSIT', 'CONTRIBUTION', {}, {})",
@@ -330,11 +382,15 @@ bool Guild::depositCashFromPlayer(Player* player, uint64_t amount)
 	if (!g_game.removeMoney(player, amount, 0, &cashMoves, &change)) {
 		return false;
 	}
+	if (change > std::numeric_limits<uint64_t>::max() - playerBalance) {
+		return false;
+	}
 	if (change != 0) {
 		player->setBankBalance(playerBalance + change);
 	}
 	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
 		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, id)) &&
+		       db.getAffectedRows() == 1 &&
 		       db.executeQuery(fmt::format(
 		           "INSERT INTO `guild_transactions` (`guild_id`, `player_associated`, `type`, `category`, `balance`, `time`) "
 		           "VALUES ({}, {}, 'DEPOSIT', 'CONTRIBUTION', {}, {})",
@@ -363,6 +419,9 @@ bool Guild::withdrawToPlayer(Player* player, uint64_t amount, uint32_t actorGuid
 
 	Database& db = Database::getInstance();
 	const uint64_t playerBalance = player->getBankBalance();
+	if (amount > std::numeric_limits<uint64_t>::max() - playerBalance) {
+		return false;
+	}
 	player->setBankBalance(playerBalance + amount);
 	const auto result = g_saveManager.savePlayersAtomic({player}, [&] {
 		return db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {} AND `balance` >= {}",
@@ -437,6 +496,7 @@ bool Guild::transferBankBalanceTo(Guild& target, uint64_t amount, uint32_t playe
 		                                   amount, id, amount)) &&
 		       db.getAffectedRows() == 1 &&
 		       db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` + {} WHERE `id` = {}", amount, target.id)) &&
+		       db.getAffectedRows() == 1 &&
 		       db.executeQuery(fmt::format(
 		           "INSERT INTO `guild_transactions` (`guild_id`, `guild_associated`, `player_associated`, `type`, `balance`, `time`) "
 		           "VALUES ({}, {}, {}, 'WITHDRAW', {}, {}), ({}, {}, {}, 'DEPOSIT', {}, {})",
@@ -739,10 +799,6 @@ void IOGuild::guildBalance(Player* player, const std::string& param)
 		return;
 	}
 
-	if (isBankBalanceBlocked(guild->getId())) {
-		player->sendChannelMessage("", "The guild bank is temporarily unavailable.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
-		return;
-	}
 	std::vector<std::string_view> t = explodeString(param, " ");
 	if (t.empty()) {
 		player->sendChannelMessage("", "Invalid param.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
@@ -758,7 +814,11 @@ void IOGuild::guildBalance(Player* player, const std::string& param)
 			return;
 		}
 		
-		uint64_t amount = parseUint64OrZero(t[1]);
+		const uint64_t amount = parseUint64OrZero(t[1]);
+		if (amount == 0) {
+			player->sendChannelMessage("", "Invalid amount.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
+			return;
+		}
 		if (player->getBankBalance() < amount) {
 			player->sendChannelMessage("", "You do not have enough money in your bank account.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 			return;
@@ -771,7 +831,8 @@ void IOGuild::guildBalance(Player* player, const std::string& param)
 		player->sendChannelMessage("", fmt::format("You have donated {:d} gold to the guild balance.", amount), TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 		
 	} else if (action == "pick") {
-		if (player->getGuildRank()->level < 3) {
+		const auto rank = player->getGuildRank();
+		if (!rank || rank->level < 3) {
 			player->sendChannelMessage("", "Only leader can pick money.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 			return;
 		}
@@ -781,12 +842,11 @@ void IOGuild::guildBalance(Player* player, const std::string& param)
 			return;
 		}
 		
-		uint64_t amount = parseUint64OrZero(t[1]);
-		if (guild->getBankBalance() < amount) {
-			player->sendChannelMessage("", "The guild does not have enough money.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
+		const uint64_t amount = parseUint64OrZero(t[1]);
+		if (amount == 0) {
+			player->sendChannelMessage("", "Invalid amount.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 			return;
 		}
-
 		if (!guild->withdrawToPlayer(player, amount)) {
 			player->sendChannelMessage("", "The guild bank is temporarily unavailable.", TALKTYPE_CHANNEL_R1, CHANNEL_GUILD);
 			return;

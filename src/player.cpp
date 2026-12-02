@@ -3653,8 +3653,8 @@ void Player::onThink(uint32_t interval)
 			if (item->decayImbuements(hasCondition(CONDITION_INFIGHT))) {
 				imbuementDecayed = true;
 			}
-			sendSkills();
-			sendStats();
+			// A timer tick does not change bonuses. Expiration already calls
+			// removeImbuementEffect(), which sends the changed skills and stats.
 		}
 	}
 	if (imbuementDecayed) {
@@ -5048,24 +5048,56 @@ ReturnValue Player::queryMaxCount(int32_t index, const Thing& thing, uint32_t co
 	}
 
 	if (index == INDEX_WHEREEVER) {
+		const Item* activeTradeItem = tradeItem.lock().get();
+		const Container* activeTradeContainer = activeTradeItem ? activeTradeItem->getContainer() : nullptr;
+		auto isExcludedByTrade = [activeTradeItem, activeTradeContainer](const Item* candidate) {
+			if (!activeTradeItem || !candidate) {
+				return false;
+			}
+			return candidate == activeTradeItem ||
+			       (activeTradeContainer && activeTradeContainer->isHoldingItem(candidate));
+		};
+
 		uint32_t n = 0;
+		const uint32_t probeCount = item->isStackable()
+		                                ? std::min<uint32_t>(std::max<uint32_t>(1, count), item->getStackSize())
+		                                : 1;
 		for (int32_t slotIndex = CONST_SLOT_FIRST; slotIndex <= CONST_SLOT_LAST; ++slotIndex) {
 			Item* inventoryItem = inventory[slotIndex].get();
 			if (inventoryItem) {
+				if (inventoryItem == item || isExcludedByTrade(inventoryItem)) {
+					continue;
+				}
 				if (Container* subContainer = inventoryItem->getContainer()) {
 					if (subContainer->getWeaponType() != WEAPON_QUIVER || item->getWeaponType() == WEAPON_AMMO) {
 						uint32_t queryCount = 0;
-						subContainer->queryMaxCount(INDEX_WHEREEVER, *item, item->getItemCount(), queryCount, flags);
+						subContainer->queryMaxCount(INDEX_WHEREEVER, *item, probeCount, queryCount, flags);
+						if (activeTradeItem && activeTradeItem->getParent() == subContainer &&
+						    activeTradeItem->isStackable() && activeTradeItem->equals(item) &&
+						    activeTradeItem->getItemCount() < activeTradeItem->getStackSize()) {
+							const uint32_t excludedRemainder =
+							    activeTradeItem->getStackSize() - activeTradeItem->getItemCount();
+							queryCount = queryCount > excludedRemainder ? queryCount - excludedRemainder : 0;
+						}
 						n += queryCount;
 
 						// iterate through all items, including sub-containers (deep search)
 						for (ContainerIterator it = subContainer->iterator(); it.hasNext(); it.advance()) {
 							auto containerItem = *it;
+							if (isExcludedByTrade(containerItem.get())) {
+								continue;
+							}
 							if (Container* tmpContainer = containerItem->getContainer()) {
 								if (tmpContainer->getWeaponType() != WEAPON_QUIVER || item->getWeaponType() == WEAPON_AMMO) {
 									queryCount = 0;
-									tmpContainer->queryMaxCount(INDEX_WHEREEVER, *item, item->getItemCount(), queryCount,
-									                            flags);
+									tmpContainer->queryMaxCount(INDEX_WHEREEVER, *item, probeCount, queryCount, flags);
+									if (activeTradeItem && activeTradeItem->getParent() == tmpContainer &&
+									    activeTradeItem->isStackable() && activeTradeItem->equals(item) &&
+									    activeTradeItem->getItemCount() < activeTradeItem->getStackSize()) {
+										const uint32_t excludedRemainder =
+										    activeTradeItem->getStackSize() - activeTradeItem->getItemCount();
+										queryCount = queryCount > excludedRemainder ? queryCount - excludedRemainder : 0;
+									}
 									n += queryCount;
 								}
 							}
@@ -5079,7 +5111,7 @@ ReturnValue Player::queryMaxCount(int32_t index, const Thing& thing, uint32_t co
 						n += remainder;
 					}
 				}
-			} else if (queryAdd(slotIndex, *item, item->getItemCount(), flags) == RETURNVALUE_NOERROR) { // empty slot
+			} else if (queryAdd(slotIndex, *item, probeCount, flags) == RETURNVALUE_NOERROR) { // empty slot
 				if (item->isStackable()) {
 					n += item->getStackSize();
 				} else {
@@ -5088,7 +5120,28 @@ ReturnValue Player::queryMaxCount(int32_t index, const Thing& thing, uint32_t co
 			}
 		}
 
+		const uint32_t slotRoomCount = n;
+		if (!hasBitSet(FLAG_NOLIMIT, flags)) {
+			if (hasFlag(PlayerFlag_CannotPickupItem)) {
+				n = 0;
+			} else if (!hasFlag(PlayerFlag_HasInfiniteCapacity) && item->getTopParent() != this) {
+				const uint32_t unitWeight =
+				    item->getContainer() != nullptr ? item->getWeight() : item->getBaseWeight();
+				if (unitWeight > 0) {
+					const uint32_t capLimit = getFreeCapacity() / unitWeight;
+					n = std::min(n, capLimit);
+				}
+			}
+		}
+
 		maxQueryCount = n;
+		if (maxQueryCount < count) {
+			if (slotRoomCount >= count) {
+				return RETURNVALUE_NOTENOUGHCAPACITY;
+			}
+			return RETURNVALUE_NOTENOUGHROOM;
+		}
+		return RETURNVALUE_NOERROR;
 	} else {
 		const Item* destItem = nullptr;
 
@@ -5218,6 +5271,9 @@ Cylinder* Player::queryDestination(int32_t& index, const Thing& thing, Item** de
 				}
 
 				for (const auto& tmpContainerItem : tmpContainer->getItemList()) {
+					if (tmpContainerItem.get() == tradeItem.lock().get()) {
+						continue;
+					}
 					if (Container* subContainer = tmpContainerItem->getContainer()) {
 						if (subContainer->getWeaponType() != WEAPON_QUIVER || item->getWeaponType() == WEAPON_AMMO) {
 							containers.push_back(subContainer);
@@ -5231,6 +5287,7 @@ Cylinder* Player::queryDestination(int32_t& index, const Thing& thing, Item** de
 			uint32_t n = 0;
 
 			for (const auto& tmpItem : tmpContainer->getItemList()) {
+				const uint32_t slotIndex = n++;
 				if (tmpItem.get() == tradeItem.lock().get()) {
 					continue;
 				}
@@ -5242,7 +5299,7 @@ Cylinder* Player::queryDestination(int32_t& index, const Thing& thing, Item** de
 				// try find an already existing item to stack with
 				if (tmpItem->getInstanceID() == destinationInstanceId && tmpItem->equalsIgnoringInstance(item) &&
 				    tmpItem->getItemCount() < tmpItem->getStackSize()) {
-					index = n;
+					index = slotIndex;
 					*destItem = tmpItem.get();
 					return tmpContainer;
 				}
@@ -5252,8 +5309,6 @@ Cylinder* Player::queryDestination(int32_t& index, const Thing& thing, Item** de
 						containers.push_back(subContainer);
 					}
 				}
-
-				n++;
 			}
 
 			if (n < tmpContainer->capacity() &&

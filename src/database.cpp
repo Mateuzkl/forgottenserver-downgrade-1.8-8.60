@@ -557,6 +557,10 @@ void Database::shutdown()
 bool Database::beginTransaction()
 {
 	ConnectionContext& ctx = getContext();
+	if (ctx.inTransaction || tlsQueryCapture) {
+		LOG_ERROR(">> Database: nested or captured transaction refused.");
+		return false;
+	}
 	ctx.lastErrno = 0;
 	ctx.lastIndeterminate = false;
 	const bool result = executeQuery("START TRANSACTION");
@@ -585,14 +589,13 @@ bool Database::rollback()
 	if (!result) {
 		ctx.lastErrno = mysql_errno(ctx.handle.get());
 		LOG_ERROR(fmt::format("[Error - mysql_rollback] Message: {}", mysql_error(ctx.handle.get())));
-		if (isLostConnectionError(ctx.lastErrno)) {
-			// Without a COMMIT the server discards the transaction when the session ends.
-			resetBrokenConnection(ctx);
-			return true;
-		}
+		// End any still-open transaction before this context can execute more
+		// statements. No COMMIT was sent on this rollback path.
+		resetBrokenConnection(ctx);
+		return true;
 	}
 	ctx.inTransaction = false;
-	return result;
+	return true;
 }
 
 bool Database::commit()
@@ -619,11 +622,15 @@ bool Database::commit()
 			// COMMIT may have been applied before the acknowledgement was lost.
 			ctx.lastIndeterminate = true;
 			resetBrokenConnection(ctx);
-			return false;
+		} else {
+			// A rejected COMMIT can leave the transaction open. Roll back
+			// before returning the context to Lua or another statement.
+			rollback();
 		}
+		return false;
 	}
 	ctx.inTransaction = false;
-	return result;
+	return true;
 }
 
 void Database::resetBrokenConnection(ConnectionContext& ctx) const
@@ -769,8 +776,9 @@ bool Database::executeQuery(std::string_view query)
 DBResult_ptr Database::storeQuery(std::string_view query)
 {
 	ConnectionContext& ctx = getContext();
-	if (!ensureConnected(ctx)) {
-		LOG_ERROR(">> Database: not initialized.");
+	if (ctx.connectionBroken || !ensureConnected(ctx)) {
+		ctx.lastErrno = CR_SERVER_GONE_ERROR;
+		LOG_ERROR(">> Database: read refused without a live connection.");
 		return nullptr;
 	}
 
