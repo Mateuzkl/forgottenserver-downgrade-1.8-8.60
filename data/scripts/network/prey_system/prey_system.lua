@@ -1541,6 +1541,32 @@ function nativeRequestHandler.onReceive(player, msg)
 end
 nativeRequestHandler:register()
 
+function PreySystem.grantPermanentSlot(player)
+	if isPreySlotUnlocked(player, PREY_PERMANENT_SLOT) then
+		return false, "This Prey slot is already unlocked."
+	end
+
+	local saved = db.query(string.format(
+		"INSERT INTO `player_storage` (`player_id`, `key`, `value`) VALUES (%d, %d, 1) "
+			.. "ON DUPLICATE KEY UPDATE `value` = 1",
+		player:getGuid(),
+		PREY_STORAGE_PERMANENT_SLOT
+	))
+	if not saved then
+		return false, "The Prey slot could not be unlocked."
+	end
+
+	player:setStorageValue(PREY_STORAGE_PERMANENT_SLOT, 1)
+	local refreshed, err = pcall(function()
+		initializeSlot(player, PREY_PERMANENT_SLOT)
+		sendFullPrey(player)
+	end)
+	if not refreshed and logger and logger.error then
+		logger.error("[PreySystem] Failed to refresh the permanent slot after delivery: " .. tostring(err))
+	end
+	return true
+end
+
 local function unlockPermanentPreySlot(player, slot)
 	if slot ~= PREY_PERMANENT_SLOT then
 		return sendError(player, "This slot cannot be purchased.")
@@ -1559,20 +1585,12 @@ local function unlockPermanentPreySlot(player, slot)
 		return sendError(player, "Failed to remove Tibia Coins.")
 	end
 
-	local saved = db.query(string.format(
-		"INSERT INTO `player_storage` (`player_id`, `key`, `value`) VALUES (%d, %d, 1) "
-			.. "ON DUPLICATE KEY UPDATE `value` = 1",
-		player:getGuid(),
-		PREY_STORAGE_PERMANENT_SLOT
-	))
-	if not saved then
+	local granted, err = PreySystem.grantPermanentSlot(player)
+	if not granted then
 		player:addTibiaCoins(PREY_PERMANENT_SLOT_COST)
-		return sendError(player, "The Prey slot could not be unlocked. Your Tibia Coins were refunded.")
+		return sendError(player, err .. " Your Tibia Coins were refunded.")
 	end
 
-	player:setStorageValue(PREY_STORAGE_PERMANENT_SLOT, 1)
-	initializeSlot(player, slot)
-	sendFullPrey(player)
 	player:sendTextMessage(MESSAGE_STATUS_DEFAULT, "Your third Prey slot is now permanently unlocked.")
 	return true
 end

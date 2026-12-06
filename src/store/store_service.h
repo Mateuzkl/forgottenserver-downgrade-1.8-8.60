@@ -68,6 +68,9 @@ public:
 	/// Clean up rate-limit state on player logout.
 	void clearRateLimit(uint32_t playerId);
 
+	/// Check if a player can see/purchase a specific offer type.
+	[[nodiscard]] bool isOfferAvailable(const Player& player, const StoreOffer& offer) const;
+
 	/// Purchase cooldown duration.
 	static constexpr auto PurchaseCooldown = std::chrono::seconds{2};
 	static constexpr auto TransferCooldown = std::chrono::seconds{2};
@@ -80,9 +83,6 @@ private:
 	// Narrow test seam for exercising the real item-delivery path without a
 	// database-backed purchase. Defined only by the Store regression test.
 	friend struct StoreServiceTestAccess;
-
-	/// Check if a player can see/purchase a specific offer type.
-	[[nodiscard]] bool isOfferAvailable(const Player& player, const StoreOffer& offer) const;
 
 	/// Deliver a purchased offer. Returns error message or empty on success.
 	[[nodiscard]] std::string deliverOffer(Player& player, const StoreOffer& offer,

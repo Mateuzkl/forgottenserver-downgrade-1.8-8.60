@@ -4734,6 +4734,9 @@ void ProtocolGame::sendStoreCatalog()
 		for (const auto& offer : cat.offers) {
 			bool visible = true;
 			switch (offer.type) {
+				case StoreOfferType::PermanentPreySlot:
+					visible = StoreService::getInstance().isOfferAvailable(*player, offer);
+					break;
 				case StoreOfferType::BountyKillBoost:
 					visible = taskBoardStoreClient && bountyEnabled;
 					break;
@@ -6305,8 +6308,7 @@ void ProtocolGame::sendCyclopediaStoreSummary()
 		msg.addByte(count);
 	}
 
-	constexpr uint32_t PERMANENT_PREY_SLOT_STORAGE = 780200;
-	const auto permanentPreySlot = player->getStorageValue(PERMANENT_PREY_SLOT_STORAGE);
+	const auto permanentPreySlot = player->getStorageValue(STORAGE_PERMANENT_PREY_SLOT);
 	msg.addByte(permanentPreySlot && permanentPreySlot.value() == 1 ? 1 : 0);
 	msg.addByte(static_cast<uint8_t>(std::min<uint64_t>(player->getPreyWildcards(), std::numeric_limits<uint8_t>::max())));
 	if (getVersion() >= 1521) {

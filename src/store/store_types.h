@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+inline constexpr uint32_t STORAGE_PERMANENT_PREY_SLOT = 780200;
+
 /// All offer types discovered from data/store/gamestore.xml.
 /// If the XML contains a type= value not in this enum, catalog loading will fail at startup.
 enum class StoreOfferType : uint8_t
@@ -33,6 +35,7 @@ enum class StoreOfferType : uint8_t
 	WeeklyKillBoost,
 	WeeklyReducedItems,
 	WeeklyTaskExpansion,
+	PermanentPreySlot,
 };
 
 /// Parse a type= string from XML to StoreOfferType.

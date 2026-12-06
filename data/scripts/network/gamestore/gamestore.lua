@@ -114,6 +114,17 @@ function StoreDeliverLuaOffer(player, offerType, value, displayId, extraName, ex
 		return BattlePassSystem.purchasePremium(player, true)
 	end
 
+	if offerType == "permanent_prey_slot" then
+		if not PreySystem or not PreySystem.grantPermanentSlot then
+			return "Prey System is not available."
+		end
+		local granted, err = PreySystem.grantPermanentSlot(player)
+		if not granted then
+			return err
+		end
+		return nil
+	end
+
 	-- Prey System wildcards
 	if offerType == "prey_wildcard" then
 		if not PreySystem or not PreySystem.addWildcards then

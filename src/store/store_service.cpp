@@ -138,6 +138,12 @@ bool StoreService::isOfferAvailable(const Player& player, const StoreOffer& offe
 	const bool astra = player.isAstraClient();
 	const bool taskBoardClient = astra || player.isFonticakClient();
 
+	if (offer.type == StoreOfferType::PermanentPreySlot) {
+		return taskBoardClient &&
+		       ConfigManager::getBoolean(ConfigManager::PREY_SYSTEM_ENABLED) &&
+		       player.getStorageValue(STORAGE_PERMANENT_PREY_SLOT) != 1;
+	}
+
 	// Task Board offers require corresponding systems + Astra/Fonticak client.
 	if (isTaskBoardOfferType(offer.type)) {
 		if (!taskBoardClient) {
@@ -428,6 +434,7 @@ std::string StoreService::deliverOffer(Player& player, const StoreOffer& offer,
 		// Types that must be delivered via Lua callback (subsystems only in Lua).
 		case StoreOfferType::BattlePass:
 		case StoreOfferType::PreyWildcard:
+		case StoreOfferType::PermanentPreySlot:
 		case StoreOfferType::BountyKillBoost:
 		case StoreOfferType::WeeklyKillBoost:
 		case StoreOfferType::WeeklyReducedItems:
