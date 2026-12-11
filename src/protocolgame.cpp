@@ -3566,7 +3566,7 @@ void ProtocolGame::sendCreatureSkull(const Creature* creature)
 
 void ProtocolGame::sendCreatureSquare(const Creature* creature, SquareColor_t color)
 {
-	if (!creature || color == SQ_COLOR_NONE || !canSee(creature)) {
+	if (!creature || !canSee(creature) || (color == SQ_COLOR_NONE && !creature->getPlayer())) {
 		return;
 	}
 
@@ -3579,7 +3579,7 @@ void ProtocolGame::sendCreatureSquare(const Creature* creature, SquareColor_t co
 	SmallNetworkMessage<6> msg;
 	msg.addByte(0x86);
 	msg.add<uint32_t>(creature->getID());
-	msg.addByte(color);
+	msg.addByte(color == SQ_COLOR_NONE ? 0xFF : color);
 	writeToOutputBuffer(msg.bytes());
 }
 
