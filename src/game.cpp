@@ -9531,7 +9531,7 @@ void Game::updateCreatureSquare(const Creature* creature)
 		}
 
 		const SquareColor_t color = player->getCreatureSquare(creature);
-		if (color != SQ_COLOR_NONE) {
+		if (color != SQ_COLOR_NONE || creature->getPlayer()) {
 			player->sendCreatureSquare(creature, color);
 		}
 	}
