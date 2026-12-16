@@ -758,8 +758,17 @@ inline constexpr const char* CreatureLifetimeMetatable = "_tfs_creature_lifetime
 
 struct CreatureLifetimeToken
 {
+	// Provenance check: the metatable alone does not prove the layout, since
+	// debug.setmetatable can attach it to any userdata. Scripts cannot write
+	// raw bytes into a userdata, so the exact size plus this value at offset 0
+	// can only come from bindCreatureLifetime.
+	static constexpr uint64_t Magic = 0x544653434c544b31ULL; // "TFSCLTK1"
+	uint64_t magic = Magic;
 	std::weak_ptr<Creature> ref;
 };
+
+// The token at `index` if it is a genuine CreatureLifetimeToken, else nullptr.
+CreatureLifetimeToken* toCreatureLifetimeToken(lua_State* L, int32_t index);
 
 void bindCreatureLifetime(lua_State* L, int32_t index, const Creature* creature);
 CreatureLifetimeToken* getCreatureLifetimeToken(lua_State* L, int32_t arg);

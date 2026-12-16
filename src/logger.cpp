@@ -565,7 +565,20 @@ private:
 	std::atomic<bool> consoleColors_{stdoutSupportsAnsiColors()};
 };
 
-static std::unique_ptr<Logger> loggerInstance;
+// Static destruction of the logger must also mark it uninitialized, before the
+// object goes away. Otherwise a static destructor that runs later (in another
+// translation unit, in an order the language leaves unspecified) still sees
+// isLoggerInitialized() == true and reaches g_logger(), which then throws
+// from inside that destructor (std::terminate) or dereferences a destroyed
+// logger. With the flag cleared first, a late LOG_* is a no-op.
+// (std::atomic<bool> is trivially destructible, so the flag stays readable.)
+struct LoggerInstanceOwner : std::unique_ptr<Logger>
+{
+	using std::unique_ptr<Logger>::operator=;
+	~LoggerInstanceOwner() { loggerInitialized.store(false, std::memory_order_release); }
+};
+
+static LoggerInstanceOwner loggerInstance;
 
 } // namespace
 
