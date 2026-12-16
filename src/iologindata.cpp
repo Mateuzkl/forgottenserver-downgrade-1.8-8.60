@@ -1223,8 +1223,9 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 		storageSnapshot.removedKeys,
 		bestiarySnapshot.snapshotId,
 		bestiarySnapshot.modifiedRaceIds,
-		{}, // walClearQuery is assigned when the SaveManager records this generation.
-		player->supplyStashRevision
+		{}, // walClearQuery and walHeader are assigned when the SaveManager records this generation.
+		player->supplyStashRevision,
+		{}
 	};
 }
 
@@ -1233,13 +1234,25 @@ bool IOLoginData::flushPlayerSave(const PlayerSaveSnapshot& snapshot)
 	return flushPlayerSaveChecked(snapshot) == FlushResult::Committed;
 }
 
-IOLoginData::FlushResult IOLoginData::flushPlayerSaveChecked(const PlayerSaveSnapshot& snapshot)
+IOLoginData::FlushResult IOLoginData::flushPlayerSaveChecked(const PlayerSaveSnapshot& snapshot, uint32_t noWaitGuid)
 {
 	Database& db = Database::getInstance();
 	for (uint8_t attempt = 0; attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS; ++attempt) {
 		DBTransaction transaction;
 		if (!transaction.begin()) {
 			return FlushResult::Failed;
+		}
+		if (noWaitGuid != 0) {
+			// Take the player's row first, without waiting: the dispatcher must
+			// never sit behind another transaction's lock on it.
+			Database::QuietLockBusyScope quiet;
+			if (!db.executeQuery(fmt::format("SELECT `id` FROM `players` WHERE `id`={} FOR UPDATE NOWAIT", noWaitGuid))) {
+				const bool busy = db.lastQueryWasLockBusy();
+				if (!transaction.rollback()) {
+					return FlushResult::Indeterminate;
+				}
+				return busy ? FlushResult::Busy : FlushResult::Failed;
+			}
 		}
 		bool executed = true;
 		for (const auto& query : snapshot.queries) {

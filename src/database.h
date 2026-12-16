@@ -137,6 +137,22 @@ public:
 	uint64_t getAffectedRows() const;
 
 	[[nodiscard]] bool lastQueryWasDeadlock() const;
+	// The last statement on this thread found a row locked: NOWAIT refused it or the lock wait timed out.
+	[[nodiscard]] bool lastQueryWasLockBusy() const;
+
+	// While alive, lock-busy failures on this thread are not logged: the caller
+	// expects them (FOR UPDATE NOWAIT probes) and handles them itself.
+	class QuietLockBusyScope
+	{
+	public:
+		QuietLockBusyScope();
+		~QuietLockBusyScope();
+		QuietLockBusyScope(const QuietLockBusyScope&) = delete;
+		QuietLockBusyScope& operator=(const QuietLockBusyScope&) = delete;
+
+	private:
+		bool previous;
+	};
 
 	void beginQueryCapture(std::vector<std::string>* buffer);
 	void endQueryCapture();

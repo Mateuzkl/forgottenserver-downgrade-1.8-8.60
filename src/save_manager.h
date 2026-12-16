@@ -19,6 +19,9 @@
 
 #include "iologindata.h"
 
+// Player saves never wait for database row locks on the dispatcher (FOR UPDATE NOWAIT).
+#define TFS_SAVE_MANAGER_NOWAIT 1
+
 class Player;
 
 class SaveManager
@@ -34,8 +37,11 @@ public:
 	bool savePlayer(Player* player);
 	void saveMapAsync();
 	enum class SyncSaveResult { Failed, Committed, Queued };
-	// Queued: online player's latest state durably queued behind an in-flight flush (WAL); will be applied.
-	SyncSaveResult savePlayerSyncResult(Player* player);
+	// Queued: online player's latest state durably queued in the WAL; a worker will apply it, in order.
+	// The dispatcher never waits for another transaction's row lock here: when the player's rows
+	// are locked, the result is Failed (nothing written), or with orderedFallback (logout) Queued
+	// in the per-player ordered queue, whose worker writes the WAL before applying the snapshot.
+	SyncSaveResult savePlayerSyncResult(Player* player, bool orderedFallback = false);
 	// true only when Committed.
 	bool savePlayerSync(Player* player) { return savePlayerSyncResult(player) == SyncSaveResult::Committed; }
 	enum class PersistenceState { Healthy, Quarantined };
@@ -111,11 +117,22 @@ private:
 
 	using FlushCallback = std::function<void(bool)>;
 
+	// Ordered: queued in the per-player order; durable once its WAL is written, by the
+	// dispatcher when the rows are free, otherwise by the worker before the flush.
+	// Durable: the WAL must be written before returning, or nothing is queued.
+	enum class Durability { Ordered, Durable };
+	enum class WalWrite { Written, Busy, Failed };
+	struct FlushOutcome
+	{
+		IOLoginData::FlushResult result = IOLoginData::FlushResult::Indeterminate;
+		bool walFailed = false; // the worker could not write the WAL: the snapshot was never durable
+	};
+
 	// Player state snapshots and flush queue bookkeeping must run on the dispatcher thread.
 	void saveWorldState(uint32_t& failures);
-	bool schedulePlayerFlush(Player* player, bool trackSaveAll = false);
+	bool schedulePlayerFlush(Player* player, bool trackSaveAll = false, Durability durability = Durability::Ordered);
 	void onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result,
-	                     const std::shared_ptr<IOLoginData::PlayerSaveSnapshot>& save);
+	                     const std::shared_ptr<IOLoginData::PlayerSaveSnapshot>& save, bool walFailed = false);
 	void acknowledgePlayerSave(uint32_t guid, const IOLoginData::PlayerSaveSnapshot& save);
 	void beginTrackedFlush() noexcept;
 	void completeTrackedFlush() noexcept;
@@ -124,6 +141,18 @@ private:
 	// WAL helpers for crash-safe async saves
 	bool savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
 	bool writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
+	// Dispatcher: writes the WAL only if the player's `players` row and WAL rows can be
+	// locked without waiting (FOR UPDATE NOWAIT); Busy means nothing was written.
+	WalWrite writeWalNoWait(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
+	// Inside an open transaction: locks the player's row and WAL rows without waiting.
+	static bool lockPlayerRowsNoWait(uint32_t guid, bool& busy);
+	bool noWaitSupported();
+	// Dispatcher: assigns the next WAL generation (header and clear query) to the snapshot.
+	void prepareWal(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
+	// Any thread with its own connection, inside a transaction.
+	static bool insertWalRows(uint32_t guid, const IOLoginData::PlayerSaveSnapshot& save);
+	// Worker: the WAL write the dispatcher could not do without waiting.
+	static IOLoginData::FlushResult writeWalOnWorker(uint32_t guid, const IOLoginData::PlayerSaveSnapshot& save);
 	void preserveRejectedSnapshot(uint32_t guid, IOLoginData::PlayerSaveSnapshot save);
 
 	std::atomic<bool> saving{false};
@@ -138,14 +167,20 @@ private:
 	bool hasWalRow(uint32_t guid) const;
 	std::chrono::steady_clock::time_point cycleStarted;
 	uint64_t cycleSnapshotUs = 0, cycleWalUs = 0;
+	// WAL writes the dispatcher handed to a worker because the rows were locked.
+	uint32_t cycleWalDeferred = 0;
+	std::optional<bool> noWaitAvailable;
 	uint32_t cycleFailures = 0;
 	uint64_t nextWalGeneration = 0;
 	std::unordered_set<uint32_t> flushInFlight;
 	std::unordered_map<uint32_t, PendingPlayerFlush> pendingFlushes;
 	struct ActiveFlush {
 		std::shared_ptr<IOLoginData::PlayerSaveSnapshot> save;
-		std::shared_future<IOLoginData::FlushResult> completion;
+		std::shared_future<FlushOutcome> completion;
 		bool trackedBySaveAll;
+		// The worker writes this generation's WAL itself: no newer WAL may be
+		// written from the dispatcher until it completes.
+		bool walOnWorker = false;
 	};
 	std::unordered_map<uint32_t, ActiveFlush> activeFlushes;
 	// Retain failed states in RAM as well as durable WAL; never silently discard

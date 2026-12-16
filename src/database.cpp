@@ -26,6 +26,9 @@
 #ifndef ER_LOCK_WAIT_TIMEOUT
 #define ER_LOCK_WAIT_TIMEOUT 1205
 #endif
+#ifndef ER_LOCK_NOWAIT
+#define ER_LOCK_NOWAIT 3572 // MySQL 8: NOWAIT found the row locked (MariaDB reports 1205)
+#endif
 #include "logger.h"
 #include <fmt/format.h>
 #include <algorithm>
@@ -45,6 +48,10 @@ uint64_t projectedInsertQueryLength(size_t currentLength, size_t additionalGrowt
 }
 
 thread_local std::vector<std::string>* tlsQueryCapture = nullptr;
+// Set by Database::QuietLockBusyScope: the caller expects and handles lock-busy failures.
+thread_local bool tlsQuietLockBusy = false;
+
+bool isLockBusyError(unsigned int error) { return error == ER_LOCK_WAIT_TIMEOUT || error == ER_LOCK_NOWAIT; }
 thread_local bool tlsSuppressConnectionErrorLogging = false;
 
 class ScopedConnectionErrorLoggingSuppression final
@@ -324,6 +331,9 @@ static bool isValidSqlIdentifier(std::string_view identifier)
 
 static void logQueryError(tfs::detail::Mysql_ptr& handle, std::string_view query, std::string_view operation = "mysql_real_query")
 {
+	if (tlsQuietLockBusy && isLockBusyError(mysql_errno(handle.get()))) {
+		return;
+	}
 	if (isAccountQuery(query)) {
 		LOG_ERROR("[Error - {}] Account query failed (SQL error {}).", operation, mysql_errno(handle.get()));
 	} else {
@@ -870,6 +880,12 @@ uint64_t Database::getAffectedRows() const
 	}
 	return static_cast<uint64_t>(rows);
 }
+
+bool Database::lastQueryWasLockBusy() const { return isLockBusyError(getContext().lastErrno); }
+
+Database::QuietLockBusyScope::QuietLockBusyScope() : previous(tlsQuietLockBusy) { tlsQuietLockBusy = true; }
+
+Database::QuietLockBusyScope::~QuietLockBusyScope() { tlsQuietLockBusy = previous; }
 
 bool Database::lastQueryWasDeadlock() const
 {

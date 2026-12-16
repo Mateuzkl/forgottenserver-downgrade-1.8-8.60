@@ -1,0 +1,751 @@
+// Regression tests, against a real MySQL/MariaDB server: database row locks
+// must never stall the game dispatcher during player saves.
+//
+// Before the fix, the WAL write (`player_save_async_pending`) ran on the
+// dispatcher and waited for row locks: its foreign key needs a shared lock on
+// the player's `players` row, which another transaction (or the player's own
+// in-flight flush) may hold. The whole game froze for innodb_lock_wait_timeout
+// (50 s by default) per attempt, then the player was quarantined.
+//
+// Every scenario measures how long the dispatcher spent inside the save call,
+// checks that it keeps running tasks while the row stays locked, and that the
+// final persisted state (experience, bank balance, storage, items) is exact.
+
+#include "../otpch.h"
+
+#include "../chat.h"
+#include "../container.h"
+#include "../database.h"
+#include "../events.h"
+#include "../game.h"
+#include "../globalevent.h"
+#include "../iologindata.h"
+#include "../item.h"
+#include "../logger.h"
+#include "../player.h"
+#include "../save_manager.h"
+#include "../scriptmanager.h"
+#include "../tasks.h"
+#include "../thread_pool.h"
+#include "../vocation.h"
+#include "disposable_database.h"
+#include "test_support.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <future>
+#include <iostream>
+#include <latch>
+#include <thread>
+
+extern Game g_game;
+extern Vocations g_vocations;
+extern Chat* g_chat;
+extern Events* g_events;
+extern GlobalEvents* g_globalEvents;
+
+struct TaskReactorTestAccess
+{
+	static void runOnceAsOwner(TaskReactor& reactor)
+	{
+		const auto previous = TaskReactor::currentReactor;
+		TaskReactor::currentReactor = &reactor;
+		reactor.runOnce();
+		TaskReactor::currentReactor = previous;
+	}
+};
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+
+constexpr uint32_t ACCOUNT_ID = 930001;
+constexpr uint32_t PLAYER_ROW_LOCK = 930011;
+constexpr uint32_t PLAYER_OTHER = 930012;
+constexpr uint32_t PLAYER_SELF = 930013;
+constexpr uint32_t PLAYER_DURABLE = 930014;
+constexpr uint32_t PLAYER_CRASH = 930015;
+constexpr uint32_t PLAYER_SHUTDOWN = 930016;
+constexpr uint32_t PLAYER_WAL_FAIL = 930017;
+constexpr uint32_t MASS_FIRST = 930100;
+constexpr uint32_t MASS_COUNT = 40;
+constexpr uint32_t STORAGE_KEY = 47101;
+constexpr int LOCK_WAIT_TIMEOUT_SECONDS = 2;
+constexpr int WORKERS = 2;
+// Far below the lock wait the dispatcher used to sit through (2 s here, 50 s
+// by default), and generous for sanitizer builds.
+constexpr milliseconds DISPATCHER_BUDGET{250};
+
+double msSince(Clock::time_point start)
+{
+	return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+uint64_t queryNumber(std::string_view query)
+{
+	auto row = Database::getInstance().storeQuery(query);
+	CHECK(row != nullptr);
+	return row ? row->getNumber<uint64_t>("value") : 0;
+}
+
+uint64_t walRows(uint32_t guid)
+{
+	return queryNumber(fmt::format("SELECT COUNT(*) AS value FROM `player_save_async_pending` WHERE `guid`={}", guid));
+}
+
+void execSql(std::string_view query) { CHECK(Database::getInstance().executeQuery(query)); }
+
+void dispatch(const std::function<void()>& callback)
+{
+	std::exception_ptr failure;
+	bool ran = false;
+	CHECK(g_dispatcher.addTask([&] {
+		ran = true;
+		try {
+			callback();
+		} catch (...) {
+			failure = std::current_exception();
+		}
+	}));
+	TaskReactorTestAccess::runOnceAsOwner(g_reactor);
+	CHECK(ran);
+	if (failure) {
+		std::rethrow_exception(failure);
+	}
+}
+
+// Milliseconds the dispatcher spent running `callback`.
+double timedDispatch(const std::function<void()>& callback)
+{
+	double elapsed = 0;
+	dispatch([&] {
+		const auto start = Clock::now();
+		callback();
+		elapsed = msSince(start);
+	});
+	return elapsed;
+}
+
+bool pumpUntil(const std::function<bool()>& done, milliseconds limit)
+{
+	const auto deadline = Clock::now() + limit;
+	while (!done() && Clock::now() < deadline) {
+		TaskReactorTestAccess::runOnceAsOwner(g_reactor);
+		std::this_thread::sleep_for(milliseconds(1));
+	}
+	return done();
+}
+
+// Stand-in for the game loop (movement, combat, monsters, Lua events, scheduler
+// tasks all run as dispatcher tasks): posts a task every 2 ms for `window` and
+// returns the worst time one took to be picked up and run.
+double worstDispatcherLatency(milliseconds window)
+{
+	double worst = 0;
+	uint32_t ran = 0;
+	const auto deadline = Clock::now() + window;
+	while (Clock::now() < deadline) {
+		const auto posted = Clock::now();
+		double latency = -1;
+		CHECK(g_dispatcher.addTask([&] {
+			latency = msSince(posted);
+			++ran;
+		}));
+		TaskReactorTestAccess::runOnceAsOwner(g_reactor);
+		worst = std::max(worst, latency < 0 ? msSince(posted) : latency);
+		std::this_thread::sleep_for(milliseconds(2));
+	}
+	CHECK(ran > 0);
+	return worst;
+}
+
+void report(std::string_view what, double ms) { std::cout << "[wal-blocking] " << what << " ms=" << ms << '\n'; }
+
+class Connection
+{
+public:
+	Connection()
+	{
+		handle = mysql_init(nullptr);
+		CHECK(handle != nullptr);
+		auto env = [](const char* key, const char* fallback) {
+			const char* value = std::getenv(key);
+			return value ? value : fallback;
+		};
+		const char* socket = std::getenv("TFS_TEST_DB_SOCKET");
+		CHECK(mysql_real_connect(handle, env("TFS_TEST_DB_HOST", "127.0.0.1"), env("TFS_TEST_DB_USER", "root"),
+		                         env("TFS_TEST_DB_PASS", ""), std::getenv("TFS_TEST_DB_NAME"),
+		                         std::atoi(env("TFS_TEST_DB_PORT", "3306")), socket && *socket ? socket : nullptr,
+		                         0) != nullptr);
+	}
+	~Connection() { mysql_close(handle); }
+	Connection(const Connection&) = delete;
+	Connection& operator=(const Connection&) = delete;
+	void run(const std::string& query)
+	{
+		CHECK(mysql_query(handle, query.c_str()) == 0);
+		if (MYSQL_RES* result = mysql_store_result(handle)) {
+			mysql_free_result(result);
+		}
+	}
+
+private:
+	MYSQL* handle = nullptr;
+};
+
+// Another client (an AAC, a tool, a slow statement) holding an exclusive lock
+// on some rows until released.
+class RowLockHolder
+{
+public:
+	explicit RowLockHolder(const std::string& lockingSelect)
+	{
+		connection.run("START TRANSACTION");
+		connection.run(lockingSelect);
+	}
+	explicit RowLockHolder(uint32_t guid) :
+	    RowLockHolder(fmt::format("SELECT `id` FROM `players` WHERE `id`={} FOR UPDATE", guid))
+	{}
+	~RowLockHolder()
+	{
+		try {
+			release();
+		} catch (...) {
+			std::cerr << "[wal-blocking] row lock release failed during cleanup\n";
+		}
+	}
+	void release()
+	{
+		if (!released) {
+			released = true;
+			connection.run("COMMIT");
+		}
+	}
+	// Releases from another thread after `delay` (mysql client calls need a
+	// per-thread init).
+	std::jthread releaseAfter(milliseconds delay)
+	{
+		return std::jthread([this, delay] {
+			mysql_thread_init();
+			std::this_thread::sleep_for(delay);
+			release();
+			mysql_thread_end();
+		});
+	}
+
+private:
+	Connection connection;
+	bool released = false;
+};
+
+// Holds every save worker until opened.
+class WorkerGate
+{
+public:
+	WorkerGate() : gate(release.get_future().share())
+	{
+		std::latch started(WORKERS);
+		for (int i = 0; i < WORKERS; ++i) {
+			blockers.push_back(g_threadPool.submit_task([gate = gate, &started] {
+				started.count_down();
+				gate.wait();
+			}));
+		}
+		started.wait(); // every worker is parked here, none is free to run a save
+	}
+	WorkerGate(const WorkerGate&) = delete;
+	WorkerGate& operator=(const WorkerGate&) = delete;
+	~WorkerGate() { open(); }
+	void open()
+	{
+		if (!opened) {
+			opened = true;
+			release.set_value();
+			for (auto& blocker : blockers) {
+				blocker.get();
+			}
+		}
+	}
+
+private:
+	bool opened = false;
+	std::promise<void> release;
+	std::shared_future<void> gate;
+	std::vector<std::future<void>> blockers;
+};
+
+struct PersistedState
+{
+	uint64_t experience = 0;
+	uint64_t bankBalance = 0;
+	int64_t storage = 0;
+	uint32_t coins = 0;
+};
+
+std::shared_ptr<Player> makeOnlinePlayer(uint32_t guid)
+{
+	auto player = std::make_shared<Player>(nullptr);
+	player->setGUID(guid);
+	player->setName(fmt::format("WalBlock{}", guid));
+	player->setGroup(g_game.groups.getSharedGroup(1));
+	player->setTown(g_game.map.towns.getSharedTown(1));
+	CHECK(player->setVocation(0));
+	player->setLastDepotId(1);
+	player->setID();
+	return player;
+}
+
+PersistedState mutate(Player& player, uint64_t seed)
+{
+	player.addExperience(nullptr, 10 + seed % 40); // never reaches level 2
+	player.setBankBalance(60000 + seed);
+	player.setStorageValue(STORAGE_KEY, static_cast<int64_t>(8000 + seed));
+	if (!player.getInventoryItem(CONST_SLOT_BACKPACK)) {
+		auto bag = Item::CreateItem(ITEM_BAG);
+		CHECK(bag != nullptr);
+		static_cast<Cylinder&>(player).internalAddThing(CONST_SLOT_BACKPACK, bag.get());
+	}
+	auto* bag = player.getInventoryItem(CONST_SLOT_BACKPACK)->getContainer();
+	CHECK(bag != nullptr);
+	auto coins = Item::CreateItem(ITEM_GOLD_COIN, static_cast<uint16_t>(1 + seed % 90));
+	CHECK(coins != nullptr);
+	bag->internalAddThing(coins.get());
+	return PersistedState{player.getExperience(), player.getBankBalance(),
+	                      player.getStorageValue(STORAGE_KEY).value_or(0), player.getItemTypeCount(ITEM_GOLD_COIN)};
+}
+
+PersistedState loadAsNewSession(uint32_t guid)
+{
+	PersistedState state;
+	dispatch([&] {
+		auto session = std::make_shared<Player>(nullptr);
+		CHECK(IOLoginData::loadPlayerById(session.get(), guid));
+		state = PersistedState{session->getExperience(), session->getBankBalance(),
+		                       session->getStorageValue(STORAGE_KEY).value_or(0),
+		                       session->getItemTypeCount(ITEM_GOLD_COIN)};
+	});
+	return state;
+}
+
+bool sameState(const PersistedState& a, const PersistedState& b)
+{
+	if (a.experience != b.experience || a.bankBalance != b.bankBalance || a.storage != b.storage ||
+	    a.coins != b.coins) {
+		std::cerr << "  expected exp=" << a.experience << " bank=" << a.bankBalance << " storage=" << a.storage
+		          << " coins=" << a.coins << "\n  actual   exp=" << b.experience << " bank=" << b.bankBalance
+		          << " storage=" << b.storage << " coins=" << b.coins << '\n';
+		return false;
+	}
+	return true;
+}
+
+bool flushed(uint32_t guid) { return !g_saveManager.hasPendingPlayerSave(guid); }
+
+struct BarrierProbe
+{
+	std::atomic<bool> fired{false};
+	std::atomic<bool> drained{false};
+	void attach(uint32_t guid)
+	{
+		g_saveManager.drainPlayerFlushAsync(guid, [this](bool ok) {
+			drained.store(ok, std::memory_order_release);
+			fired.store(true, std::memory_order_release);
+		});
+	}
+};
+
+struct RuntimeGuard
+{
+	~RuntimeGuard()
+	{
+		g_threadPool.shutdown();
+		g_dispatcher.stop();
+		g_reactor.drain();
+		g_dispatcher.shutdown();
+		shutdownLogger();
+	}
+};
+
+struct WorldEventsGuard
+{
+	GlobalEvents globalEvents;
+	Events events;
+	Chat chat;
+	GlobalEvents* previousGlobalEvents = g_globalEvents;
+	Events* previousEvents = g_events;
+	Chat* previousChat = g_chat;
+	WorldEventsGuard()
+	{
+		g_globalEvents = &globalEvents;
+		g_events = &events;
+		g_chat = &chat;
+	}
+	~WorldEventsGuard()
+	{
+		g_globalEvents = previousGlobalEvents;
+		g_events = previousEvents;
+		g_chat = previousChat;
+	}
+};
+
+void seedCharacters()
+{
+	execSql(fmt::format("INSERT IGNORE INTO `accounts` (`id`, `name`, `password`) VALUES ({}, 'walblock_acc', 'x')",
+	                    ACCOUNT_ID));
+	std::vector<uint32_t> guids{PLAYER_ROW_LOCK, PLAYER_OTHER,    PLAYER_SELF,    PLAYER_DURABLE,
+	                            PLAYER_CRASH,    PLAYER_SHUTDOWN, PLAYER_WAL_FAIL};
+	for (uint32_t i = 0; i < MASS_COUNT; ++i) {
+		guids.push_back(MASS_FIRST + i);
+	}
+	for (uint32_t guid : guids) {
+		execSql(fmt::format("INSERT IGNORE INTO `players` (`id`, `name`, `account_id`, `town_id`, `conditions`) "
+		                    "VALUES ({}, 'WalBlock{}', {}, 1, '')",
+		                    guid, guid, ACCOUNT_ID));
+	}
+	// The in-flight flush of PLAYER_SELF updates this row after `players`.
+	execSql(fmt::format("INSERT IGNORE INTO `player_storage` (`player_id`, `key`, `value`) VALUES ({}, {}, 1)",
+	                    PLAYER_SELF, STORAGE_KEY));
+}
+
+} // namespace
+
+TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
+{
+	connectDisposableDatabase();
+	CHECK(initLogger());
+	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+	std::filesystem::current_path(root);
+
+	CHECK(ScriptingManager::getInstance().loadPreItems());
+	CHECK(Item::items.loadFromOtb("data/items/items.otb"));
+	CHECK(Item::items.loadFromXml());
+	CHECK(g_vocations.loadFromXml());
+	CHECK(g_game.groups.load());
+
+	auto town = std::make_shared<Town>(1);
+	town->setName("WalBlockTown");
+	town->setTemplePos(Position(100, 100, 7));
+	g_game.map.towns.addTown(1, town);
+
+	seedCharacters();
+
+	g_dispatcher.start();
+	g_threadPool.start(WORKERS);
+	RuntimeGuard runtime;
+	WorldEventsGuard world;
+
+	// Shorten the lock wait on this test's own sessions only (Database keeps one
+	// connection per thread): this thread, the dispatcher and every worker.
+	const std::string shortLockWait =
+	    fmt::format("SET SESSION innodb_lock_wait_timeout={}", LOCK_WAIT_TIMEOUT_SECONDS);
+	execSql(shortLockWait);
+	dispatch([&] { execSql(shortLockWait); });
+	{
+		std::latch everyWorker(WORKERS);
+		std::vector<std::future<bool>> sessions;
+		for (int i = 0; i < WORKERS; ++i) {
+			sessions.push_back(g_threadPool.submit_task([&] {
+				const bool ok = Database::getInstance().executeQuery(shortLockWait);
+				everyWorker.arrive_and_wait(); // one task per worker
+				return ok;
+			}));
+		}
+		for (auto& session : sessions) {
+			CHECK(session.get());
+		}
+	}
+
+	// 1. Another transaction holds the player's `players` row (the original
+	//    report: the WAL insert's foreign key waited for it on the dispatcher).
+	//    Other players keep saving meanwhile.
+	{
+		std::cout << "[wal-blocking] external row lock\n";
+		auto online = makeOnlinePlayer(PLAYER_ROW_LOCK);
+		auto other = makeOnlinePlayer(PLAYER_OTHER);
+		PersistedState expected, otherExpected;
+		auto lock = std::make_unique<RowLockHolder>(PLAYER_ROW_LOCK);
+		bool queued = false;
+		const double saveMs = timedDispatch([&] {
+			expected = mutate(*online, 1);
+			queued = g_saveManager.savePlayer(online.get());
+		});
+		report("savePlayer, row locked by another transaction", saveMs);
+		CHECK(queued);
+		CHECK(saveMs < DISPATCHER_BUDGET.count());
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_ROW_LOCK));
+
+		const double latency = worstDispatcherLatency(milliseconds(400));
+		report("worst dispatcher task latency while the row stays locked", latency);
+		CHECK(latency < DISPATCHER_BUDGET.count());
+
+		const double otherMs = timedDispatch([&] {
+			otherExpected = mutate(*other, 2);
+			CHECK(g_saveManager.savePlayer(other.get()));
+		});
+		report("savePlayer of another player meanwhile", otherMs);
+		CHECK(otherMs < DISPATCHER_BUDGET.count());
+		CHECK(pumpUntil([] { return flushed(PLAYER_OTHER); }, milliseconds(5000)));
+		CHECK(sameState(otherExpected, loadAsNewSession(PLAYER_OTHER)));
+		CHECK(!flushed(PLAYER_ROW_LOCK)); // still waiting for its row, on a worker
+
+		lock->release();
+		CHECK(pumpUntil([] { return flushed(PLAYER_ROW_LOCK); }, milliseconds(10000)));
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_ROW_LOCK));
+		CHECK(walRows(PLAYER_ROW_LOCK) == 0);
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_ROW_LOCK)));
+	}
+
+	// 2. The player's own flush is in flight and holds its `players` row while it
+	//    waits on another lock (a slow statement): a newer save of the same
+	//    player must not queue behind that transaction on the dispatcher.
+	{
+		std::cout << "[wal-blocking] save behind the player's own in-flight flush\n";
+		auto online = makeOnlinePlayer(PLAYER_SELF);
+		PersistedState expected;
+		auto childLock = std::make_unique<RowLockHolder>(
+		    fmt::format("SELECT * FROM `player_storage` WHERE `player_id`={} AND `key`={} FOR UPDATE", PLAYER_SELF,
+		                STORAGE_KEY));
+		dispatch([&] {
+			mutate(*online, 3);
+			CHECK(g_saveManager.savePlayer(online.get()));
+		});
+		// The worker has updated `players` and now waits for the storage row.
+		std::this_thread::sleep_for(milliseconds(300));
+		CHECK(!flushed(PLAYER_SELF));
+
+		bool queued = false;
+		const double coalescedMs = timedDispatch([&] {
+			expected = mutate(*online, 4);
+			queued = g_saveManager.savePlayer(online.get());
+		});
+		report("savePlayer behind the in-flight flush", coalescedMs);
+		CHECK(queued);
+		CHECK(coalescedMs < DISPATCHER_BUDGET.count());
+
+#ifdef TFS_SAVE_MANAGER_NOWAIT
+		// player:save() needs the WAL durable now: it reports failure at once
+		// (nothing written, nothing quarantined) instead of waiting.
+		SaveManager::SyncSaveResult durable{};
+		const double durableMs = timedDispatch([&] { durable = g_saveManager.savePlayerSyncResult(online.get()); });
+		report("player:save() behind the in-flight flush", durableMs);
+		CHECK(durable == SaveManager::SyncSaveResult::Failed);
+		CHECK(durableMs < DISPATCHER_BUDGET.count());
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_SELF));
+
+		// Logout accepts the ordered queue.
+		SaveManager::SyncSaveResult logout{};
+		const double logoutMs = timedDispatch([&] {
+			expected = mutate(*online, 5);
+			logout = g_saveManager.savePlayerSyncResult(online.get(), true);
+		});
+		report("logout save behind the in-flight flush", logoutMs);
+		CHECK(logout == SaveManager::SyncSaveResult::Queued);
+		CHECK(logoutMs < DISPATCHER_BUDGET.count());
+#endif
+
+		const double latency = worstDispatcherLatency(milliseconds(300));
+		report("worst dispatcher task latency while the flush is blocked", latency);
+		CHECK(latency < DISPATCHER_BUDGET.count());
+
+		BarrierProbe relogin;
+		dispatch([&] { relogin.attach(PLAYER_SELF); });
+		childLock->release();
+		CHECK(pumpUntil([&] { return relogin.fired.load(); }, milliseconds(10000)));
+		CHECK(relogin.drained.load());
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_SELF));
+		CHECK(walRows(PLAYER_SELF) == 0);
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_SELF)));
+	}
+
+#ifdef TFS_SAVE_MANAGER_NOWAIT
+	// 3. Durable save and logout with the row locked and nothing in flight.
+	{
+		std::cout << "[wal-blocking] durable save and logout with the row locked\n";
+		auto online = makeOnlinePlayer(PLAYER_DURABLE);
+		const PersistedState before = loadAsNewSession(PLAYER_DURABLE);
+		PersistedState expected;
+		auto lock = std::make_unique<RowLockHolder>(PLAYER_DURABLE);
+
+		SaveManager::SyncSaveResult durable{};
+		const double durableMs = timedDispatch([&] {
+			mutate(*online, 6);
+			durable = g_saveManager.savePlayerSyncResult(online.get());
+		});
+		report("player:save(), row locked", durableMs);
+		CHECK(durable == SaveManager::SyncSaveResult::Failed);
+		CHECK(durableMs < DISPATCHER_BUDGET.count());
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_DURABLE));
+		CHECK(!g_saveManager.hasPendingPlayerSave(PLAYER_DURABLE));
+		CHECK(walRows(PLAYER_DURABLE) == 0);
+
+		SaveManager::SyncSaveResult logout{};
+		BarrierProbe relogin;
+		const double logoutMs = timedDispatch([&] {
+			expected = mutate(*online, 7);
+			logout = g_saveManager.savePlayerSyncResult(online.get(), true);
+			relogin.attach(PLAYER_DURABLE);
+		});
+		report("logout save, row locked", logoutMs);
+		CHECK(logout == SaveManager::SyncSaveResult::Queued);
+		CHECK(logoutMs < DISPATCHER_BUDGET.count());
+		online.reset(); // the session is gone; the snapshot is self-contained
+
+		// Relogin waits for the queued save; it never loads the stale row.
+		CHECK(!pumpUntil([&] { return relogin.fired.load(); }, milliseconds(300)));
+		CHECK(sameState(before, loadAsNewSession(PLAYER_DURABLE)));
+		lock->release();
+		CHECK(pumpUntil([&] { return relogin.fired.load(); }, milliseconds(10000)));
+		CHECK(relogin.drained.load());
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_DURABLE)));
+	}
+#endif
+
+	// 4. A save cycle of many players while one row is locked: queuing them all
+	//    costs the dispatcher the same as with no lock at all.
+	{
+		std::cout << "[wal-blocking] many saves, one row locked\n";
+		std::vector<std::shared_ptr<Player>> players;
+		std::vector<PersistedState> expected(MASS_COUNT);
+		for (uint32_t i = 0; i < MASS_COUNT; ++i) {
+			players.push_back(makeOnlinePlayer(MASS_FIRST + i));
+		}
+		const double freeMs = timedDispatch([&] {
+			for (uint32_t i = 0; i < MASS_COUNT; ++i) {
+				mutate(*players[i], 100 + i);
+				CHECK(g_saveManager.savePlayer(players[i].get()));
+			}
+		});
+		CHECK(pumpUntil([&] {
+			for (uint32_t i = 0; i < MASS_COUNT; ++i) {
+				if (!flushed(MASS_FIRST + i)) {
+					return false;
+				}
+			}
+			return true;
+		}, milliseconds(20000)));
+		report(fmt::format("queue {} saves, no lock", MASS_COUNT), freeMs);
+
+		auto lock = std::make_unique<RowLockHolder>(MASS_FIRST);
+		const double lockedMs = timedDispatch([&] {
+			for (uint32_t i = 0; i < MASS_COUNT; ++i) {
+				expected[i] = mutate(*players[i], 200 + i);
+				CHECK(g_saveManager.savePlayer(players[i].get()));
+			}
+		});
+		report(fmt::format("queue {} saves, first row locked", MASS_COUNT), lockedMs);
+		CHECK(lockedMs < DISPATCHER_BUDGET.count() + freeMs * 2);
+		// Every other player commits while the first row is still locked
+		// (one worker waits for it, the other carries on).
+		CHECK(pumpUntil([&] {
+			for (uint32_t i = 1; i < MASS_COUNT; ++i) {
+				if (!flushed(MASS_FIRST + i)) {
+					return false;
+				}
+			}
+			return true;
+		}, milliseconds(20000)));
+		CHECK(!flushed(MASS_FIRST));
+		lock->release();
+		CHECK(pumpUntil([] { return flushed(MASS_FIRST); }, milliseconds(10000)));
+		for (uint32_t i = 0; i < MASS_COUNT; ++i) {
+			CHECK(!g_saveManager.hasFailedRecovery(MASS_FIRST + i));
+			CHECK(sameState(expected[i], loadAsNewSession(MASS_FIRST + i)));
+		}
+	}
+
+	// 5. Shutdown with a deferred save still pending: the drain waits for the
+	//    worker to write the WAL and the snapshot, and only then reports success.
+	{
+		std::cout << "[wal-blocking] shutdown with a deferred save\n";
+		auto online = makeOnlinePlayer(PLAYER_SHUTDOWN);
+		PersistedState expected;
+		auto lock = std::make_unique<RowLockHolder>(PLAYER_SHUTDOWN);
+		dispatch([&] {
+			expected = mutate(*online, 8);
+			CHECK(g_saveManager.savePlayer(online.get()));
+		});
+		auto releaser = lock->releaseAfter(milliseconds(800));
+		bool drained = false;
+		const auto start = Clock::now();
+		dispatch([&] { drained = g_saveManager.drainForShutdown(); });
+		const double elapsed = msSince(start);
+		releaser.join();
+		report("shutdown drain with a deferred save", elapsed);
+		CHECK(drained);
+		CHECK(elapsed >= 700);
+		CHECK(pumpUntil([] { return flushed(PLAYER_SHUTDOWN); }, milliseconds(5000)));
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_SHUTDOWN)));
+	}
+
+	// 6. Crash before the deferred WAL is durable: recovery finds the previous
+	//    whole state (never a partial one), and the save completes if the
+	//    process survives after all.
+	{
+		std::cout << "[wal-blocking] crash before the deferred WAL is written\n";
+		auto online = makeOnlinePlayer(PLAYER_CRASH);
+		const PersistedState committed = loadAsNewSession(PLAYER_CRASH);
+		PersistedState expected;
+		auto lock = std::make_unique<RowLockHolder>(PLAYER_CRASH);
+		WorkerGate workers; // the "crashed" process never runs its save
+		const double saveMs = timedDispatch([&] {
+			expected = mutate(*online, 9);
+			CHECK(g_saveManager.savePlayer(online.get()));
+		});
+		CHECK(saveMs < DISPATCHER_BUDGET.count());
+		CHECK(walRows(PLAYER_CRASH) == 0);
+		lock->release();
+		dispatch([&] {
+			SaveManager restarted;
+			restarted.recoverPendingFlushes();
+			CHECK(!restarted.hasFailedRecovery(PLAYER_CRASH));
+		});
+		CHECK(sameState(committed, loadAsNewSession(PLAYER_CRASH)));
+		workers.open();
+		CHECK(pumpUntil([] { return flushed(PLAYER_CRASH); }, milliseconds(5000)));
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_CRASH)));
+	}
+
+#ifdef TFS_SAVE_MANAGER_NOWAIT
+	// 7. The worker cannot write the deferred WAL (the lock outlives every
+	//    retry): exactly like a failed WAL write on the dispatcher, the player is
+	//    quarantined, login is refused and the snapshot is kept on disk.
+	{
+		std::cout << "[wal-blocking] deferred WAL write fails\n";
+		auto online = makeOnlinePlayer(PLAYER_WAL_FAIL);
+		const PersistedState before = loadAsNewSession(PLAYER_WAL_FAIL);
+		const auto emergency = std::filesystem::path("data/save-quarantine") / fmt::format("{}.sql", PLAYER_WAL_FAIL);
+		std::filesystem::remove(emergency);
+		auto lock = std::make_unique<RowLockHolder>(PLAYER_WAL_FAIL);
+		BarrierProbe relogin;
+		const double saveMs = timedDispatch([&] {
+			mutate(*online, 10);
+			CHECK(g_saveManager.savePlayer(online.get()));
+			relogin.attach(PLAYER_WAL_FAIL);
+		});
+		CHECK(saveMs < DISPATCHER_BUDGET.count());
+		const auto retries = milliseconds(1000 * (LOCK_WAIT_TIMEOUT_SECONDS * DBTransaction::TRANSACTION_MAX_ATTEMPTS + 10));
+		CHECK(pumpUntil([&] { return relogin.fired.load(); }, retries));
+		CHECK(!relogin.drained.load());
+		CHECK(g_saveManager.hasFailedRecovery(PLAYER_WAL_FAIL));
+		CHECK(std::filesystem::exists(emergency));
+		lock->release();
+		CHECK(walRows(PLAYER_WAL_FAIL) == 0);
+		CHECK(sameState(before, loadAsNewSession(PLAYER_WAL_FAIL)));
+		std::error_code ignored;
+		std::filesystem::remove(emergency, ignored);
+		std::filesystem::remove(emergency.parent_path(), ignored); // only if empty
+	}
+#endif
+}
+
+int main()
+{
+	if (!std::getenv("TFS_TEST_DB_NAME")) {
+		std::cout << "[SKIP] TFS_TEST_DB_NAME is required for the real MySQL dispatcher blocking tests\n";
+		return 77;
+	}
+	return tfs::tests::run();
+}

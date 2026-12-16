@@ -130,6 +130,7 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 	auto startTime = std::chrono::high_resolution_clock::now();
 	cycleStarted = std::chrono::steady_clock::now();
 	cycleSnapshotUs = cycleWalUs = 0;
+	cycleWalDeferred = 0;
 	cycleFailures = 0;
 	beginTrackedFlush(); // sentinel: a fast worker cannot finish this cycle during snapshot construction
 	LOG_INFO(fmt::format("[SaveManager] cycle_begin reason={} mandatory={} timestamp_ms={}", reason, mandatory, nowMs));
@@ -199,7 +200,7 @@ bool SaveManager::savePlayer(Player* player)
 	return queued;
 }
 
-SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player)
+SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player, bool orderedFallback)
 {
 	using R = SyncSaveResult;
 	if (!player || !g_dispatcher.isDispatcherThread() || Stash::isMutating(*player) ||
@@ -214,7 +215,15 @@ SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player)
 	if (flushInFlight.contains(guid)) {
 		if (!player->isOffline()) {
 			// latest live state is durable in the ordered WAL queue
-			return schedulePlayerFlush(player) ? R::Queued : R::Failed;
+			if (schedulePlayerFlush(player, false, Durability::Durable)) {
+				return R::Queued;
+			}
+			// The rows were locked (nothing written): logout still queues the
+			// latest state in order instead of waiting on the dispatcher.
+			if (orderedFallback && !hasFailedRecovery(guid) && schedulePlayerFlush(player, false, Durability::Ordered)) {
+				return R::Queued;
+			}
+			return R::Failed;
 		}
 		LOG_WARN(fmt::format(
 		    "[SaveManager] Rejected offline savePlayerSync for guid={} while an async flush is in flight.", guid));
@@ -225,12 +234,28 @@ SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player)
 		quarantinePlayer(guid, "sync-build", false);
 		return R::Failed;
 	}
-	if (!savePendingFlushToDB(guid, *save)) {
-		preserveRejectedSnapshot(guid, std::move(*save));
-		quarantinePlayer(guid, "sync-wal", true);
-		return R::Failed;
+	const auto queue = [&](bool walPersisted) {
+		flushInFlight.insert(guid);
+		dispatchPlayerFlush(guid, PendingPlayerFlush{player->getName(), std::move(*save), false, walPersisted});
+		return hasFailedRecovery(guid) ? R::Failed : R::Queued;
+	};
+	switch (writeWalNoWait(guid, *save)) {
+		case WalWrite::Failed:
+			preserveRejectedSnapshot(guid, std::move(*save));
+			quarantinePlayer(guid, "sync-wal", true);
+			return R::Failed;
+		case WalWrite::Busy:
+			// Nothing was written and nothing waited. Only a caller that accepts
+			// ordered (not yet durable) persistence gets it queued.
+			return orderedFallback ? queue(false) : R::Failed;
+		case WalWrite::Written:
+			break;
 	}
-	const auto result = IOLoginData::flushPlayerSaveChecked(*save);
+	const auto result = IOLoginData::flushPlayerSaveChecked(*save, noWaitSupported() ? guid : 0);
+	if (result == IOLoginData::FlushResult::Busy) {
+		// The WAL is durable: a worker applies it in order instead of the dispatcher waiting.
+		return queue(true);
+	}
 	if (result != IOLoginData::FlushResult::Committed) {
 		retainedFailures[guid] = std::move(*save);
 		quarantinePlayer(guid, "sync-flush", result == IOLoginData::FlushResult::Indeterminate);
@@ -269,7 +294,8 @@ bool SaveManager::drainForShutdown()
 			LOG_CRITICAL("[SaveManager] Shutdown drain timed out; durable WAL retained. No flush success is reported.");
 			return false;
 		}
-		onPlayerFlushed(guid, active.completion.get(), active.save);
+		const auto outcome = active.completion.get();
+		onPlayerFlushed(guid, outcome.result, active.save, outcome.walFailed);
 		shutdownWatchdogBeat();
 	}
 	const bool complete = pendingFlushes.empty() && failedRecoveryGuids.empty();
@@ -418,9 +444,19 @@ SaveManager::DeliverySaveResult SaveManager::queuePlayerDelivery(const std::vect
 		snapshots.push_back({player->getName(), std::move(*save), false, true});
 	}
 
+	const bool noWait = noWaitSupported();
 	DBTransaction transaction;
 	if (!transaction.begin()) {
 		return DeliverySaveResult::Failed;
+	}
+	if (noWait) {
+		// Refuse (definitely nothing written) rather than wait on another transaction's lock.
+		for (const Player* player : players) {
+			bool busy = false;
+			if (!lockPlayerRowsNoWait(player->getGUID(), busy)) {
+				return DeliverySaveResult::Failed;
+			}
+		}
 	}
 	for (size_t index = 0; index < players.size(); ++index) {
 		if (!writePendingFlushRows(players[index]->getGUID(), snapshots[index].save)) {
@@ -466,7 +502,8 @@ void SaveManager::drainPlayerFlushAsync(uint32_t guid, std::function<void(bool)>
 	});
 }
 
-bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = false */)
+bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = false */,
+                                      Durability durability /* = Durability::Ordered */)
 {
 	if (!player || !g_dispatcher.isDispatcherThread() || Stash::isMutating(*player) ||
 	    Database::getInstance().isInTransaction() || hasFailedRecovery(player->getGUID())) {
@@ -487,7 +524,10 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 		const auto active = activeFlushes.find(guid);
 		const bool trackNext = oldTracked || trackSaveAll ||
 		    (active != activeFlushes.end() && active->second.trackedBySaveAll);
-		if (old != pendingFlushes.end() && old->second.save.queries == save->queries) {
+		// Same snapshot already queued. A Durable request only matches one whose
+		// WAL is already written: an Ordered one may still be RAM-only.
+		if (old != pendingFlushes.end() && old->second.save.queries == save->queries &&
+		    (durability == Durability::Ordered || old->second.walPersisted)) {
 			old->second.save.supplyStashRevision = save->supplyStashRevision;
 			if (trackNext && !oldTracked) {
 				old->second.trackedBySaveAll = true;
@@ -495,15 +535,34 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 			}
 			return true;
 		}
-		if (!savePendingFlushToDB(guid, *save)) {
-			preserveRejectedSnapshot(guid, std::move(*save));
-			quarantinePlayer(guid, "pending-wal", true);
-			return false;
+		// The active flush holds this player's rows for its whole transaction: an
+		// Ordered save never touches the database here. It waits in RAM, in order,
+		// and its WAL is written when it is dispatched. The previous durable
+		// generation stays in the WAL meanwhile, so a crash rolls back to a whole,
+		// older snapshot, never to a mix.
+		bool walPersisted = false;
+		if (durability == Durability::Durable) {
+			// The worker may still have to write the active generation's WAL: a
+			// newer WAL written now could be overwritten by that older one.
+			if (active != activeFlushes.end() && active->second.walOnWorker) {
+				return false;
+			}
+			switch (writeWalNoWait(guid, *save)) {
+				case WalWrite::Failed:
+					preserveRejectedSnapshot(guid, std::move(*save));
+					quarantinePlayer(guid, "pending-wal", true);
+					return false;
+				case WalWrite::Busy:
+					return false; // nothing written, nothing queued
+				case WalWrite::Written:
+					walPersisted = true;
+					break;
+			}
 		}
 		if (trackNext && !oldTracked) {
 			beginTrackedFlush();
 		}
-		pendingFlushes[guid] = PendingPlayerFlush{player->getName(), std::move(*save), trackNext, true};
+		pendingFlushes[guid] = PendingPlayerFlush{player->getName(), std::move(*save), trackNext, walPersisted};
 		return true;
 	}
 	flushInFlight.insert(guid);
@@ -515,7 +574,7 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 }
 
 void SaveManager::onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result,
-    const std::shared_ptr<IOLoginData::PlayerSaveSnapshot>& save)
+    const std::shared_ptr<IOLoginData::PlayerSaveSnapshot>& save, bool walFailed /* = false */)
 {
 	auto active = activeFlushes.find(guid);
 	if (active == activeFlushes.end() || active->second.save != save) {
@@ -548,10 +607,18 @@ void SaveManager::onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result
 	}
 	const bool success = result == IOLoginData::FlushResult::Committed && !hasFailedRecovery(guid);
 	if (!success) {
-		if (!retainedFailures.contains(guid)) {
-			retainedFailures[guid] = *save;
+		if (walFailed) {
+			// The newest snapshot never reached the WAL: keep it on disk for
+			// reconciliation, exactly like a failed WAL write on the dispatcher.
+			auto newest = retainedFailures.contains(guid) ? retainedFailures.at(guid) : *save;
+			preserveRejectedSnapshot(guid, std::move(newest));
+			quarantinePlayer(guid, "worker-wal", unknown);
+		} else {
+			if (!retainedFailures.contains(guid)) {
+				retainedFailures[guid] = *save;
+			}
+			quarantinePlayer(guid, "async-flush", unknown);
 		}
-		quarantinePlayer(guid, "async-flush", unknown);
 	}
 	if (auto callbacks = flushChainCallbacks.find(guid); callbacks != flushChainCallbacks.end()) {
 		for (auto& callback : callbacks->second) {
@@ -563,7 +630,20 @@ void SaveManager::onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result
 
 void SaveManager::dispatchPlayerFlush(uint32_t guid, PendingPlayerFlush pending)
 {
-	if (!pending.walPersisted && !savePendingFlushToDB(guid, pending.save)) {
+	bool walOnWorker = false;
+	WalWrite wal = WalWrite::Written;
+	if (!pending.walPersisted) {
+		wal = writeWalNoWait(guid, pending.save);
+		if (wal == WalWrite::Busy) {
+			// Never wait on the dispatcher: the worker writes this WAL generation,
+			// still before applying any of it, and nothing else of this player runs
+			// until the job completes.
+			prepareWal(guid, pending.save);
+			walOnWorker = true;
+			++cycleWalDeferred;
+		}
+	}
+	if (wal == WalWrite::Failed) {
 		preserveRejectedSnapshot(guid, std::move(pending.save));
 		flushInFlight.erase(guid);
 		if (pending.trackedBySaveAll) {
@@ -580,21 +660,36 @@ void SaveManager::dispatchPlayerFlush(uint32_t guid, PendingPlayerFlush pending)
 	}
 	auto save = std::make_shared<IOLoginData::PlayerSaveSnapshot>(std::move(pending.save));
 	try {
-		auto future = g_threadPool.submit_task([this, guid, save] {
+		auto future = g_threadPool.submit_task([this, guid, save, walOnWorker] {
 			const auto start = std::chrono::steady_clock::now();
-			auto result = IOLoginData::FlushResult::Indeterminate;
-			try { result = IOLoginData::flushPlayerSaveChecked(*save); }
-			catch (const std::exception&) { LOG_ERROR("[SaveManager] Worker exception; commit outcome treated as unknown"); }
-			LOG_DEBUG(fmt::format("[SaveManager] guid={} stage=worker-flush result={} elapsed_ms={}", guid,
-			    static_cast<int>(result), std::chrono::duration_cast<std::chrono::milliseconds>(
+			FlushOutcome outcome;
+			bool walWritten = !walOnWorker;
+			try {
+				if (!walWritten) {
+					const auto walResult = writeWalOnWorker(guid, *save);
+					walWritten = walResult == IOLoginData::FlushResult::Committed;
+					if (!walWritten) {
+						outcome = FlushOutcome{walResult, true};
+					}
+				}
+				if (walWritten) {
+					outcome = FlushOutcome{IOLoginData::flushPlayerSaveChecked(*save), false};
+				}
+			} catch (const std::exception&) {
+				LOG_ERROR("[SaveManager] Worker exception; commit outcome treated as unknown");
+				outcome = FlushOutcome{IOLoginData::FlushResult::Indeterminate, !walWritten};
+			}
+			LOG_DEBUG(fmt::format("[SaveManager] guid={} stage=worker-flush wal_on_worker={} result={} elapsed_ms={}", guid,
+			    walOnWorker, static_cast<int>(outcome.result), std::chrono::duration_cast<std::chrono::milliseconds>(
 			    std::chrono::steady_clock::now() - start).count()));
-			g_dispatcher.addTask([this, guid, result, save] { onPlayerFlushed(guid, result, save); });
-			return result;
+			g_dispatcher.addTask([this, guid, outcome, save] { onPlayerFlushed(guid, outcome.result, save, outcome.walFailed); });
+			return outcome;
 		}).share();
-		activeFlushes.emplace(guid, ActiveFlush{save, std::move(future), pending.trackedBySaveAll});
+		activeFlushes.emplace(guid, ActiveFlush{save, std::move(future), pending.trackedBySaveAll, walOnWorker});
 	} catch (const std::exception&) {
-		activeFlushes.emplace(guid, ActiveFlush{save, {}, pending.trackedBySaveAll});
-		onPlayerFlushed(guid, IOLoginData::FlushResult::Failed, save); // WAL remains; no job started
+		activeFlushes.emplace(guid, ActiveFlush{save, {}, pending.trackedBySaveAll, walOnWorker});
+		// No job started. A WAL that was never written means the snapshot exists only here.
+		onPlayerFlushed(guid, IOLoginData::FlushResult::Failed, save, walOnWorker);
 	}
 }
 
@@ -633,9 +728,9 @@ void SaveManager::completeTrackedFlush() noexcept
 			periodicSaveOutcome = cycleFailures == 0;
 		}
 		saving.store(false, std::memory_order_release);
-		LOG_INFO(fmt::format("[SaveManager] cycle_flush_complete status={} elapsed_ms={} snapshot_us={} wal_us={} failures={}",
+		LOG_INFO(fmt::format("[SaveManager] cycle_flush_complete status={} elapsed_ms={} snapshot_us={} wal_us={} wal_deferred={} failures={}",
 		    cycleFailures ? "partial" : "complete", std::chrono::duration_cast<std::chrono::milliseconds>(
-		    std::chrono::steady_clock::now() - cycleStarted).count(), cycleSnapshotUs, cycleWalUs, cycleFailures));
+		    std::chrono::steady_clock::now() - cycleStarted).count(), cycleSnapshotUs, cycleWalUs, cycleWalDeferred, cycleFailures));
 		if (std::exchange(followupSaveRequested, false) && g_game.getGameState() != GAME_STATE_SHUTDOWN) {
 			g_dispatcher.addTask([this] { saveAll("coalesced-manual"); });
 		}
@@ -687,6 +782,93 @@ bool SaveManager::savePendingFlushToDB(uint32_t guid, IOLoginData::PlayerSaveSna
 	return transaction.begin() && writePendingFlushRows(guid, save) && transaction.commit();
 }
 
+bool SaveManager::lockPlayerRowsNoWait(uint32_t guid, bool& busy)
+{
+	// The WAL insert's foreign key needs a shared lock on the `players` row, and
+	// replacing the WAL needs its rows: take both now, or fail at once.
+	Database& db = Database::getInstance();
+	Database::QuietLockBusyScope quiet;
+	const bool locked =
+	    db.executeQuery(fmt::format("SELECT `id` FROM `players` WHERE `id`={} FOR UPDATE NOWAIT", guid)) &&
+	    db.executeQuery(fmt::format("SELECT `guid` FROM `player_save_async_pending` WHERE `guid`={} FOR UPDATE NOWAIT", guid));
+	busy = !locked && db.lastQueryWasLockBusy();
+	return locked;
+}
+
+bool SaveManager::noWaitSupported()
+{
+	if (noWaitAvailable) {
+		return *noWaitAvailable;
+	}
+	Database& db = Database::getInstance();
+	if (db.isInTransaction()) {
+		return false; // undecided; never probe inside a caller's transaction
+	}
+	// MySQL 8.0.1+ and MariaDB 10.3+ accept NOWAIT. Older servers keep the previous
+	// (waiting) behaviour rather than failing every save.
+	if (db.executeQuery("SELECT `id` FROM `players` WHERE 1=0 FOR UPDATE NOWAIT")) {
+		noWaitAvailable = true;
+	} else if (db.getLastErrno() == 1064 /* ER_PARSE_ERROR */) {
+		noWaitAvailable = false;
+		LOG_WARN("[SaveManager] The database server does not support FOR UPDATE NOWAIT: WAL writes may wait for row locks on the dispatcher.");
+	} else {
+		return false; // transient failure: decide on a later call
+	}
+	return *noWaitAvailable;
+}
+
+SaveManager::WalWrite SaveManager::writeWalNoWait(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
+{
+	if (!noWaitSupported()) {
+		return savePendingFlushToDB(guid, save) ? WalWrite::Written : WalWrite::Failed;
+	}
+	if (Database::getInstance().isInTransaction()) {
+		LOG_ERROR(fmt::format("[SaveManager] guid={} WAL write refused: database already in a transaction.", guid));
+		return WalWrite::Failed;
+	}
+	DBTransaction transaction;
+	if (!transaction.begin()) {
+		return WalWrite::Failed;
+	}
+	bool busy = false;
+	if (!lockPlayerRowsNoWait(guid, busy)) {
+		// Only locking reads ran: whatever happens to the rollback, nothing was written.
+		transaction.rollback();
+		return busy ? WalWrite::Busy : WalWrite::Failed;
+	}
+	return writePendingFlushRows(guid, save) && transaction.commit() ? WalWrite::Written : WalWrite::Failed;
+}
+
+IOLoginData::FlushResult SaveManager::writeWalOnWorker(uint32_t guid, const IOLoginData::PlayerSaveSnapshot& save)
+{
+	Database& db = Database::getInstance();
+	for (uint8_t attempt = 0; attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS; ++attempt) {
+		DBTransaction transaction;
+		if (!transaction.begin()) {
+			return IOLoginData::FlushResult::Failed;
+		}
+		// Wait for the player's row BEFORE touching the WAL table: waiting inside
+		// the WAL insert (its foreign key check) would hold gap locks on the WAL
+		// index meanwhile and stall other players' WAL inserts on the dispatcher.
+		if (!db.executeQuery(fmt::format("SELECT `id` FROM `players` WHERE `id`={} FOR UPDATE", guid)) ||
+		    !insertWalRows(guid, save)) {
+			const bool retryable = db.lastQueryWasDeadlock();
+			if (!transaction.rollback()) {
+				return IOLoginData::FlushResult::Indeterminate;
+			}
+			if (retryable && attempt + 1 < DBTransaction::TRANSACTION_MAX_ATTEMPTS) {
+				continue;
+			}
+			return IOLoginData::FlushResult::Failed;
+		}
+		if (transaction.commit()) {
+			return IOLoginData::FlushResult::Committed;
+		}
+		return db.lastFailureIndeterminate() ? IOLoginData::FlushResult::Indeterminate : IOLoginData::FlushResult::Failed;
+	}
+	return IOLoginData::FlushResult::Failed;
+}
+
 bool SaveManager::writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
 {
 	const auto walStart = std::chrono::steady_clock::now();
@@ -698,22 +880,33 @@ bool SaveManager::writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSn
 	if (hasFailedRecovery(guid)) {
 		return false;
 	}
+	prepareWal(guid, save);
+	return insertWalRows(guid, save);
+}
+
+void SaveManager::prepareWal(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
+{
 	Database& db = Database::getInstance();
 	std::string fingerprint;
 	for (const auto& query : save.queries) {
 		fingerprint += std::to_string(query.size()) + ":" + query;
 	}
 	const uint64_t generation = ++nextWalGeneration;
-	const auto header = db.escapeString(fmt::format("-- tfs-save:{:d}:{}", generation, transformToSHA1Hex(fingerprint)));
+	save.walHeader = db.escapeString(fmt::format("-- tfs-save:{:d}:{}", generation, transformToSHA1Hex(fingerprint)));
 	// A worker for an older generation must never delete a newer queued WAL, even under ABA state transitions.
 	save.walClearQuery = fmt::format(
 	    "DELETE w FROM `player_save_async_pending` w INNER JOIN `player_save_async_pending` h ON h.`guid`=w.`guid` "
-	    "AND h.`query_index`=0 AND h.`query_text`={} WHERE w.`guid`={}", header, guid);
+	    "AND h.`query_index`=0 AND h.`query_text`={} WHERE w.`guid`={}", save.walHeader, guid);
+}
+
+bool SaveManager::insertWalRows(uint32_t guid, const IOLoginData::PlayerSaveSnapshot& save)
+{
+	Database& db = Database::getInstance();
 	if (!db.executeQuery(fmt::format("DELETE FROM `player_save_async_pending` WHERE `guid`={}", guid))) {
 		return false;
 	}
 	DBInsert insert("INSERT INTO `player_save_async_pending` (`guid`,`query_index`,`query_text`,`created_at`) VALUES ");
-	if (!insert.addRow(fmt::format("{},0,{},UNIX_TIMESTAMP()", guid, header))) {
+	if (!insert.addRow(fmt::format("{},0,{},UNIX_TIMESTAMP()", guid, save.walHeader))) {
 		return false;
 	}
 	for (size_t i = 0; i < save.queries.size(); ++i) {
