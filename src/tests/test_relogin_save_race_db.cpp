@@ -137,7 +137,13 @@ public:
 	}
 	~RowLockHolder()
 	{
-		release();
+		// Never let a failed COMMIT escape a destructor (std::terminate would
+		// hide the real failure); closing the connection rolls back anyway.
+		try {
+			release();
+		} catch (...) {
+			std::cerr << "[phase6] row lock release failed during cleanup\n";
+		}
 		mysql_close(handle);
 	}
 	void release()
@@ -171,13 +177,27 @@ public:
 	{
 		blocker = g_threadPool.submit_task([gate = gate] { gate.wait(); });
 	}
+	WorkerGate(const WorkerGate&) = delete;
+	WorkerGate& operator=(const WorkerGate&) = delete;
+	// A failed check before open() must not leave the only worker blocked:
+	// RuntimeGuard's thread-pool shutdown would then wait for it forever.
+	~WorkerGate()
+	{
+		if (!opened) {
+			opened = true;
+			release.set_value();
+			blocker.wait();
+		}
+	}
 	void open()
 	{
+		opened = true;
 		release.set_value();
 		blocker.get();
 	}
 
 private:
+	bool opened = false;
 	std::promise<void> release;
 	std::shared_future<void> gate;
 	std::future<void> blocker;
@@ -334,16 +354,22 @@ TEST_CASE(relogin_barrier_validation_against_real_database)
 	town->setTemplePos(Position(100, 100, 7));
 	g_game.map.towns.addTown(1, town);
 
-	// Must precede the first flush: the worker opens its own connection lazily
-	// and picks the global value up then.
-	execSql(fmt::format("SET GLOBAL innodb_lock_wait_timeout={}", LOCK_WAIT_TIMEOUT_SECONDS));
-	execSql(fmt::format("SET SESSION innodb_lock_wait_timeout={}", LOCK_WAIT_TIMEOUT_SECONDS));
 	seedCharacters();
 
 	g_dispatcher.start();
 	g_threadPool.start(1);
 	RuntimeGuard runtime;
 	WorldEventsGuard world;
+
+	// Shorten the lock wait only on this test's own sessions (Database keeps
+	// one connection per thread): the dispatcher, the single save worker and
+	// this thread. Never SET GLOBAL, which would outlive the test and affect
+	// every other client of the server.
+	const std::string shortLockWait =
+	    fmt::format("SET SESSION innodb_lock_wait_timeout={}", LOCK_WAIT_TIMEOUT_SECONDS);
+	execSql(shortLockWait);
+	dispatch([&] { execSql(shortLockWait); });
+	CHECK(g_threadPool.submit_task([&] { return Database::getInstance().executeQuery(shortLockWait); }).get());
 
 	// 1. Logout followed by an immediate login: the save is still in flight
 	//    (worker blocked by a row lock) when the new session asks to load.
@@ -422,12 +448,15 @@ TEST_CASE(relogin_barrier_validation_against_real_database)
 		auto lock = std::make_unique<RowLockHolder>(PLAYER_SLOW);
 		gate_PLAYER_SLOW.open();
 		const auto start = std::chrono::steady_clock::now();
-		std::thread releaser([&] {
+		std::jthread releaser([&] {
+			mysql_thread_init();
 			std::this_thread::sleep_for(std::chrono::milliseconds(LOCK_WAIT_TIMEOUT_SECONDS * 1000 / 2));
 			lock->release();
+			mysql_thread_end();
 		});
-		CHECK(pumpUntil([&] { return barrier.fired.load(); }, std::chrono::seconds(10)));
+		const bool fired = pumpUntil([&] { return barrier.fired.load(); }, std::chrono::seconds(10));
 		releaser.join();
+		CHECK(fired);
 		CHECK(barrier.drained.load());
 		CHECK(barrier.at - start >= std::chrono::milliseconds(LOCK_WAIT_TIMEOUT_SECONDS * 1000 / 2));
 		CHECK(sameState(expected, loadAsNewSession(PLAYER_SLOW)));
@@ -449,9 +478,11 @@ TEST_CASE(relogin_barrier_validation_against_real_database)
 		});
 		auto lock = std::make_unique<RowLockHolder>(PLAYER_SHUTDOWN);
 		gate_PLAYER_SHUTDOWN.open();
-		std::thread releaser([&] {
+		std::jthread releaser([&] {
+			mysql_thread_init();
 			std::this_thread::sleep_for(std::chrono::milliseconds(800));
 			lock->release();
+			mysql_thread_end();
 		});
 		bool drained = false;
 		const auto start = std::chrono::steady_clock::now();
@@ -460,7 +491,7 @@ TEST_CASE(relogin_barrier_validation_against_real_database)
 		releaser.join();
 		CHECK(drained);
 		CHECK(elapsed >= std::chrono::milliseconds(700));
-		pumpUntil([&] { return !g_saveManager.hasPendingPlayerSave(PLAYER_SHUTDOWN); }, std::chrono::seconds(5));
+		CHECK(pumpUntil([&] { return !g_saveManager.hasPendingPlayerSave(PLAYER_SHUTDOWN); }, std::chrono::seconds(5)));
 		CHECK(sameState(expected, loadAsNewSession(PLAYER_SHUTDOWN)));
 	}
 
@@ -513,9 +544,7 @@ TEST_CASE(relogin_barrier_validation_against_real_database)
 		std::cout << "[phase6] crash with pending save\n";
 		auto online = makeOnlinePlayer(PLAYER_CRASH, "Relogin920016");
 		PersistedState expected;
-		std::promise<void> releaseWorker;
-		auto gate = releaseWorker.get_future().share();
-		auto blocker = g_threadPool.submit_task([gate] { gate.wait(); });
+		WorkerGate worker; // the "crashed" process never runs its flush
 		dispatch([&] {
 			expected = mutate(*online, 61);
 			CHECK(g_saveManager.savePlayer(online.get()));
@@ -528,9 +557,10 @@ TEST_CASE(relogin_barrier_validation_against_real_database)
 		});
 		CHECK(sameState(expected, loadAsNewSession(PLAYER_CRASH)));
 		// Let the original (pre-"crash") flush run: it must be a harmless replay.
-		releaseWorker.set_value();
-		blocker.get();
-		pumpUntil([&] { return !g_saveManager.hasPendingPlayerSave(PLAYER_CRASH); }, std::chrono::seconds(5));
+		// (Current snapshots write absolute values only; the additive legacy
+		// online-time form exists only in WAL rows from older binaries.)
+		worker.open();
+		CHECK(pumpUntil([&] { return !g_saveManager.hasPendingPlayerSave(PLAYER_CRASH); }, std::chrono::seconds(5)));
 		CHECK(sameState(expected, loadAsNewSession(PLAYER_CRASH)));
 	}
 }
