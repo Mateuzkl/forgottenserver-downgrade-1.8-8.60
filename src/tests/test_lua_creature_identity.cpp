@@ -450,6 +450,67 @@ TEST_CASE(retained_token_is_not_accepted_by_a_new_handle_at_the_collected_owners
 	reuse.uninstall(L);
 }
 
+// debug.setmetatable can give a creature metatable (so luaCreatureGC and
+// every Creature method) to a userdata of any size and content. Neither the
+// finalizer nor remove() may write into it.
+TEST_CASE(creature_metatable_on_a_foreign_userdata_is_not_written)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	auto* tiny = static_cast<unsigned char*>(lua_newuserdatauv(L, 1, 0)); // smaller than a pointer
+	*tiny = 0x5A;
+	luaL_getmetatable(L, "Player");
+	lua_setmetatable(L, -2);
+	const int tinyHandle = lua_gettop(L);
+	// Exactly a handle's size, a live creature's address in front, no token.
+	auto* sameSize = static_cast<Player**>(lua_newuserdatauv(L, sizeof(Lua::CreatureHandleBlock), 2));
+	*sameSize = player.get();
+	luaL_getmetatable(L, "Player");
+	lua_setmetatable(L, -2);
+	const int sameSizeHandle = lua_gettop(L);
+
+	for (int handle : {tinyHandle, sameSizeHandle}) {
+		CHECK(Lua::getUserdata<Player>(L, handle) == nullptr);
+		lua_pushvalue(L, handle);
+		lua_setglobal(L, "foreign");
+		runString(L, "Creature.remove(foreign); foreign = nil");
+		luaL_getmetatable(L, "Player");
+		lua_getfield(L, -1, "__gc");
+		lua_pushvalue(L, handle);
+		CHECK(lua_pcall(L, 1, 0, 0) == LUA_OK);
+		lua_settop(L, sameSizeHandle);
+	}
+	CHECK(*tiny == 0x5A);
+	CHECK(*sameSize == player.get());
+	lua_settop(L, top);
+	lua_gc(L, LUA_GCCOLLECT);
+}
+
+// Creature.remove(x) with another userdata type, from plain Lua (no debug
+// library), must not write into it.
+TEST_CASE(creature_remove_on_another_userdata_type_does_not_touch_it)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "someCreature");
+	auto* other = static_cast<Player**>(lua_newuserdatauv(L, sizeof(Player*), 0));
+	*other = player.get();
+	lua_setglobal(L, "notACreature");
+	runString(L, "Creature.remove(notACreature)");
+	lua_getglobal(L, "notACreature");
+	CHECK(*static_cast<Player**>(lua_touserdata(L, -1)) == player.get());
+	lua_pop(L, 1);
+	CHECK(runString(L, "return someCreature:getName()") == "Live");
+	runString(L, "someCreature = nil; notACreature = nil; collectgarbage('collect')");
+}
+
 TEST_CASE(binding_is_idempotent_and_set_creature_metatable_keeps_the_original_token)
 {
 	LuaFixture f;
