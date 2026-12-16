@@ -1423,12 +1423,18 @@ Thing* Lua::getThing(lua_State* L, int32_t arg)
 			case LuaData_Item:
 				thing = getSharedPtr<Item>(L, arg).get();
 				break;
-			case LuaData_Container:
-				thing = getSharedPtr<Item>(L, arg)->getContainer();
+			// The handle's shared_ptr is empty after item:remove() on an
+			// already-removed item, after a failed removal, and after __gc.
+			case LuaData_Container: {
+				const auto& item = getSharedPtr<Item>(L, arg);
+				thing = item ? item->getContainer() : nullptr;
 				break;
-			case LuaData_Teleport:
-				thing = getSharedPtr<Item>(L, arg)->getTeleport();
+			}
+			case LuaData_Teleport: {
+				const auto& item = getSharedPtr<Item>(L, arg);
+				thing = item ? item->getTeleport() : nullptr;
 				break;
+			}
 			case LuaData_Player:
 				thing = getUserdata<Player>(L, arg);
 				break;
