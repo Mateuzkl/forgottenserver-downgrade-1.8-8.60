@@ -71,6 +71,12 @@ TEST_CASE(released_container_handle_compares_without_dereferencing_null)
 	CHECK(runString(L, "return tostring(released:remove())") == "false");
 	CHECK(runString(L, "return tostring(released == other)") == "false");
 	CHECK(runString(L, "return tostring(other == released)") == "false");
+
+	// Two released handles name no item at all: not equal either (they used
+	// to compare nil == nil).
+	CHECK(runString(L, "return tostring(other:remove())") == "false");
+	CHECK(runString(L, "return tostring(released == other)") == "false");
+	CHECK(runString(L, "return tostring(rawequal(released, released))") == "true");
 	runString(L, "released = nil; other = nil; collectgarbage('collect')");
 }
 

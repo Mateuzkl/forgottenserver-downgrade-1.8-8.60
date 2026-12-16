@@ -5181,7 +5181,10 @@ int LuaScriptInterface::luaUserdataCompare(lua_State* L)
 	}
 
 	if (typeA >= LuaData_Item && typeA <= LuaData_Teleport && typeB >= LuaData_Item && typeB <= LuaData_Teleport) {
-		Lua::pushBoolean(L, Lua::getThing(L, 1) == Lua::getThing(L, 2));
+		// A released handle (getThing == nullptr) names no item, so it is
+		// never equal to another handle, released or not.
+		Thing* thingA = Lua::getThing(L, 1);
+		Lua::pushBoolean(L, thingA && thingA == Lua::getThing(L, 2));
 		return 1;
 	}
 
