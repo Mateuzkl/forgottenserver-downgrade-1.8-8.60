@@ -408,6 +408,11 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 		return false;
 	}
 	g_logger().setLevel(parseLogLevel(getString(ConfigManager::LOG_LEVEL)));
+	Lua::setCreatureUserdataCacheEnabled(getBoolean(ConfigManager::LUA_CREATURE_USERDATA_CACHE));
+	Lua::setCreatureUserdataCacheStatsEnabled(getBoolean(ConfigManager::LUA_CREATURE_USERDATA_CACHE_STATS));
+	if (Lua::isCreatureUserdataCacheEnabled()) {
+		LOG_INFO(">> Experimental Lua creature userdata cache enabled");
+	}
 #ifdef STATS_ENABLED
 	g_stats.prepareFileLogging();
 #endif

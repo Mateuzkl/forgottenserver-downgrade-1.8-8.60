@@ -809,6 +809,9 @@ CreatureUserdataCacheStats getCreatureUserdataCacheStats();
 void resetCreatureUserdataCacheStats();
 void setCreatureUserdataCacheEnabled(bool enabled);
 bool isCreatureUserdataCacheEnabled();
+// Counters are only updated while enabled (default off).
+void setCreatureUserdataCacheStatsEnabled(bool enabled);
+bool isCreatureUserdataCacheStatsEnabled();
 // Pushes the cached userdata for this creature and returns true, or pushes
 // nothing and returns false.
 bool pushCachedCreatureUserdata(lua_State* L, const Creature* creature);

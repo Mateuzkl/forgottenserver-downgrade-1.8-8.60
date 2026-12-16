@@ -1121,7 +1121,10 @@ int32_t Lua::popCallback(lua_State* L) { return luaL_ref(L, LUA_REGISTRYINDEX); 
 namespace {
 
 Lua::CreatureUserdataCacheStats creatureCacheStats;
-bool creatureCacheEnabled = true;
+// Experimental: off unless config.lua enables it (luaCreatureUserdataCache).
+bool creatureCacheEnabled = false;
+// Counting costs a few increments per push; off unless luaCreatureUserdataCacheStats.
+bool creatureCacheStatsEnabled = false;
 // Its address is the registry key of the per-state cache table.
 const char creatureCacheRegistryKey = 0;
 
@@ -1188,7 +1191,9 @@ void cacheCreatureUserdata(lua_State* L, int index, std::string_view metatableNa
 	lua_pushvalue(L, index);
 	lua_rawseti(L, -2, creature->getID());
 	lua_pop(L, 1);
-	++creatureCacheStats.inserts;
+	if (creatureCacheStatsEnabled) {
+		++creatureCacheStats.inserts;
+	}
 }
 
 // Whether the userdata at `index` still carries the canonical metatable of
@@ -1216,6 +1221,8 @@ Lua::CreatureUserdataCacheStats Lua::getCreatureUserdataCacheStats() { return cr
 void Lua::resetCreatureUserdataCacheStats() { creatureCacheStats = {}; }
 void Lua::setCreatureUserdataCacheEnabled(bool enabled) { creatureCacheEnabled = enabled; }
 bool Lua::isCreatureUserdataCacheEnabled() { return creatureCacheEnabled; }
+void Lua::setCreatureUserdataCacheStatsEnabled(bool enabled) { creatureCacheStatsEnabled = enabled; }
+bool Lua::isCreatureUserdataCacheStatsEnabled() { return creatureCacheStatsEnabled; }
 void Lua::pushCreatureUserdataCacheTable(lua_State* L) { pushCreatureCacheTable(L); }
 
 bool Lua::pushCachedCreatureUserdata(lua_State* L, const Creature* creature)
@@ -1242,13 +1249,19 @@ bool Lua::pushCachedCreatureUserdata(lua_State* L, const Creature* creature)
 		}
 		if (hit) {
 			lua_remove(L, -2); // drop the cache table, keep the userdata
-			++creatureCacheStats.hits;
+			if (creatureCacheStatsEnabled) {
+				++creatureCacheStats.hits;
+			}
 			return true;
 		}
-		++creatureCacheStats.stale;
+		if (creatureCacheStatsEnabled) {
+			++creatureCacheStats.stale;
+		}
 	}
 	lua_pop(L, 2);
-	++creatureCacheStats.misses;
+	if (creatureCacheStatsEnabled) {
+		++creatureCacheStats.misses;
+	}
 	return false;
 }
 

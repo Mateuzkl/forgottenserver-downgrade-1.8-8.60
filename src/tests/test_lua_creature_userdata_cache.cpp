@@ -75,11 +75,13 @@ struct LuaFixture
 	{
 		CHECK(g_luaEnvironment.initState());
 		Lua::setCreatureUserdataCacheEnabled(true);
+		Lua::setCreatureUserdataCacheStatsEnabled(true);
 		Lua::resetCreatureUserdataCacheStats();
 	}
 	~LuaFixture()
 	{
-		Lua::setCreatureUserdataCacheEnabled(true);
+		Lua::setCreatureUserdataCacheEnabled(false);
+		Lua::setCreatureUserdataCacheStatsEnabled(false);
 		g_luaEnvironment.closeState();
 	}
 	lua_State* L() const { return g_luaEnvironment.getLuaState(); }
@@ -122,6 +124,28 @@ std::string metatableName(lua_State* L, int index)
 }
 
 } // namespace
+
+// Registered first so it runs before any fixture changes the switches: the
+// cache is experimental and must stay off unless config.lua enables it.
+TEST_CASE(cache_and_its_counters_are_off_by_default)
+{
+	CHECK(!Lua::isCreatureUserdataCacheEnabled());
+	CHECK(!Lua::isCreatureUserdataCacheStatsEnabled());
+}
+
+TEST_CASE(counters_stay_at_zero_unless_enabled)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	Lua::setCreatureUserdataCacheStatsEnabled(false);
+	auto player = makeCreature(0x40001000, "Counted");
+	pushCreature(L, player.get());
+	pushCreature(L, player.get());
+	CHECK(lua_rawequal(L, -1, -2)); // the cache itself still works
+	const auto stats = Lua::getCreatureUserdataCacheStats();
+	CHECK(stats.hits == 0 && stats.misses == 0 && stats.stale == 0 && stats.inserts == 0);
+	lua_pop(L, 2);
+}
 
 TEST_CASE(repeated_push_of_a_live_creature_reuses_its_userdata)
 {

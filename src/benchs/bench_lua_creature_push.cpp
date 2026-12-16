@@ -159,6 +159,7 @@ void BM_LuaCreatureCallbacksPerTick(benchmark::State& state)
 {
 #ifdef TFS_HAS_CREATURE_USERDATA_CACHE
 	Lua::setCreatureUserdataCacheEnabled(state.range(1) != 0);
+	Lua::setCreatureUserdataCacheStatsEnabled(true);
 #endif
 	World world(static_cast<size_t>(state.range(0)));
 	std::vector<double> tickMicros;

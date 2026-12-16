@@ -186,7 +186,7 @@ Inspirado no Atlas #406, mas sem as suas propriedades perigosas:
 - Inserção só quando o userdata recebeu a metatable **canônica** da criatura (`Player`/`Monster`/`Npc`). Um userdata compartilhado nunca tem a metatable trocada (`setMetatable`/`setCreatureMetatable` não retipam um userdata que já tem metatable).
 - User values preservados: token (uv 1) é o mesmo para todos os detentores; o ID gravado pelo `addEvent` (uv 2) é sempre o ID da mesma criatura.
 - Finalizadores inalterados (§2.3), idempotentes.
-- Pode ser desligado (`Lua::setCreatureUserdataCacheEnabled(false)`); contadores de hits/misses/stale/inserts para diagnóstico.
+- **Desligado por padrão** (ver §5.5). Contadores de hits/misses/stale/inserts opcionais, também desligados por padrão.
 
 ### 5.2 Mudanças de semântica
 
@@ -230,6 +230,20 @@ CV das repetições ≤ 4,6% em todas as linhas.
 4. **Limite da medição**: o acerto de 100% vem de criaturas vivas empilhadas repetidamente entre coletas. Em produção, cada ciclo completo de GC limpa as entradas de criaturas não referenciadas; a taxa real de acerto depende da frequência do GC e **não foi medida num servidor com clientes**. Os contadores de diagnóstico existem para isso.
 
 **Recomendação:** manter o #360 como **experimental**. O ganho é mensurável e reproduzível no benchmark, mas o benefício em produção depende de uma taxa de acerto não medida, e o cache muda a semântica de `rawequal`/chave de tabela (§5.2). Fazer merge do #357 primeiro; decidir o #360 depois de medir a taxa de acerto em carga real.
+
+### 5.5 Configuração (experimental, desligado por padrão)
+
+```lua
+-- config.lua (lido só na inicialização; sem reload)
+luaCreatureUserdataCache = false       -- true liga o cache
+luaCreatureUserdataCacheStats = false  -- true conta hits/misses/stale/inserts
+```
+
+- Com o cache desligado, `pushCachedCreatureUserdata` retorna na primeira instrução: o caminho é o mesmo do #357 (coluna "cache off" da §5.3).
+- Com o cache ligado, uma linha `>> Experimental Lua creature userdata cache enabled` na inicialização.
+- Com os contadores ligados, **uma** linha no shutdown: `>> Lua creature userdata cache: enabled=… hits=… misses=… stale=… inserts=…`. Nada é registrado por push ou por ciclo (sem spam no console). Desligados, nenhum contador é incrementado.
+- Comparar com e sem cache: o benchmark `bench_lua_creature_push` já roda os dois modos (`BM_LuaCreatureCallbacksPerTick/<criaturas>/<0|1>`); num servidor, alternar `luaCreatureUserdataCache` entre duas inicializações e comparar a métrica de interesse com os contadores ligados.
+- Testes: `cache_and_its_counters_are_off_by_default` (estado inicial do processo) e `counters_stay_at_zero_unless_enabled`.
 
 ---
 
