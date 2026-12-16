@@ -1256,7 +1256,15 @@ int LuaScriptInterface::luaItemGC(lua_State* L)
 {
 	auto* ptr = static_cast<std::shared_ptr<Item>*>(lua_touserdata(L, 1));
 	if (ptr) {
+		// Release the reference, then leave a freshly constructed empty
+		// shared_ptr in place (same pattern as luaSharedPtrGC). A finalizer
+		// that runs later in the same GC cycle (any Lua __gc that still
+		// reaches this handle), or a repeated __gc call, must find a valid
+		// empty pointer, not a destroyed object whose stale bits still point
+		// at an Item that may already be freed. An empty shared_ptr has a
+		// trivial teardown, so Lua freeing the storage afterwards is fine.
 		std::destroy_at(ptr);
+		std::construct_at(ptr);
 	}
 	return 0;
 }
