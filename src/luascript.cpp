@@ -1118,9 +1118,134 @@ std::string Lua::popString(lua_State* L)
 int32_t Lua::popCallback(lua_State* L) { return luaL_ref(L, LUA_REGISTRYINDEX); }
 
 // Metatables
+namespace {
+
+Lua::CreatureUserdataCacheStats creatureCacheStats;
+bool creatureCacheEnabled = true;
+// Its address is the registry key of the per-state cache table.
+const char creatureCacheRegistryKey = 0;
+
+void pushCreatureCacheTable(lua_State* L)
+{
+	if (lua_rawgetp(L, LUA_REGISTRYINDEX, &creatureCacheRegistryKey) == LUA_TTABLE) {
+		return;
+	}
+	lua_pop(L, 1);
+	lua_createtable(L, 0, 64);
+	lua_createtable(L, 0, 1);
+	lua_pushliteral(L, "v");
+	lua_setfield(L, -2, "__mode");
+	lua_setmetatable(L, -2);
+	lua_pushvalue(L, -1);
+	lua_rawsetp(L, LUA_REGISTRYINDEX, &creatureCacheRegistryKey);
+}
+
+const char* canonicalCreatureMetatable(const Creature& creature)
+{
+	if (creature.isPlayer()) {
+		return "Player";
+	}
+	if (creature.isMonster()) {
+		return "Monster";
+	}
+	if (creature.isNpc()) {
+		return "Npc";
+	}
+	return nullptr;
+}
+
+// The live creature a creature userdata at `index` was bound to, or nullptr.
+const Creature* boundCreature(lua_State* L, int index)
+{
+	auto** raw = static_cast<Creature**>(lua_touserdata(L, index));
+	if (!raw || !*raw) {
+		return nullptr;
+	}
+	Lua::CreatureLifetimeToken* token = Lua::getCreatureLifetimeToken(L, index);
+	if (!token) {
+		return nullptr;
+	}
+	auto creature = token->ref.lock();
+	return creature && !creature->isRemoved() ? creature.get() : nullptr;
+}
+
+// Called once a fresh creature userdata has its metatable. Only a userdata
+// carrying its creature's canonical metatable is ever shared.
+void cacheCreatureUserdata(lua_State* L, int index, std::string_view metatableName)
+{
+	if (!creatureCacheEnabled) {
+		return;
+	}
+	const Creature* creature = boundCreature(L, index);
+	if (!creature || creature->getID() == 0) {
+		return;
+	}
+	const char* canonical = canonicalCreatureMetatable(*creature);
+	if (!canonical || metatableName != canonical) {
+		return;
+	}
+	pushCreatureCacheTable(L);
+	lua_pushvalue(L, index);
+	lua_rawseti(L, -2, creature->getID());
+	lua_pop(L, 1);
+	++creatureCacheStats.inserts;
+}
+
+bool isCreatureClassName(std::string_view name)
+{
+	return name == "Player" || name == "Monster" || name == "Npc" || name == "Creature";
+}
+
+} // namespace
+
+Lua::CreatureUserdataCacheStats Lua::getCreatureUserdataCacheStats() { return creatureCacheStats; }
+void Lua::resetCreatureUserdataCacheStats() { creatureCacheStats = {}; }
+void Lua::setCreatureUserdataCacheEnabled(bool enabled) { creatureCacheEnabled = enabled; }
+bool Lua::isCreatureUserdataCacheEnabled() { return creatureCacheEnabled; }
+void Lua::pushCreatureUserdataCacheTable(lua_State* L) { pushCreatureCacheTable(L); }
+
+bool Lua::pushCachedCreatureUserdata(lua_State* L, const Creature* creature)
+{
+	if (!creatureCacheEnabled || !creature || creature->getID() == 0) {
+		return false;
+	}
+
+	pushCreatureCacheTable(L);
+	if (lua_rawgeti(L, -1, creature->getID()) == LUA_TUSERDATA) {
+		auto** raw = static_cast<Creature**>(lua_touserdata(L, -1));
+		CreatureLifetimeToken* token = getCreatureLifetimeToken(L, -1);
+		// Same object: the token's object is alive and sits at the address
+		// of the (live) creature being pushed; two live objects never share
+		// an address. A dead token, an invalidated handle (remove()) or a
+		// different address is a stale entry, never a hit.
+		if (raw && *raw && token && !token->ref.expired() &&
+		    static_cast<const void*>(*raw) == static_cast<const void*>(creature)) {
+			lua_remove(L, -2); // drop the cache table, keep the userdata
+			++creatureCacheStats.hits;
+			return true;
+		}
+		++creatureCacheStats.stale;
+	}
+	lua_pop(L, 2);
+	++creatureCacheStats.misses;
+	return false;
+}
+
 void Lua::setMetatable(lua_State* L, int32_t index, std::string_view name)
 {
 	const int userdataIndex = lua_absindex(L, index);
+	if (isCreatureClassName(name) && lua_type(L, userdataIndex) == LUA_TUSERDATA) {
+		// A creature userdata can be shared through the cache: once it has a
+		// metatable, never change it under the other holders.
+		if (lua_getmetatable(L, userdataIndex) != 0) {
+			lua_pop(L, 1);
+			return;
+		}
+		luaL_getmetatable(L, name.data());
+		lua_setmetatable(L, userdataIndex);
+		cacheCreatureUserdata(L, userdataIndex, name);
+		return;
+	}
 	luaL_getmetatable(L, name.data());
 	lua_setmetatable(L, userdataIndex);
 	if (name == "Party") {
@@ -1190,25 +1315,30 @@ void Lua::setItemMetatable(lua_State* L, int32_t index, const Item* item)
 
 void Lua::setCreatureMetatable(lua_State* L, int32_t index, const Creature* creature)
 {
-	setLuaCrashPhase("Lua::setCreatureMetatable / select creature metatable");
-	if (creature->isPlayer()) {
-		luaL_getmetatable(L, "Player");
-	} else if (creature->isMonster()) {
-		luaL_getmetatable(L, "Monster");
-	} else if (creature->isNpc()) {
-		luaL_getmetatable(L, "Npc");
-	} else {
-		assert(false && "Unknown creature type in Lua::setCreatureMetatable");
-		LOG_ERROR("[Lua::setCreatureMetatable] Unknown creature type: {}", static_cast<int32_t>(creature->getType()));
-		luaL_getmetatable(L, "Creature");
-	}
-	setLuaCrashPhase("Lua::setCreatureMetatable / lua_setmetatable");
-	lua_setmetatable(L, index - 1);
-
+	const int userdataIndex = lua_absindex(L, index);
 	// pushUserdata<T> already bound the token; this only covers a creature
 	// userdata that reached here some other way, and is a no-op otherwise.
 	setLuaCrashPhase("Lua::setCreatureMetatable / bind lifetime token");
-	bindCreatureLifetime(L, index, creature);
+	bindCreatureLifetime(L, userdataIndex, creature);
+
+	// A userdata reused from the cache already carries its canonical
+	// metatable; never change a shared userdata's metatable.
+	if (lua_getmetatable(L, userdataIndex) != 0) {
+		lua_pop(L, 1);
+		return;
+	}
+
+	setLuaCrashPhase("Lua::setCreatureMetatable / select creature metatable");
+	const char* name = canonicalCreatureMetatable(*creature);
+	if (!name) {
+		assert(false && "Unknown creature type in Lua::setCreatureMetatable");
+		LOG_ERROR("[Lua::setCreatureMetatable] Unknown creature type: {}", static_cast<int32_t>(creature->getType()));
+		name = "Creature";
+	}
+	luaL_getmetatable(L, name);
+	setLuaCrashPhase("Lua::setCreatureMetatable / lua_setmetatable");
+	lua_setmetatable(L, userdataIndex);
+	cacheCreatureUserdata(L, userdataIndex, name);
 }
 
 namespace {

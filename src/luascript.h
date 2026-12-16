@@ -768,6 +768,38 @@ CreatureLifetimeToken* getCreatureLifetimeToken(lua_State* L, int32_t arg);
 // happened to share an address.
 bool isSameCreatureIdentity(lua_State* L, int32_t argA, int32_t argB);
 
+// Experimental creature userdata cache (per lua_State).
+//
+// A registry table with weak values maps creature ID -> the creature's
+// userdata, so pushing the same live creature again reuses its userdata
+// instead of allocating a new one (and its lifetime token). A cached entry is
+// reused only if its lifetime token is unexpired AND names the object being
+// pushed (same live address), so neither address reuse nor an ID collision can
+// hand out another creature's userdata. Entries are added only once the
+// userdata carries its creature's canonical metatable, and a reused userdata's
+// metatable is never changed afterwards. Weak values: the cache never keeps a
+// userdata (or creature) alive; an entry disappears when its userdata is
+// collected, before its finalizer runs.
+#define TFS_HAS_CREATURE_USERDATA_CACHE 1
+
+struct CreatureUserdataCacheStats
+{
+	uint64_t hits = 0;
+	uint64_t misses = 0;
+	uint64_t stale = 0;   // an entry existed but was dead or invalidated
+	uint64_t inserts = 0;
+};
+
+CreatureUserdataCacheStats getCreatureUserdataCacheStats();
+void resetCreatureUserdataCacheStats();
+void setCreatureUserdataCacheEnabled(bool enabled);
+bool isCreatureUserdataCacheEnabled();
+// Pushes the cached userdata for this creature and returns true, or pushes
+// nothing and returns false.
+bool pushCachedCreatureUserdata(lua_State* L, const Creature* creature);
+// Diagnostics/tests: pushes this state's cache table (creating it if needed).
+void pushCreatureUserdataCacheTable(lua_State* L);
+
 // Get
 LuaVariant getVariant(lua_State* L, int32_t arg);
 
@@ -1148,6 +1180,12 @@ inline void pushUserdata(lua_State* L, T* value, int nuvalue = 1)
 	if constexpr (std::is_base_of_v<Creature, RawT> || std::is_base_of_v<Tile, RawT>) {
 		if (uservalueCount < 2) {
 			uservalueCount = 2;
+		}
+	}
+
+	if constexpr (std::is_base_of_v<Creature, RawT>) {
+		if (pushCachedCreatureUserdata(L, value)) {
+			return;
 		}
 	}
 
