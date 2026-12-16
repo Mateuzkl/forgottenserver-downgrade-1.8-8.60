@@ -1401,6 +1401,7 @@ void Lua::bindCreatureLifetime(lua_State* L, int32_t index, const Creature* crea
 	}
 
 	auto* token = new (lua_newuserdatauv(L, sizeof(CreatureLifetimeToken), 0)) CreatureLifetimeToken{};
+	token->owner = lua_touserdata(L, userdataIndex);
 	if (creature) {
 		// Bind to the object itself, not to whatever currently holds its ID:
 		// weak_from_this() identifies this exact allocation, and it expires
@@ -1427,13 +1428,18 @@ Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t 
 	if (lua_type(L, arg) != LUA_TUSERDATA) {
 		return nullptr;
 	}
+	const void* handle = lua_touserdata(L, arg); // before the push below shifts relative indices
 
 	// lua_getiuservalue pushes a value in every case, LUA_TNONE included.
 	const int userValueType = lua_getiuservalue(L, arg, 1);
 	CreatureLifetimeToken* token = nullptr;
 	if (userValueType == LUA_TUSERDATA) {
-		// Not lua_touserdata: debug.setuservalue can place any userdata here.
+		// Not lua_touserdata: debug.setuservalue can place any userdata here,
+		// including a genuine token taken from another handle.
 		token = toCreatureLifetimeToken(L, -1);
+		if (token && token->owner != handle) {
+			token = nullptr;
+		}
 	}
 	lua_pop(L, 1);
 	return token;

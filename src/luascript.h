@@ -764,6 +764,12 @@ struct CreatureLifetimeToken
 	// can only come from bindCreatureLifetime.
 	static constexpr uint64_t Magic = 0x544653434c544b31ULL; // "TFSCLTK1"
 	uint64_t magic = Magic;
+	// The creature userdata this token was created for. A token only vouches
+	// for that handle: moved into another one (debug.setuservalue) it is not
+	// accepted, even if the creature it names now sits at the other handle's
+	// address. Both userdata are alive while the token is reachable from
+	// either, so the address cannot have been reused by another userdata.
+	const void* owner = nullptr;
 	std::weak_ptr<Creature> ref;
 };
 
