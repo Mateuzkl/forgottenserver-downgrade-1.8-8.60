@@ -197,41 +197,39 @@ Inspirado no Atlas #406, mas sem as suas propriedades perigosas:
 
 ### 5.3 Medição
 
-`src/benchs/bench_lua_creature_push.cpp` (Google Benchmark 1.8.3), **Lua 5.5.0 com patch**, build `balanced` (Release `-O3 -march=native`, mimalloc, sem LTO), mesmo arquivo de benchmark nas três árvores, máquina ociosa (load < 1,5), 5 repetições × ≥ 2 s, mediana:
+`src/benchs/bench_lua_creature_push.cpp` (Google Benchmark 1.8.3), **Lua 5.5.0 com patch**, build `balanced` (Release `-O3 -march=native`, mimalloc, sem LTO), mesmo arquivo de benchmark nas três árvores, executado só depois de a máquina ficar ociosa (load de 1 min < 1,0), 5 repetições × ≥ 2 s, mediana. Medição refeita depois das correções de review (checagem de acerto endurecida no cache, token com número mágico no #357).
 
 - Mundo com N jogadores; cada tick chama `onThink(creature)` para todos, `onMove` para 20% e `onCombat(attacker, target)` para 10% — cada chamada empilha userdata de criatura pelo caminho real (`pushUserdata` + `setMetatable`).
-- Alocador Lua contador (`lua_Alloc`) para alocações por callback; `tick_p50/p99` = latência do tick inteiro (proxy da latência do dispatcher); `luaKB` = heap Lua no fim (inclui lixo ainda não coletado); `rssMB` = pico de RSS do processo (cumulativo — só a 1ª linha de cada processo é comparável).
+- Alocador Lua contador (`lua_Alloc`) para alocações por callback; `tick_p50/p99` = latência do tick inteiro (proxy da latência do dispatcher).
 
 **Tempo por tick (µs, mediana) e alocações por callback**
 
 | Criaturas | `main` | #357 | #357 + cache | cache desligado |
 |---|---|---|---|---|
-| 250 | 101,9 · 1,08 aloc | 154,5 · 2,15 aloc | **78,0 · 0 aloc** | 157,6 · 2,15 aloc |
-| 2 000 | 885,6 | 1 277 | **653,0** | 1 296 |
-| 10 000 | 4 959 | 7 517 | **4 173** | 7 981 |
+| 250 | 103,9 · 1,08 aloc | 168,4 · 2,15 aloc | **91,3 · 0 aloc** | 167,0 · 2,15 aloc |
+| 2 000 | 864,1 | 1 364 | **753,5** | 1 409 |
+| 10 000 | 4 999 | 7 739 | **4 858** | 8 439 |
 
 **Latência p99 do tick (µs)**
 
 | Criaturas | `main` | #357 | #357 + cache |
 |---|---|---|---|
-| 250 | 198,6 | 287,5 | **134,0** |
-| 2 000 | 1 616 | 2 286 | **958,2** |
-| 10 000 | 17 270 | 40 200 | **5 455** |
+| 250 | 216,2 | 335,8 | **169,1** |
+| 2 000 | 1 682 | 2 890 | **1 396** |
+| 10 000 | 17 260 | 38 280 | **8 711** |
 
-**Push isolado** (`pushUserdata<Player>` + `setMetatable`, ns): `main` 131,4 · #357 280,4 · cache 70,4 (desligado: 282,1).
+**Push isolado** (`pushUserdata<Player>` + `setMetatable`, ns): `main` 136,4 · #357 288,4 · cache 96,9 (desligado: 302,6).
 
-**Heap Lua no fim** (250 criaturas): `main` 331 MB · #357 390 MB · cache 0,34 MB (sem lixo de userdata para coletar). **Pico de RSS** (1ª linha de cada processo): `main` 401 MB · #357 489 MB · cache 13,5 MB.
-
-CV das repetições ≤ 4,3% em todas as linhas (push isolado do #357: 10,5%).
+CV das repetições ≤ 4,6% em todas as linhas.
 
 ### 5.4 Conclusões
 
-1. **O #357 custa caro sozinho**: o token é uma segunda alocação por push; push isolado 2,1× mais lento, tick +44–52%, p99 até 2,3× pior neste cenário sintético. É o preço da correção de segurança, mas precisa ser conhecido.
-2. **O cache recupera e supera**: com acerto, zero alocações por callback; tick 16–26% mais rápido que o `main`, p99 1,5–3,2× melhor, praticamente sem lixo de userdata.
-3. **Cache desligado ≈ #357** (dentro do ruído): o custo do código do cache quando não há acerto é desprezível.
-4. **Limite da medição**: o acerto de 100% vem de criaturas vivas empilhadas repetidamente entre coletas. Em produção, cada ciclo completo de GC limpa as entradas de criaturas não referenciadas, então cada criatura tem pelo menos uma falta por ciclo; a taxa real depende da frequência do GC e não foi medida em servidor com clientes (não disponível). Os contadores de diagnóstico existem para isso.
+1. **O #357 custa caro sozinho**: o token é uma segunda alocação por push; push isolado 2,1× mais lento, tick +55–62%, p99 até 2,2× pior neste cenário sintético. É o preço da correção de segurança.
+2. **O cache recupera o custo**: com acerto, zero alocações por callback; tick 37–46% mais rápido que o #357 sozinho e 3–13% mais rápido que o `main`; p99 1,2–2,0× melhor que o `main`.
+3. **Sem acerto o cache custa um pouco**: com o cache desligado (todas as buscas falham), de 0% a 9% mais lento que o #357 sozinho.
+4. **Limite da medição**: o acerto de 100% vem de criaturas vivas empilhadas repetidamente entre coletas. Em produção, cada ciclo completo de GC limpa as entradas de criaturas não referenciadas; a taxa real de acerto depende da frequência do GC e **não foi medida num servidor com clientes**. Os contadores de diagnóstico existem para isso.
 
-Benefício relevante e reproduzível → PR aberto, dependente do #357.
+**Recomendação:** manter o #360 como **experimental**. O ganho é mensurável e reproduzível no benchmark, mas o benefício em produção depende de uma taxa de acerto não medida, e o cache muda a semântica de `rawequal`/chave de tabela (§5.2). Fazer merge do #357 primeiro; decidir o #360 depois de medir a taxa de acerto em carga real.
 
 ---
 
@@ -289,6 +287,16 @@ Decisão: manter a implementação atual; não introduzir código redundante.
 - **ASan/UBSan nas branches #358 e #359 e na do cache**: rodaram só em Release; o build sanitizado (Debug) foi feito para #357.
 - **Build `full-performance` (LTO)**: não rodado; os benchmarks usam `balanced` (`-O3`, `-march=native`, mimalloc, sem LTO), suficiente para comparação relativa.
 - **Carga de servidor real com clientes conectados**: não disponível; o benchmark (§5) simula ticks de callbacks.
+
+### 9.1 CI e reviews automáticos
+
+| Falha no CI | Causa real | Correção |
+|---|---|---|
+| `test_forge_inventory_safety` aborta (Clang) / SEGFAULT (Windows) em #357, #358, #359 | **Pré-existente no `main` `29753491`**. O `unique_ptr` estático do logger era destruído na saída sem zerar `loggerInitialized`; um destrutor estático posterior passava no `isLoggerInitialized()` das macros `LOG_*` e `g_logger()` lançava exceção dentro do destrutor (`std::terminate`) ou usava o logger destruído (MSVC). A ordem de destruição entre TUs não é especificada, por isso só alguns toolchains falhavam | O dono do logger zera a flag antes de destruí-lo; log tardio vira no-op. Commit idêntico nas três branches |
+| `test_relogin_save_race_db` "Failed 0.00 sec" (GCC, Windows) em #359 | Sem banco, o teste devolve 77, mas não estava na lista de testes `*_db` com `SKIP_RETURN_CODE 77` | Registrado na lista (também ganha o `RESOURCE_LOCK disposable_database`) |
+| #360 sem builds | Os workflows de build só disparam para PRs contra `main`; o #360 tem base `fix/lua-creature-userdata-lifetime` | Builds disparados por `workflow_dispatch` (já existente) na branch do #360; nenhum workflow alterado |
+
+Findings dos bots (Sourcery, Greptile, Vortex, CodeRabbit) foram corrigidos com testes de regressão (token forjado/transplantado, finalizador com metatable estrangeira, handles de item liberados comparando iguais, timeout global do MySQL, gates e threads seguros contra exceção, acerto do cache com token transplantado ou metatable trocada) ou respondidos na thread com a justificativa (colisão de ID no cache, `ProtocolGame::login` real, replay legado de `onlinetime`).
 
 ## 10. Riscos residuais
 
