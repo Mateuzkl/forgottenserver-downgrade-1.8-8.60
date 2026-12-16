@@ -106,11 +106,12 @@ local function cleanupInstanceContent(instanceId)
     if instanceId == 0 then return end
 
     local npcId = instanceNpcs[instanceId]
-    instanceNpcs[instanceId] = nil
     local npc = npcId and Npc(npcId)
     if npc then
         npc:remove()
     end
+    -- Forget the ID only once the NPC is gone (or already left on its own).
+    instanceNpcs[instanceId] = nil
 
     for _, pos in ipairs(WORKBENCH_POSITIONS) do
         local item = getWorkbenchByInstance(pos, instanceId)

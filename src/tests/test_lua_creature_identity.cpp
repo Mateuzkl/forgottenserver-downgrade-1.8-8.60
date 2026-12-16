@@ -246,6 +246,70 @@ TEST_CASE(forged_lifetime_token_is_rejected)
 	lua_settop(L, top);
 }
 
+// debug.getmetatable + debug.setmetatable can give any userdata the token's
+// metatable (and so its __gc). Neither validation nor the finalizer may then
+// treat its bytes as a token.
+TEST_CASE(token_metatable_on_a_foreign_userdata_is_not_trusted)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	const int handle = lua_gettop(L);
+	lua_getiuservalue(L, handle, 1);
+	CHECK(lua_getmetatable(L, -1) == 1);
+	const int tokenMetatable = lua_gettop(L);
+
+	// Too small for a token: the finalizer must not write a weak_ptr into it.
+	lua_newuserdatauv(L, 1, 0);
+	lua_pushvalue(L, tokenMetatable);
+	lua_setmetatable(L, -2);
+	CHECK(Lua::toCreatureLifetimeToken(L, -1) == nullptr);
+	lua_pop(L, 1);
+
+	// Right size, wrong content (no magic): rejected as well.
+	auto* sameSize = static_cast<unsigned char*>(lua_newuserdatauv(L, sizeof(Lua::CreatureLifetimeToken), 0));
+	std::fill_n(sameSize, sizeof(Lua::CreatureLifetimeToken), static_cast<unsigned char>(0xCD));
+	lua_pushvalue(L, tokenMetatable);
+	lua_setmetatable(L, -2);
+	CHECK(Lua::toCreatureLifetimeToken(L, -1) == nullptr);
+	lua_setiuservalue(L, handle, 1);
+	CHECK(Lua::getCreatureLifetimeToken(L, handle) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, handle) == nullptr);
+
+	lua_settop(L, top);
+	// Both forgeries are now garbage; their (token) finalizer runs here.
+	lua_gc(L, LUA_GCCOLLECT);
+	lua_gc(L, LUA_GCCOLLECT);
+}
+
+// A genuine token moved onto another creature's handle must not redirect that
+// handle to the token's creature.
+TEST_CASE(token_moved_from_another_handle_does_not_redirect)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto victim = makePlayer("Victim");
+	auto other = makePlayer("Other");
+	Lua::pushUserdata<Player>(L, victim.get());
+	Lua::setMetatable(L, -1, "Player");
+	const int victimHandle = lua_gettop(L);
+	Lua::pushUserdata<Player>(L, other.get());
+	Lua::setMetatable(L, -1, "Player");
+	const int otherHandle = lua_gettop(L);
+
+	lua_getiuservalue(L, otherHandle, 1);
+	lua_setiuservalue(L, victimHandle, 1);
+	CHECK(Lua::getUserdata<Player>(L, victimHandle) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, otherHandle) == other.get());
+	lua_settop(L, top);
+}
+
 TEST_CASE(binding_is_idempotent_and_set_creature_metatable_keeps_the_original_token)
 {
 	LuaFixture f;
@@ -392,20 +456,30 @@ TEST_CASE(handle_reached_from_a_later_lua_finalizer_is_expired_not_dangling)
 	// Lua runs finalizers in reverse order of marking. The holder is marked
 	// first and the handle (and its token) after it, so in the collection the
 	// handle and token are finalized BEFORE the holder's __gc reads the handle.
+	// The creature stays alive throughout, so only the finalizers can make the
+	// handle read as nil, and only the token finalizer can empty the token.
+	lua_register(L, "auditTokenIsEmpty", [](lua_State* L) -> int {
+		const Lua::CreatureLifetimeToken* token = Lua::getCreatureLifetimeToken(L, 1);
+		lua_pushboolean(L, token && token->ref.expired());
+		return 1;
+	});
 	runString(L,
-	          "auditSeen = 'unset'; "
-	          "auditHolder = setmetatable({}, {__gc = function(self) auditSeen = tostring(self.h:getName()) end})");
+	          "auditSeen = 'unset'; auditTokenEmpty = 'unset'; "
+	          "auditHolder = setmetatable({}, {__gc = function(self) "
+	          "  auditSeen = tostring(self.h:getName()); "
+	          "  auditTokenEmpty = tostring(auditTokenIsEmpty(self.h)) "
+	          "end})");
 	auto player = makePlayer("Live");
-	Lua::pushUserdata<Player>(L, player.get());
-	Lua::setMetatable(L, -1, "Player");
+	Lua::pushUserdata<Player>(L, player.get()); // token marked for finalization here
+	Lua::setMetatable(L, -1, "Player");          // handle marked here, after it
 	lua_setglobal(L, "incoming");
 	runString(L, "auditHolder.h = incoming; incoming = nil; auditHolder = nil");
 	lua_gc(L, LUA_GCCOLLECT);
 	lua_gc(L, LUA_GCCOLLECT);
-	const std::string seen = runString(L, "return auditSeen");
-	// Either order of finalization is fine; reaching freed memory is not
-	// (caught by ASan), and the handle must never name another creature.
-	CHECK(seen == "nil" || seen == "Live");
+	// Marking order holder -> token -> handle, so finalization order is
+	// handle -> token -> holder: the holder sees both already finalized.
+	CHECK(runString(L, "return auditSeen") == "nil");
+	CHECK(runString(L, "return auditTokenEmpty") == "true");
 }
 
 // Shutdown: the Lua state is closed while handles to live and dead creatures

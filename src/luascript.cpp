@@ -1221,7 +1221,9 @@ int luaCreatureLifetimeTokenGC(lua_State* L)
 	// userdata, sees an expired reference instead of a destroyed object. An
 	// empty weak_ptr owns nothing, so Lua freeing its storage afterwards
 	// without running ~weak_ptr leaks nothing.
-	if (auto* token = static_cast<Lua::CreatureLifetimeToken*>(lua_touserdata(L, 1))) {
+	// Only a genuine token: debug.setmetatable can attach this metatable (and
+	// so this finalizer) to a userdata that holds no weak_ptr.
+	if (auto* token = Lua::toCreatureLifetimeToken(L, 1)) {
 		token->ref.reset();
 	}
 	return 0;
@@ -1259,6 +1261,16 @@ void Lua::bindCreatureLifetime(lua_State* L, int32_t index, const Creature* crea
 	lua_setiuservalue(L, userdataIndex, 1);
 }
 
+Lua::CreatureLifetimeToken* Lua::toCreatureLifetimeToken(lua_State* L, int32_t index)
+{
+	auto* token = static_cast<CreatureLifetimeToken*>(luaL_testudata(L, index, CreatureLifetimeMetatable));
+	if (!token || lua_rawlen(L, index) != sizeof(CreatureLifetimeToken) ||
+	    token->magic != CreatureLifetimeToken::Magic) {
+		return nullptr;
+	}
+	return token;
+}
+
 Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t arg)
 {
 	if (lua_type(L, arg) != LUA_TUSERDATA) {
@@ -1269,9 +1281,8 @@ Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t 
 	const int userValueType = lua_getiuservalue(L, arg, 1);
 	CreatureLifetimeToken* token = nullptr;
 	if (userValueType == LUA_TUSERDATA) {
-		// luaL_testudata, not lua_touserdata: debug.setuservalue can place any
-		// userdata here, and only our metatable proves the layout.
-		token = static_cast<CreatureLifetimeToken*>(luaL_testudata(L, -1, CreatureLifetimeMetatable));
+		// Not lua_touserdata: debug.setuservalue can place any userdata here.
+		token = toCreatureLifetimeToken(L, -1);
 	}
 	lua_pop(L, 1);
 	return token;
@@ -1295,7 +1306,9 @@ Creature* Lua::getValidatedCreatureUserdata(lua_State* L, int32_t arg)
 	}
 
 	auto creatureRef = token->ref.lock();
-	if (!creatureRef || creatureRef->isRemoved()) {
+	// The token must name the creature this handle was created for: a token
+	// moved from another handle (debug.setuservalue) must not redirect it.
+	if (!creatureRef || creatureRef.get() != *rawUserdata || creatureRef->isRemoved()) {
 		return nullptr;
 	}
 	return creatureRef.get();
