@@ -355,6 +355,14 @@ TEST_CASE(token_moved_into_a_stale_handle_at_the_same_address_is_rejected)
 // whose quarantine would otherwise delay the reuse).
 struct UserdataReuseAllocator
 {
+	UserdataReuseAllocator() = default;
+	UserdataReuseAllocator(const UserdataReuseAllocator&) = delete;
+	UserdataReuseAllocator& operator=(const UserdataReuseAllocator&) = delete;
+	// RAII: a failed CHECK unwinds past the end of the test, and the state
+	// (closed later by LuaFixture) must not keep this object as its allocator.
+	~UserdataReuseAllocator() { uninstall(); }
+
+	lua_State* installedOn = nullptr;
 	lua_Alloc base = nullptr;
 	void* baseUd = nullptr;
 	bool recording = false;
@@ -385,13 +393,17 @@ struct UserdataReuseAllocator
 	{
 		base = lua_getallocf(L, &baseUd);
 		lua_setallocf(L, &UserdataReuseAllocator::alloc, this);
+		installedOn = L;
 	}
-	void uninstall(lua_State* L)
+	void uninstall()
 	{
+		if (!installedOn) {
+			return;
+		}
 		if (parked) {
 			base(baseUd, std::exchange(parked, nullptr), targetSize, 0);
 		}
-		lua_setallocf(L, base, baseUd);
+		lua_setallocf(std::exchange(installedOn, nullptr), base, baseUd);
 	}
 };
 
@@ -447,7 +459,7 @@ TEST_CASE(retained_token_is_not_accepted_by_a_new_handle_at_the_collected_owners
 	lua_settop(L, top);
 	runString(L, "retainedToken = nil; reusedHandle = nil; victimHandle = nil");
 	lua_gc(L, LUA_GCCOLLECT);
-	reuse.uninstall(L);
+	reuse.uninstall();
 }
 
 // debug.setmetatable can give a creature metatable (so luaCreatureGC and
