@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <memory>
 #include <new>
+#include <utility>
 
 extern LuaEnvironment g_luaEnvironment;
 
@@ -346,6 +347,107 @@ TEST_CASE(token_moved_into_a_stale_handle_at_the_same_address_is_rejected)
 	runString(L, "staleHandle = nil; collectgarbage('collect'); collectgarbage('collect')");
 	CHECK(runString(L, "return freshHandle:getName()") == "Second");
 	runString(L, "freshHandle = nil; collectgarbage('collect')");
+}
+
+// Lua-side address reuse, made deterministic: the allocator parks the memory
+// of the first userdata allocated while recording, and hands that exact block
+// to the next userdata of the same size once it is freed (also under ASan,
+// whose quarantine would otherwise delay the reuse).
+struct UserdataReuseAllocator
+{
+	lua_Alloc base = nullptr;
+	void* baseUd = nullptr;
+	bool recording = false;
+	void* target = nullptr;
+	size_t targetSize = 0;
+	void* parked = nullptr;
+
+	static void* alloc(void* ud, void* ptr, size_t osize, size_t nsize)
+	{
+		auto* self = static_cast<UserdataReuseAllocator*>(ud);
+		if (ptr && nsize == 0 && ptr == self->target && !self->parked) {
+			self->parked = ptr; // freed by the GC: keep it for the next handle
+			self->target = nullptr;
+			return nullptr;
+		}
+		if (!ptr && osize == LUA_TUSERDATA && nsize == self->targetSize && self->parked) {
+			return std::exchange(self->parked, nullptr);
+		}
+		void* result = self->base(self->baseUd, ptr, osize, nsize);
+		if (self->recording && !ptr && osize == LUA_TUSERDATA && result) {
+			self->recording = false;
+			self->target = result;
+			self->targetSize = nsize;
+		}
+		return result;
+	}
+	void install(lua_State* L)
+	{
+		base = lua_getallocf(L, &baseUd);
+		lua_setallocf(L, &UserdataReuseAllocator::alloc, this);
+	}
+	void uninstall(lua_State* L)
+	{
+		if (parked) {
+			base(baseUd, std::exchange(parked, nullptr), targetSize, 0);
+		}
+		lua_setallocf(L, base, baseUd);
+	}
+};
+
+// A script keeps a handle's token, detaches it (so the handle's finalizer
+// cannot empty it) and lets the handle be collected. A new handle then gets
+// the collected handle's memory. The kept token must not be accepted by it:
+// identity is not an address that Lua can reuse.
+TEST_CASE(retained_token_is_not_accepted_by_a_new_handle_at_the_collected_owners_address)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+	auto victim = makePlayer("Victim");
+	auto other = makePlayer("Other");
+
+	UserdataReuseAllocator reuse;
+	reuse.install(L);
+	reuse.recording = true;
+	Lua::pushUserdata<Player>(L, victim.get()); // the handle is the first userdata allocated
+	Lua::setMetatable(L, -1, "Player");
+	CHECK(reuse.target != nullptr);
+	const void* collectedAddress = lua_touserdata(L, -1);
+	lua_getiuservalue(L, -1, 1);
+	lua_setglobal(L, "retainedToken");
+	lua_pushnil(L);
+	lua_setiuservalue(L, -2, 1); // detach: the finalizer no longer reaches the token
+	lua_settop(L, top);
+	lua_gc(L, LUA_GCCOLLECT);
+	lua_gc(L, LUA_GCCOLLECT);
+	CHECK(reuse.parked != nullptr); // the handle was collected
+
+	Lua::pushUserdata<Player>(L, other.get());
+	Lua::setMetatable(L, -1, "Player");
+	const int reused = lua_gettop(L);
+	CHECK(lua_touserdata(L, reused) == collectedAddress);
+	lua_getglobal(L, "retainedToken");
+	lua_setiuservalue(L, reused, 1);
+	CHECK(Lua::getCreatureLifetimeToken(L, reused) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, reused) == nullptr);
+
+	// It must not compare equal to a genuine handle of the token's creature.
+	Lua::pushUserdata<Player>(L, victim.get());
+	Lua::setMetatable(L, -1, "Player");
+	const int genuine = lua_gettop(L);
+	CHECK(!Lua::isSameCreatureIdentity(L, reused, genuine));
+	lua_pushvalue(L, reused);
+	lua_setglobal(L, "reusedHandle");
+	lua_pushvalue(L, genuine);
+	lua_setglobal(L, "victimHandle");
+	CHECK(runString(L, "return tostring(reusedHandle == victimHandle)") == "false");
+	CHECK(runString(L, "return victimHandle:getName()") == "Victim");
+
+	lua_settop(L, top);
+	runString(L, "retainedToken = nil; reusedHandle = nil; victimHandle = nil");
+	lua_gc(L, LUA_GCCOLLECT);
+	reuse.uninstall(L);
 }
 
 TEST_CASE(binding_is_idempotent_and_set_creature_metatable_keeps_the_original_token)
