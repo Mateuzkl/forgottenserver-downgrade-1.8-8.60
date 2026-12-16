@@ -1191,6 +1191,20 @@ void cacheCreatureUserdata(lua_State* L, int index, std::string_view metatableNa
 	++creatureCacheStats.inserts;
 }
 
+// Whether the userdata at `index` still carries the canonical metatable of
+// `creature` (debug.setmetatable can change a shared userdata's metatable).
+bool hasCanonicalMetatable(lua_State* L, int index, const Creature& creature)
+{
+	const char* canonical = canonicalCreatureMetatable(creature);
+	if (!canonical || lua_getmetatable(L, index) == 0) {
+		return false;
+	}
+	luaL_getmetatable(L, canonical);
+	const bool same = lua_rawequal(L, -1, -2) != 0;
+	lua_pop(L, 2);
+	return same;
+}
+
 bool isCreatureClassName(std::string_view name)
 {
 	return name == "Player" || name == "Monster" || name == "Npc" || name == "Creature";
@@ -1212,14 +1226,21 @@ bool Lua::pushCachedCreatureUserdata(lua_State* L, const Creature* creature)
 
 	pushCreatureCacheTable(L);
 	if (lua_rawgeti(L, -1, creature->getID()) == LUA_TUSERDATA) {
-		auto** raw = static_cast<Creature**>(lua_touserdata(L, -1));
-		CreatureLifetimeToken* token = getCreatureLifetimeToken(L, -1);
-		// Same object: the token's object is alive and sits at the address
-		// of the (live) creature being pushed; two live objects never share
-		// an address. A dead token, an invalidated handle (remove()) or a
-		// different address is a stale entry, never a hit.
-		if (raw && *raw && token && !token->ref.expired() &&
-		    static_cast<const void*>(*raw) == static_cast<const void*>(creature)) {
+		const int entry = lua_gettop(L);
+		auto** raw = static_cast<Creature**>(lua_touserdata(L, entry));
+		// Same object: the handle points at the (live) creature being pushed,
+		// and its token is alive and names that very object; two live objects
+		// never share an address. A dead token, a token moved in from another
+		// handle, an invalidated handle (remove()), a different address or a
+		// metatable changed under the holders is a stale entry, never a hit.
+		bool hit = false;
+		if (raw && *raw && static_cast<const void*>(*raw) == static_cast<const void*>(creature)) {
+			if (CreatureLifetimeToken* token = getCreatureLifetimeToken(L, entry)) {
+				const auto bound = token->ref.lock();
+				hit = bound && bound.get() == *raw && hasCanonicalMetatable(L, entry, *creature);
+			}
+		}
+		if (hit) {
 			lua_remove(L, -2); // drop the cache table, keep the userdata
 			++creatureCacheStats.hits;
 			return true;

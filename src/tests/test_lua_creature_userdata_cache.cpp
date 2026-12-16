@@ -231,6 +231,54 @@ TEST_CASE(handle_invalidated_by_remove_is_not_reused)
 	lua_settop(L, top);
 }
 
+// debug.setuservalue can move another creature's (live) token into a cached
+// handle. The entry must not be a hit: the token no longer names the object
+// the handle points at.
+TEST_CASE(token_moved_into_a_cached_handle_is_not_a_hit)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto victim = makeCreature(0x40001010, "Victim");
+	auto other = makeCreature(0x40001011, "Other");
+	pushCreature(L, victim.get());
+	pushCreature(L, other.get());
+	lua_getiuservalue(L, top + 2, 1);
+	lua_setiuservalue(L, top + 1, 1);
+	CHECK(Lua::getUserdata<Creature>(L, top + 1) == nullptr);
+
+	pushCreature(L, victim.get());
+	CHECK(!lua_rawequal(L, top + 1, top + 3));
+	CHECK(Lua::getUserdata<Creature>(L, top + 3) == victim.get());
+	CHECK(Lua::getCreatureUserdataCacheStats().stale >= 1);
+	lua_settop(L, top);
+}
+
+// debug.setmetatable can change a cached handle's metatable. Later pushes must
+// get a handle with the canonical metatable, not the modified one.
+TEST_CASE(metatable_changed_under_the_holders_is_not_served)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto creature = makeCreature(0x40001012, "Retyped");
+	pushCreature(L, creature.get());
+	lua_newtable(L);
+	lua_setmetatable(L, top + 1);
+	CHECK(metatableName(L, top + 1) == "other");
+
+	pushCreature(L, creature.get());
+	CHECK(!lua_rawequal(L, top + 1, top + 2));
+	CHECK(metatableName(L, top + 2) == "Monster");
+	CHECK(Lua::getUserdata<Creature>(L, top + 2) == creature.get());
+	// The fresh, canonical handle replaces the entry and is reused from now on.
+	pushCreature(L, creature.get());
+	CHECK(lua_rawequal(L, top + 2, top + 3));
+	lua_settop(L, top);
+}
+
 TEST_CASE(a_shared_userdata_metatable_is_never_changed)
 {
 	LuaFixture f;

@@ -952,7 +952,12 @@ int luaCreatureRemove(lua_State* L)
 		g_game.removeCreature(creature);
 	}
 
-	*creaturePtr = nullptr;
+	// The userdata may be shared by every holder (userdata cache): invalidate
+	// it only if the creature really left. Validation rejects removed
+	// creatures through the lifetime token anyway.
+	if (creature->isRemoved()) {
+		*creaturePtr = nullptr;
+	}
 	pushBoolean(L, true);
 	return 1;
 }
