@@ -743,6 +743,31 @@ void setWeakMetatable(lua_State* L, int32_t index, std::string_view name);
 void setItemMetatable(lua_State* L, int32_t index, const Item* item);
 void setCreatureMetatable(lua_State* L, int32_t index, const Creature* creature);
 
+// Creature userdata identity.
+//
+// Every creature userdata carries, in user value 1, a lifetime token: a
+// userdata with its own "_tfs_creature_lifetime" metatable holding a
+// std::weak_ptr<Creature> to the exact object it was created for. The token is
+// the only identity a creature userdata has; the raw pointer next to it is just
+// an "not explicitly invalidated" flag and is never trusted on its own, because
+// a freed Creature's address can be handed out to a new one (ABA).
+//
+// bindCreatureLifetime() is called by pushUserdata<T> for every Creature type,
+// so no push path can forget it. It is idempotent.
+inline constexpr const char* CreatureLifetimeMetatable = "_tfs_creature_lifetime";
+
+struct CreatureLifetimeToken
+{
+	std::weak_ptr<Creature> ref;
+};
+
+void bindCreatureLifetime(lua_State* L, int32_t index, const Creature* creature);
+CreatureLifetimeToken* getCreatureLifetimeToken(lua_State* L, int32_t arg);
+// True when both creature userdata were created for the same object, even if
+// it has since been destroyed. Never true for two different objects that
+// happened to share an address.
+bool isSameCreatureIdentity(lua_State* L, int32_t argA, int32_t argB);
+
 // Get
 LuaVariant getVariant(lua_State* L, int32_t arg);
 
@@ -1128,6 +1153,10 @@ inline void pushUserdata(lua_State* L, T* value, int nuvalue = 1)
 
 	T** userdata = static_cast<T**>(lua_newuserdatauv(L, sizeof(T*), uservalueCount));
 	*userdata = value;
+
+	if constexpr (std::is_base_of_v<Creature, RawT>) {
+		bindCreatureLifetime(L, -1, value);
+	}
 }
 
 template <class T>

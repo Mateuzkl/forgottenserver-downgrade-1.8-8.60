@@ -942,6 +942,10 @@ int luaCreatureRemove(lua_State* L)
 		return 1;
 	}
 
+	// kickPlayer() runs logout callbacks (Lua) before the removal itself; keep
+	// the object alive for the whole call no matter what those callbacks do.
+	const auto keepAlive = creature->asCreature();
+
 	if (Player* player = dynamic_cast<Player*>(creature)) {
 		player->kickPlayer(true);
 	} else {
@@ -1331,18 +1335,13 @@ int LuaScriptInterface::luaCreatureGC(lua_State* L)
 		*creaturePtr = nullptr;
 	}
 
-	if (getAssociatedValue(L, 1, 1)) {
-		auto* weakPtr = static_cast<std::weak_ptr<Creature>*>(lua_touserdata(L, -1));
-		if (weakPtr) {
-			std::destroy_at(weakPtr);
-		}
-		lua_pop(L, 1);
-
-		// Remove the ownership userdata after destroying its C++ object. This
-		// makes a repeated/finalizer re-entry a no-op without starting a second
-		// weak_ptr lifetime in memory owned by Lua.
-		lua_pushnil(L);
-		lua_setiuservalue(L, 1, 1);
+	// The lifetime token owns its weak_ptr and has its own finalizer
+	// (_tfs_creature_lifetime.__gc). Resetting it here only makes the handle
+	// invalid immediately; it is idempotent and never ends the token's lifetime,
+	// so a repeated finalizer or a later finalizer that still reaches the token
+	// sees an empty reference, not a destroyed object.
+	if (CreatureLifetimeToken* token = getCreatureLifetimeToken(L, 1)) {
+		token->ref.reset();
 	}
 	return 0;
 }

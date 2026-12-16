@@ -69,12 +69,15 @@ function spell.onCastSpell(creature, var)
 
 	combat:execute(creature, var)
 
-	addEvent(function()
-		if creature then
-			var = { type = 2, pos = { x = creature:getPosition().x, y = creature:getPosition().y, z = creature:getPosition().z } }
-			combat:execute(creature, var)
+	-- Resolve by ID when the event fires: a captured userdata is always truthy,
+	-- even after the creature died.
+	addEvent(function(cid)
+		local caster = Creature(cid)
+		if caster then
+			local position = caster:getPosition()
+			combat:execute(caster, { type = 2, pos = { x = position.x, y = position.y, z = position.z } })
 		end
-	end, 2 * 1000)
+	end, 2 * 1000, creature:getId())
 
 	return true
 end

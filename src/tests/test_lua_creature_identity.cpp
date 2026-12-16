@@ -1,0 +1,458 @@
+// Regression tests for the identity of creature userdata in Lua (ABA).
+//
+// A creature userdata stores a raw Creature* next to a lifetime token. Before
+// the fix, any userdata created by pushUserdata<Player|Monster|Npc>() followed
+// by setMetatable(L, -1, "Player") (instead of setCreatureMetatable) had no
+// token, and validation fell back to "is *some* creature alive at this raw
+// address?" (Creature::isAlive). Once the original creature was freed and a new
+// one was allocated at the same address, a handle kept by a script (global,
+// addEvent argument, cached table entry) silently operated on the new creature.
+//
+// Address reuse is made deterministic here by constructing successive players
+// in the same storage, which is exactly what the allocator may do on its own.
+
+#include "../otpch.h"
+
+#include "../game.h"
+#include "../luascript.h"
+#include "../monster.h"
+#include "../player.h"
+#include "../scriptmanager.h"
+#include "test_support.h"
+
+#include <algorithm>
+#include <memory>
+#include <new>
+
+extern LuaEnvironment g_luaEnvironment;
+
+namespace {
+
+struct LuaFixture
+{
+	LuaFixture() { CHECK(g_luaEnvironment.initState()); }
+	~LuaFixture() { g_luaEnvironment.closeState(); }
+	lua_State* L() const { return g_luaEnvironment.getLuaState(); }
+};
+
+// Constructs players one at a time in one fixed slot, so every player made by
+// the same arena has the same address. The shared_ptr owns only the lifetime;
+// the deleter runs the destructor and leaves the storage for the next player.
+class SameAddressArena
+{
+public:
+	std::shared_ptr<Player> make(const char* name)
+	{
+		auto* raw = new (storage) Player(nullptr);
+		std::shared_ptr<Player> player(raw, [](Player* p) { std::destroy_at(p); });
+		player->setName(name);
+		player->setGroup(std::make_shared<Group>());
+		return player;
+	}
+	const void* address() const { return storage; }
+
+private:
+	alignas(Player) unsigned char storage[sizeof(Player)];
+};
+
+SameAddressArena& arena()
+{
+	static auto* instance = new SameAddressArena();
+	return *instance;
+}
+
+std::shared_ptr<Player> makePlayer(const char* name)
+{
+	auto player = std::make_shared<Player>(nullptr);
+	player->setName(name);
+	player->setGroup(std::make_shared<Group>());
+	return player;
+}
+
+std::string runString(lua_State* L, const char* code)
+{
+	const int top = lua_gettop(L);
+	if (luaL_dostring(L, code) != LUA_OK) {
+		std::string error = lua_tostring(L, -1);
+		lua_settop(L, top);
+		throw std::runtime_error("lua error: " + error);
+	}
+	std::string result = lua_isstring(L, -1) ? lua_tostring(L, -1) : std::string(luaL_typename(L, -1));
+	lua_settop(L, top);
+	return result;
+}
+
+} // namespace
+
+// The exact pattern used by most call sites (events.cpp, npc.cpp, actions.cpp,
+// movement.cpp, talkaction.cpp, ...): pushUserdata<Player> + setMetatable.
+TEST_CASE(stale_player_handle_does_not_resolve_to_new_player_at_same_address)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto first = arena().make("First");
+	Lua::pushUserdata<Player>(L, first.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "staleHandle");
+
+	CHECK(runString(L, "return staleHandle:getName()") == "First");
+
+	first.reset();
+	auto second = arena().make("Second");
+	CHECK(static_cast<const void*>(second.get()) == arena().address());
+	CHECK(Creature::isAlive(second.get()));
+
+	lua_getglobal(L, "staleHandle");
+	CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
+	CHECK(Lua::getUserdata<Creature>(L, -1) == nullptr);
+	lua_pop(L, 1);
+	CHECK(runString(L, "return staleHandle:getName()") == "nil");
+
+	runString(L, "staleHandle = nil; collectgarbage('collect')");
+}
+
+TEST_CASE(stale_creature_handle_does_not_resolve_after_address_reuse_via_set_creature_metatable)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto first = arena().make("First");
+	Lua::pushUserdata<Creature>(L, first.get());
+	Lua::setCreatureMetatable(L, -1, first.get());
+	lua_setglobal(L, "staleHandle");
+
+	CHECK(runString(L, "return staleHandle:getName()") == "First");
+	first.reset();
+	auto second = arena().make("Second");
+	CHECK(static_cast<const void*>(second.get()) == arena().address());
+
+	CHECK(runString(L, "return staleHandle:getName()") == "nil");
+	runString(L, "staleHandle = nil; collectgarbage('collect')");
+}
+
+// A handle that a delayed callback (addEvent argument, closure upvalue, table)
+// kept across the death of its creature must not reach the replacement.
+TEST_CASE(stale_handle_in_closure_and_table_does_not_reach_replacement)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto first = arena().make("First");
+	Lua::pushUserdata<Player>(L, first.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "incoming");
+	runString(L,
+	          "local kept = incoming; incoming = nil; "
+	          "auditCache = {kept}; "
+	          "auditDelayed = function() return kept:getName() end");
+
+	first.reset();
+	auto second = arena().make("Second");
+
+	CHECK(runString(L, "return auditDelayed()") == "nil");
+	CHECK(runString(L, "return auditCache[1]:getName()") == "nil");
+	runString(L, "auditCache = nil; auditDelayed = nil; collectgarbage('collect')");
+}
+
+TEST_CASE(fresh_handle_to_replacement_works_and_never_equals_stale_handle)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto first = arena().make("First");
+	Lua::pushUserdata<Player>(L, first.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "staleHandle");
+	Lua::pushUserdata<Player>(L, first.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "staleTwin");
+
+	CHECK(runString(L, "return tostring(staleHandle == staleTwin)") == "true");
+
+	first.reset();
+	auto second = arena().make("Second");
+	Lua::pushUserdata<Player>(L, second.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "freshHandle");
+
+	CHECK(runString(L, "return freshHandle:getName()") == "Second");
+	// Same address, different creature: never equal.
+	CHECK(runString(L, "return tostring(staleHandle == freshHandle)") == "false");
+	// Two handles to the same dead creature keep their identity.
+	CHECK(runString(L, "return tostring(staleHandle == staleTwin)") == "true");
+	runString(L, "staleHandle = nil; staleTwin = nil; freshHandle = nil; collectgarbage('collect')");
+}
+
+TEST_CASE(handles_to_two_different_dead_creatures_are_not_equal)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto a = makePlayer("A");
+	auto b = makePlayer("B");
+	Lua::pushUserdata<Player>(L, a.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "handleA");
+	Lua::pushUserdata<Player>(L, b.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "handleB");
+
+	CHECK(runString(L, "return tostring(handleA == handleB)") == "false");
+	a.reset();
+	b.reset();
+	// Previously both resolved to nil and compared equal.
+	CHECK(runString(L, "return tostring(handleA == handleB)") == "false");
+	runString(L, "handleA = nil; handleB = nil; collectgarbage('collect')");
+}
+
+// A userdata in the pre-fix layout: raw pointer, creature metatable, no token.
+// It must be rejected even though a live creature sits at that address.
+TEST_CASE(creature_userdata_without_lifetime_token_is_rejected)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto player = makePlayer("Live");
+	auto** raw = static_cast<Player**>(lua_newuserdatauv(L, sizeof(Player*), 2));
+	*raw = player.get();
+	luaL_getmetatable(L, "Player");
+	lua_setmetatable(L, -2);
+
+	CHECK(Creature::isAlive(player.get()));
+	CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
+	lua_pop(L, 1);
+}
+
+// debug.setuservalue (or any C code) can put an arbitrary userdata in slot 1.
+// It must not be reinterpreted as a weak_ptr.
+TEST_CASE(forged_lifetime_token_is_rejected)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	CHECK(Lua::getUserdata<Player>(L, -1) == player.get());
+
+	auto* forged = static_cast<unsigned char*>(lua_newuserdatauv(L, sizeof(std::weak_ptr<Creature>), 0));
+	std::fill_n(forged, sizeof(std::weak_ptr<Creature>), static_cast<unsigned char>(0xAB));
+	lua_setiuservalue(L, -2, 1);
+
+	CHECK(Lua::getCreatureLifetimeToken(L, -1) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
+	lua_settop(L, top);
+}
+
+TEST_CASE(binding_is_idempotent_and_set_creature_metatable_keeps_the_original_token)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	auto other = makePlayer("Other");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::CreatureLifetimeToken* token = Lua::getCreatureLifetimeToken(L, -1);
+	CHECK(token != nullptr);
+
+	// A second bind (setCreatureMetatable after pushUserdata) must neither
+	// replace the token nor rebind it to another creature.
+	Lua::setCreatureMetatable(L, -1, player.get());
+	Lua::bindCreatureLifetime(L, -1, other.get());
+	CHECK(Lua::getCreatureLifetimeToken(L, -1) == token);
+	CHECK(Lua::getUserdata<Player>(L, -1) == player.get());
+	CHECK(lua_gettop(L) == top + 1);
+	lua_settop(L, top);
+}
+
+TEST_CASE(validation_does_not_leak_lua_stack_slots)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	for (int i = 0; i < 1000; ++i) {
+		CHECK(Lua::getUserdata<Player>(L, -1) == player.get());
+	}
+	player.reset();
+	for (int i = 0; i < 1000; ++i) {
+		CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
+	}
+	// Userdata with no user values at all (LUA_TNONE path).
+	lua_newuserdatauv(L, sizeof(void*), 0);
+	for (int i = 0; i < 1000; ++i) {
+		CHECK(Lua::getCreatureLifetimeToken(L, -1) == nullptr);
+	}
+	CHECK(lua_gettop(L) == top + 2);
+	lua_settop(L, top);
+}
+
+TEST_CASE(type_conversions_follow_the_bound_creature)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Creature>(L, player.get());
+	Lua::setCreatureMetatable(L, -1, player.get());
+	// Absolute index: getThing() pushes the metatable before reading the value.
+	const int handle = lua_gettop(L);
+	CHECK(Lua::getUserdata<Creature>(L, handle) == player.get());
+	CHECK(Lua::getUserdata<Player>(L, handle) == player.get());
+	CHECK(Lua::getUserdata<Monster>(L, handle) == nullptr);
+	CHECK(Lua::getCreature(L, handle) == player.get());
+	CHECK(Lua::getPlayer(L, handle) == player.get());
+	CHECK(Lua::getThing(L, handle) == player.get());
+	lua_settop(L, top);
+}
+
+TEST_CASE(removed_creature_is_not_resolved_while_still_owned)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	player->setRemoved();
+	CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
+	lua_settop(L, top);
+}
+
+// Logout + relogin: the character comes back as a new Player object (possibly
+// at the old address). The old session's handle must stay dead.
+TEST_CASE(relogin_does_not_revive_old_session_handle)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	auto session1 = arena().make("Knight");
+	Lua::pushUserdata<Player>(L, session1.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "oldSession");
+	session1->setRemoved();
+	session1.reset();
+
+	auto session2 = arena().make("Knight");
+	CHECK(static_cast<const void*>(session2.get()) == arena().address());
+	CHECK(runString(L, "return oldSession:getName()") == "nil");
+	runString(L, "oldSession = nil; collectgarbage('collect')");
+}
+
+TEST_CASE(repeated_finalizers_are_safe_and_invalidate_the_handle)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	const int handle = lua_gettop(L);
+
+	luaL_getmetatable(L, "Player");
+	lua_getfield(L, -1, "__gc");
+	CHECK(lua_isfunction(L, -1));
+	for (int i = 0; i < 3; ++i) {
+		lua_pushvalue(L, -1);
+		lua_pushvalue(L, handle);
+		CHECK(lua_pcall(L, 1, 0, 0) == LUA_OK);
+	}
+	CHECK(Lua::getUserdata<Player>(L, handle) == nullptr);
+
+	// The token finalizer is idempotent as well.
+	lua_getiuservalue(L, handle, 1);
+	const int token = lua_gettop(L);
+	CHECK(lua_getmetatable(L, token) == 1);
+	lua_getfield(L, -1, "__gc");
+	for (int i = 0; i < 3; ++i) {
+		lua_pushvalue(L, -1);
+		lua_pushvalue(L, token);
+		CHECK(lua_pcall(L, 1, 0, 0) == LUA_OK);
+	}
+	lua_settop(L, top);
+	lua_gc(L, LUA_GCCOLLECT);
+}
+
+// A Lua finalizer that runs after the creature handle (and its token) were
+// finalized in the same cycle must still see a safe, expired handle.
+TEST_CASE(handle_reached_from_a_later_lua_finalizer_is_expired_not_dangling)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+
+	// Lua runs finalizers in reverse order of marking. The holder is marked
+	// first and the handle (and its token) after it, so in the collection the
+	// handle and token are finalized BEFORE the holder's __gc reads the handle.
+	runString(L,
+	          "auditSeen = 'unset'; "
+	          "auditHolder = setmetatable({}, {__gc = function(self) auditSeen = tostring(self.h:getName()) end})");
+	auto player = makePlayer("Live");
+	Lua::pushUserdata<Player>(L, player.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "incoming");
+	runString(L, "auditHolder.h = incoming; incoming = nil; auditHolder = nil");
+	lua_gc(L, LUA_GCCOLLECT);
+	lua_gc(L, LUA_GCCOLLECT);
+	const std::string seen = runString(L, "return auditSeen");
+	// Either order of finalization is fine; reaching freed memory is not
+	// (caught by ASan), and the handle must never name another creature.
+	CHECK(seen == "nil" || seen == "Live");
+}
+
+// Shutdown: the Lua state is closed while handles to live and dead creatures
+// are still reachable. Finalizers must run without touching freed objects.
+TEST_CASE(closing_the_state_with_outstanding_handles_is_safe)
+{
+	auto survivor = makePlayer("Survivor");
+	{
+		LuaFixture f;
+		lua_State* L = f.L();
+		auto dead = makePlayer("Dead");
+		Lua::pushUserdata<Player>(L, survivor.get());
+		Lua::setMetatable(L, -1, "Player");
+		lua_setglobal(L, "survivorHandle");
+		Lua::pushUserdata<Player>(L, dead.get());
+		Lua::setMetatable(L, -1, "Player");
+		lua_setglobal(L, "deadHandle");
+		dead.reset();
+	}
+	CHECK(survivor.use_count() == 1);
+}
+
+// Stress: many generations of creatures at one address, each leaving a
+// handle behind. Only the current generation may ever resolve.
+TEST_CASE(many_generations_at_one_address_never_cross_resolve)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	std::shared_ptr<Player> current;
+	constexpr int generations = 200;
+	// Each push needs one slot to keep plus two transient ones.
+	CHECK(lua_checkstack(L, generations + 8));
+	for (int i = 0; i < generations; ++i) {
+		current.reset();
+		current = arena().make("Gen");
+		Lua::pushUserdata<Player>(L, current.get());
+		Lua::setMetatable(L, -1, "Player");
+	}
+	CHECK(lua_gettop(L) == top + generations);
+	for (int i = 1; i < generations; ++i) {
+		CHECK(Lua::getUserdata<Player>(L, top + i) == nullptr);
+	}
+	CHECK(Lua::getUserdata<Player>(L, top + generations) == current.get());
+	lua_settop(L, top);
+	lua_gc(L, LUA_GCCOLLECT);
+}
+
+TFS_TEST_MAIN()
