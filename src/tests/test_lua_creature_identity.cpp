@@ -310,6 +310,44 @@ TEST_CASE(token_moved_from_another_handle_does_not_redirect)
 	lua_settop(L, top);
 }
 
+// The ABA variant of the above: the replacement lives at the stale handle's
+// address, so its genuine token would pass the address check. A token only
+// vouches for the userdata it was created for, and the stale handle's
+// finalizer must not empty the replacement's token.
+TEST_CASE(token_moved_into_a_stale_handle_at_the_same_address_is_rejected)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto first = arena().make("First");
+	Lua::pushUserdata<Player>(L, first.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "staleHandle");
+	first.reset();
+	auto second = arena().make("Second");
+	CHECK(static_cast<const void*>(second.get()) == arena().address());
+	Lua::pushUserdata<Player>(L, second.get());
+	Lua::setMetatable(L, -1, "Player");
+	lua_setglobal(L, "freshHandle");
+
+	lua_getglobal(L, "staleHandle");
+	lua_getglobal(L, "freshHandle");
+	lua_getiuservalue(L, -1, 1);
+	lua_setiuservalue(L, -3, 1); // move second's token into the stale handle
+	CHECK(Lua::getCreatureLifetimeToken(L, -2) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, -2) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, -1) == second.get());
+	lua_settop(L, top);
+	CHECK(runString(L, "return tostring(staleHandle:getName())") == "nil");
+	CHECK(runString(L, "return freshHandle:getName()") == "Second");
+
+	// Collect the stale handle; its finalizer must leave the token alone.
+	runString(L, "staleHandle = nil; collectgarbage('collect'); collectgarbage('collect')");
+	CHECK(runString(L, "return freshHandle:getName()") == "Second");
+	runString(L, "freshHandle = nil; collectgarbage('collect')");
+}
+
 TEST_CASE(binding_is_idempotent_and_set_creature_metatable_keeps_the_original_token)
 {
 	LuaFixture f;
