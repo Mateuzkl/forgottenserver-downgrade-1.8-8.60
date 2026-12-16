@@ -207,20 +207,31 @@ TEST_CASE(handles_to_two_different_dead_creatures_are_not_equal)
 	runString(L, "handleA = nil; handleB = nil; collectgarbage('collect')");
 }
 
-// A userdata in the pre-fix layout: raw pointer, creature metatable, no token.
-// It must be rejected even though a live creature sits at that address.
+// A creature handle with the current layout (pointer + serial, two user
+// values) and creature metatable, but no token in user value 1. It must be
+// rejected even though a live creature sits at that address. The pre-fix layout
+// (a bare pointer) is rejected too, by its size alone.
 TEST_CASE(creature_userdata_without_lifetime_token_is_rejected)
 {
 	LuaFixture f;
 	lua_State* L = f.L();
 
 	auto player = makePlayer("Live");
-	auto** raw = static_cast<Player**>(lua_newuserdatauv(L, sizeof(Player*), 2));
-	*raw = player.get();
+	auto* block = static_cast<Lua::CreatureHandleBlock*>(lua_newuserdatauv(L, sizeof(Lua::CreatureHandleBlock), 2));
+	block->raw = player.get();
+	block->serial = Lua::nextCreatureHandleSerial();
 	luaL_getmetatable(L, "Player");
 	lua_setmetatable(L, -2);
 
 	CHECK(Creature::isAlive(player.get()));
+	CHECK(Lua::getCreatureLifetimeToken(L, -1) == nullptr);
+	CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
+	lua_pop(L, 1);
+
+	auto** raw = static_cast<Player**>(lua_newuserdatauv(L, sizeof(Player*), 2));
+	*raw = player.get();
+	luaL_getmetatable(L, "Player");
+	lua_setmetatable(L, -2);
 	CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
 	lua_pop(L, 1);
 }
@@ -355,6 +366,14 @@ TEST_CASE(token_moved_into_a_stale_handle_at_the_same_address_is_rejected)
 // whose quarantine would otherwise delay the reuse).
 struct UserdataReuseAllocator
 {
+	UserdataReuseAllocator() = default;
+	UserdataReuseAllocator(const UserdataReuseAllocator&) = delete;
+	UserdataReuseAllocator& operator=(const UserdataReuseAllocator&) = delete;
+	// RAII: a failed CHECK unwinds past the end of the test, and the state
+	// (closed later by LuaFixture) must not keep this object as its allocator.
+	~UserdataReuseAllocator() { uninstall(); }
+
+	lua_State* installedOn = nullptr;
 	lua_Alloc base = nullptr;
 	void* baseUd = nullptr;
 	bool recording = false;
@@ -385,13 +404,17 @@ struct UserdataReuseAllocator
 	{
 		base = lua_getallocf(L, &baseUd);
 		lua_setallocf(L, &UserdataReuseAllocator::alloc, this);
+		installedOn = L;
 	}
-	void uninstall(lua_State* L)
+	void uninstall()
 	{
+		if (!installedOn) {
+			return;
+		}
 		if (parked) {
 			base(baseUd, std::exchange(parked, nullptr), targetSize, 0);
 		}
-		lua_setallocf(L, base, baseUd);
+		lua_setallocf(std::exchange(installedOn, nullptr), base, baseUd);
 	}
 };
 
@@ -447,7 +470,7 @@ TEST_CASE(retained_token_is_not_accepted_by_a_new_handle_at_the_collected_owners
 	lua_settop(L, top);
 	runString(L, "retainedToken = nil; reusedHandle = nil; victimHandle = nil");
 	lua_gc(L, LUA_GCCOLLECT);
-	reuse.uninstall(L);
+	reuse.uninstall();
 }
 
 // debug.setmetatable can give a creature metatable (so luaCreatureGC and
@@ -549,8 +572,9 @@ TEST_CASE(validation_does_not_leak_lua_stack_slots)
 	for (int i = 0; i < 1000; ++i) {
 		CHECK(Lua::getUserdata<Player>(L, -1) == nullptr);
 	}
-	// Userdata with no user values at all (LUA_TNONE path).
-	lua_newuserdatauv(L, sizeof(void*), 0);
+	// A handle-sized userdata with no user values at all: passes the size
+	// check and reaches lua_getiuservalue, which returns LUA_TNONE.
+	lua_newuserdatauv(L, sizeof(Lua::CreatureHandleBlock), 0);
 	for (int i = 0; i < 1000; ++i) {
 		CHECK(Lua::getCreatureLifetimeToken(L, -1) == nullptr);
 	}

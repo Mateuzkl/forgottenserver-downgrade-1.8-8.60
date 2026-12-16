@@ -1701,12 +1701,18 @@ Thing* Lua::getThing(lua_State* L, int32_t arg)
 			case LuaData_Item:
 				thing = getSharedPtr<Item>(L, arg).get();
 				break;
-			case LuaData_Container:
-				thing = getSharedPtr<Item>(L, arg)->getContainer();
+			// The handle's shared_ptr is empty after item:remove() on an
+			// already-removed item, after a failed removal, and after __gc.
+			case LuaData_Container: {
+				const auto& item = getSharedPtr<Item>(L, arg);
+				thing = item ? item->getContainer() : nullptr;
 				break;
-			case LuaData_Teleport:
-				thing = getSharedPtr<Item>(L, arg)->getTeleport();
+			}
+			case LuaData_Teleport: {
+				const auto& item = getSharedPtr<Item>(L, arg);
+				thing = item ? item->getTeleport() : nullptr;
 				break;
+			}
 			case LuaData_Player:
 				thing = getUserdata<Player>(L, arg);
 				break;
@@ -5464,7 +5470,10 @@ int LuaScriptInterface::luaUserdataCompare(lua_State* L)
 	}
 
 	if (typeA >= LuaData_Item && typeA <= LuaData_Teleport && typeB >= LuaData_Item && typeB <= LuaData_Teleport) {
-		Lua::pushBoolean(L, Lua::getThing(L, 1) == Lua::getThing(L, 2));
+		// A released handle (getThing == nullptr) names no item, so it is
+		// never equal to another handle, released or not.
+		Thing* thingA = Lua::getThing(L, 1);
+		Lua::pushBoolean(L, thingA && thingA == Lua::getThing(L, 2));
 		return 1;
 	}
 
