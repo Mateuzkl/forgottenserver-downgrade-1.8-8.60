@@ -926,7 +926,10 @@ int luaCreatureIsImmune(lua_State* L)
 int luaCreatureRemove(lua_State* L)
 {
 	// creature:remove()
-	Creature** creaturePtr = getRawUserdata<Creature>(L, 1, false);
+	// Creature.remove(x) is reachable with any userdata from plain Lua: only a
+	// genuine creature handle (its own token) may be written through.
+	Creature** creaturePtr =
+	    getCreatureLifetimeToken(L, 1) ? static_cast<Creature**>(lua_touserdata(L, 1)) : nullptr;
 	Creature* creature = getUserdata<Creature>(L, 1);
 	if (!creaturePtr || !creature) {
 		if (creaturePtr) {
@@ -1330,19 +1333,21 @@ int luaCreatureSetInstanceIdRaw(lua_State *L)
 
 int LuaScriptInterface::luaCreatureGC(lua_State* L)
 {
-	Creature** creaturePtr = getRawUserdata<Creature>(L, 1);
-	if (creaturePtr) {
-		*creaturePtr = nullptr;
+	// debug.setmetatable can give this finalizer to a userdata of any size:
+	// write only into a genuine creature handle. A handle whose token was
+	// detached is already rejected by every validation.
+	CreatureLifetimeToken* token = getCreatureLifetimeToken(L, 1);
+	if (!token) {
+		return 0;
 	}
+	*static_cast<Creature**>(lua_touserdata(L, 1)) = nullptr;
 
 	// The lifetime token owns its weak_ptr and has its own finalizer
 	// (_tfs_creature_lifetime.__gc). Resetting it here only makes the handle
 	// invalid immediately; it is idempotent and never ends the token's lifetime,
 	// so a repeated finalizer or a later finalizer that still reaches the token
 	// sees an empty reference, not a destroyed object.
-	if (CreatureLifetimeToken* token = getCreatureLifetimeToken(L, 1)) {
-		token->ref.reset();
-	}
+	token->ref.reset();
 	return 0;
 }
 

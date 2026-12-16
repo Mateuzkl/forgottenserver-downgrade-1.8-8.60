@@ -1310,18 +1310,18 @@ Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t 
 
 Creature* Lua::getValidatedCreatureUserdata(lua_State* L, int32_t arg)
 {
-	auto** rawUserdata = static_cast<Creature**>(lua_touserdata(L, arg));
-	if (!rawUserdata || !*rawUserdata) {
-		// Never bound, or invalidated by creature:remove() / __gc.
-		return nullptr;
-	}
-
 	// The token is the only accepted identity. There is deliberately no
 	// fallback to the raw pointer: Creature::isAlive() only says that *some*
 	// creature lives at that address, which after a free-and-reallocate is a
-	// different creature (ABA).
+	// different creature (ABA). Checked first: it also proves the userdata is
+	// a whole creature handle, before its pointer is read.
 	CreatureLifetimeToken* token = getCreatureLifetimeToken(L, arg);
 	if (!token) {
+		return nullptr;
+	}
+	auto** rawUserdata = static_cast<Creature**>(lua_touserdata(L, arg));
+	if (!*rawUserdata) {
+		// Invalidated by creature:remove() / __gc.
 		return nullptr;
 	}
 
