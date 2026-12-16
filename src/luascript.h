@@ -764,14 +764,26 @@ struct CreatureLifetimeToken
 	// can only come from bindCreatureLifetime.
 	static constexpr uint64_t Magic = 0x544653434c544b31ULL; // "TFSCLTK1"
 	uint64_t magic = Magic;
-	// The creature userdata this token was created for. A token only vouches
-	// for that handle: moved into another one (debug.setuservalue) it is not
-	// accepted, even if the creature it names now sits at the other handle's
-	// address. Both userdata are alive while the token is reachable from
-	// either, so the address cannot have been reused by another userdata.
-	const void* owner = nullptr;
+	// Serial of the creature userdata this token was created for. A token only
+	// vouches for that handle: moved into another one (debug.setuservalue) it
+	// is not accepted, even if the creature it names now sits at the other
+	// handle's address. Not an address: a script can keep a token after its
+	// handle is collected, and a new handle can reuse that memory. Serials are
+	// never reused, and live in handle memory no Lua code can write.
+	uint64_t ownerSerial = 0;
 	std::weak_ptr<Creature> ref;
 };
+
+// Memory of every creature userdata: the raw pointer first (code reads it as
+// T** / Creature**), then the handle's never-reused serial.
+struct CreatureHandleBlock
+{
+	void* raw;
+	uint64_t serial;
+};
+
+// A new, never-reused creature handle serial.
+uint64_t nextCreatureHandleSerial();
 
 // The token at `index` if it is a genuine CreatureLifetimeToken, else nullptr.
 CreatureLifetimeToken* toCreatureLifetimeToken(lua_State* L, int32_t index);
@@ -1207,11 +1219,14 @@ inline void pushUserdata(lua_State* L, T* value, int nuvalue = 1)
 		}
 	}
 
-	T** userdata = static_cast<T**>(lua_newuserdatauv(L, sizeof(T*), uservalueCount));
-	*userdata = value;
-
 	if constexpr (std::is_base_of_v<Creature, RawT>) {
+		void* block = lua_newuserdatauv(L, sizeof(CreatureHandleBlock), uservalueCount);
+		*static_cast<T**>(block) = value;
+		static_cast<CreatureHandleBlock*>(block)->serial = nextCreatureHandleSerial();
 		bindCreatureLifetime(L, -1, value);
+	} else {
+		T** userdata = static_cast<T**>(lua_newuserdatauv(L, sizeof(T*), uservalueCount));
+		*userdata = value;
 	}
 }
 

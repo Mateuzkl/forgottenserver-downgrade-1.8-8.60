@@ -1406,6 +1406,13 @@ void pushCreatureLifetimeMetatable(lua_State* L)
 
 } // namespace
 
+uint64_t Lua::nextCreatureHandleSerial()
+{
+	// 64 bits: never wraps in practice, so a serial is never reused.
+	static std::atomic<uint64_t> next{0};
+	return next.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 void Lua::bindCreatureLifetime(lua_State* L, int32_t index, const Creature* creature)
 {
 	const int userdataIndex = lua_absindex(L, index);
@@ -1413,8 +1420,12 @@ void Lua::bindCreatureLifetime(lua_State* L, int32_t index, const Creature* crea
 		return;
 	}
 
+	if (lua_type(L, userdataIndex) != LUA_TUSERDATA || lua_rawlen(L, userdataIndex) != sizeof(CreatureHandleBlock)) {
+		return; // not a creature handle made by pushUserdata: it never gets a token
+	}
+	const uint64_t ownerSerial = static_cast<const CreatureHandleBlock*>(lua_touserdata(L, userdataIndex))->serial;
 	auto* token = new (lua_newuserdatauv(L, sizeof(CreatureLifetimeToken), 0)) CreatureLifetimeToken{};
-	token->owner = lua_touserdata(L, userdataIndex);
+	token->ownerSerial = ownerSerial;
 	if (creature) {
 		// Bind to the object itself, not to whatever currently holds its ID:
 		// weak_from_this() identifies this exact allocation, and it expires
@@ -1438,10 +1449,13 @@ Lua::CreatureLifetimeToken* Lua::toCreatureLifetimeToken(lua_State* L, int32_t i
 
 Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t arg)
 {
-	if (lua_type(L, arg) != LUA_TUSERDATA) {
+	// Only a block made by pushUserdata has a serial (debug.setmetatable can give
+	// a creature metatable to any userdata).
+	if (lua_type(L, arg) != LUA_TUSERDATA || lua_rawlen(L, arg) != sizeof(CreatureHandleBlock)) {
 		return nullptr;
 	}
-	const void* handle = lua_touserdata(L, arg); // before the push below shifts relative indices
+	// Read before the push below shifts relative indices.
+	const uint64_t handleSerial = static_cast<const CreatureHandleBlock*>(lua_touserdata(L, arg))->serial;
 
 	// lua_getiuservalue pushes a value in every case, LUA_TNONE included.
 	const int userValueType = lua_getiuservalue(L, arg, 1);
@@ -1450,7 +1464,7 @@ Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t 
 		// Not lua_touserdata: debug.setuservalue can place any userdata here,
 		// including a genuine token taken from another handle.
 		token = toCreatureLifetimeToken(L, -1);
-		if (token && token->owner != handle) {
+		if (token && token->ownerSerial != handleSerial) {
 			token = nullptr;
 		}
 	}
