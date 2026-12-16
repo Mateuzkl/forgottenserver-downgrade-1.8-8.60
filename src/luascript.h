@@ -743,6 +743,58 @@ void setWeakMetatable(lua_State* L, int32_t index, std::string_view name);
 void setItemMetatable(lua_State* L, int32_t index, const Item* item);
 void setCreatureMetatable(lua_State* L, int32_t index, const Creature* creature);
 
+// Creature userdata identity.
+//
+// Every creature userdata carries, in user value 1, a lifetime token: a
+// userdata with its own "_tfs_creature_lifetime" metatable holding a
+// std::weak_ptr<Creature> to the exact object it was created for. The token is
+// the only identity a creature userdata has; the raw pointer next to it is just
+// an "not explicitly invalidated" flag and is never trusted on its own, because
+// a freed Creature's address can be handed out to a new one (ABA).
+//
+// bindCreatureLifetime() is called by pushUserdata<T> for every Creature type,
+// so no push path can forget it. It is idempotent.
+inline constexpr const char* CreatureLifetimeMetatable = "_tfs_creature_lifetime";
+
+struct CreatureLifetimeToken
+{
+	// Provenance check: the metatable alone does not prove the layout, since
+	// debug.setmetatable can attach it to any userdata. Scripts cannot write
+	// raw bytes into a userdata, so the exact size plus this value at offset 0
+	// can only come from bindCreatureLifetime.
+	static constexpr uint64_t Magic = 0x544653434c544b31ULL; // "TFSCLTK1"
+	uint64_t magic = Magic;
+	// Serial of the creature userdata this token was created for. A token only
+	// vouches for that handle: moved into another one (debug.setuservalue) it
+	// is not accepted, even if the creature it names now sits at the other
+	// handle's address. Not an address: a script can keep a token after its
+	// handle is collected, and a new handle can reuse that memory. Serials are
+	// never reused, and live in handle memory no Lua code can write.
+	uint64_t ownerSerial = 0;
+	std::weak_ptr<Creature> ref;
+};
+
+// Memory of every creature userdata: the raw pointer first (code reads it as
+// T** / Creature**), then the handle's never-reused serial.
+struct CreatureHandleBlock
+{
+	void* raw;
+	uint64_t serial;
+};
+
+// A new, never-reused creature handle serial.
+uint64_t nextCreatureHandleSerial();
+
+// The token at `index` if it is a genuine CreatureLifetimeToken, else nullptr.
+CreatureLifetimeToken* toCreatureLifetimeToken(lua_State* L, int32_t index);
+
+void bindCreatureLifetime(lua_State* L, int32_t index, const Creature* creature);
+CreatureLifetimeToken* getCreatureLifetimeToken(lua_State* L, int32_t arg);
+// True when both creature userdata were created for the same object, even if
+// it has since been destroyed. Never true for two different objects that
+// happened to share an address.
+bool isSameCreatureIdentity(lua_State* L, int32_t argA, int32_t argB);
+
 // Get
 LuaVariant getVariant(lua_State* L, int32_t arg);
 
@@ -1126,8 +1178,15 @@ inline void pushUserdata(lua_State* L, T* value, int nuvalue = 1)
 		}
 	}
 
-	T** userdata = static_cast<T**>(lua_newuserdatauv(L, sizeof(T*), uservalueCount));
-	*userdata = value;
+	if constexpr (std::is_base_of_v<Creature, RawT>) {
+		void* block = lua_newuserdatauv(L, sizeof(CreatureHandleBlock), uservalueCount);
+		*static_cast<T**>(block) = value;
+		static_cast<CreatureHandleBlock*>(block)->serial = nextCreatureHandleSerial();
+		bindCreatureLifetime(L, -1, value);
+	} else {
+		T** userdata = static_cast<T**>(lua_newuserdatauv(L, sizeof(T*), uservalueCount));
+		*userdata = value;
+	}
 }
 
 template <class T>

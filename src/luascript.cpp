@@ -1205,40 +1205,154 @@ void Lua::setCreatureMetatable(lua_State* L, int32_t index, const Creature* crea
 	setLuaCrashPhase("Lua::setCreatureMetatable / lua_setmetatable");
 	lua_setmetatable(L, index - 1);
 
-	setLuaCrashPhase("Lua::setCreatureMetatable / allocate weak ownership userdata");
-	new (lua_newuserdatauv(L, sizeof(std::weak_ptr<Creature>), 0))
-	    std::weak_ptr<Creature>(g_game.getCreatureWeakRef(creature));
-	setLuaCrashPhase("Lua::setCreatureMetatable / lua_setiuservalue weak ownership");
-	lua_setiuservalue(L, index - 1, 1);
+	// pushUserdata<T> already bound the token; this only covers a creature
+	// userdata that reached here some other way, and is a no-op otherwise.
+	setLuaCrashPhase("Lua::setCreatureMetatable / bind lifetime token");
+	bindCreatureLifetime(L, index, creature);
+}
+
+namespace {
+
+int luaCreatureLifetimeTokenGC(lua_State* L)
+{
+	// Reset rather than destroy: the token stays a valid, empty weak_ptr, so
+	// a repeated finalizer, or a finalizer of another object that runs later
+	// in the same cycle and still reaches this token through a creature
+	// userdata, sees an expired reference instead of a destroyed object. An
+	// empty weak_ptr owns nothing, so Lua freeing its storage afterwards
+	// without running ~weak_ptr leaks nothing.
+	// Only a genuine token: debug.setmetatable can attach this metatable (and
+	// so this finalizer) to a userdata that holds no weak_ptr.
+	if (auto* token = Lua::toCreatureLifetimeToken(L, 1)) {
+		token->ref.reset();
+	}
+	return 0;
+}
+
+void pushCreatureLifetimeMetatable(lua_State* L)
+{
+	if (luaL_newmetatable(L, Lua::CreatureLifetimeMetatable) != 0) {
+		lua_pushcfunction(L, luaCreatureLifetimeTokenGC);
+		lua_setfield(L, -2, "__gc");
+		// Hide it from getmetatable() so a script cannot swap the finalizer.
+		lua_pushboolean(L, false);
+		lua_setfield(L, -2, "__metatable");
+	}
+}
+
+} // namespace
+
+uint64_t Lua::nextCreatureHandleSerial()
+{
+	// 64 bits: never wraps in practice, so a serial is never reused.
+	static std::atomic<uint64_t> next{0};
+	return next.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void Lua::bindCreatureLifetime(lua_State* L, int32_t index, const Creature* creature)
+{
+	const int userdataIndex = lua_absindex(L, index);
+	if (getCreatureLifetimeToken(L, userdataIndex)) {
+		return;
+	}
+
+	if (lua_type(L, userdataIndex) != LUA_TUSERDATA || lua_rawlen(L, userdataIndex) != sizeof(CreatureHandleBlock)) {
+		return; // not a creature handle made by pushUserdata: it never gets a token
+	}
+	const uint64_t ownerSerial = static_cast<const CreatureHandleBlock*>(lua_touserdata(L, userdataIndex))->serial;
+	auto* token = new (lua_newuserdatauv(L, sizeof(CreatureLifetimeToken), 0)) CreatureLifetimeToken{};
+	token->ownerSerial = ownerSerial;
+	if (creature) {
+		// Bind to the object itself, not to whatever currently holds its ID:
+		// weak_from_this() identifies this exact allocation, and it expires
+		// the moment the object is destroyed even if the address is reused.
+		token->ref = const_cast<Creature*>(creature)->weak_from_this();
+	}
+	pushCreatureLifetimeMetatable(L);
+	lua_setmetatable(L, -2);
+	lua_setiuservalue(L, userdataIndex, 1);
+}
+
+Lua::CreatureLifetimeToken* Lua::toCreatureLifetimeToken(lua_State* L, int32_t index)
+{
+	auto* token = static_cast<CreatureLifetimeToken*>(luaL_testudata(L, index, CreatureLifetimeMetatable));
+	if (!token || lua_rawlen(L, index) != sizeof(CreatureLifetimeToken) ||
+	    token->magic != CreatureLifetimeToken::Magic) {
+		return nullptr;
+	}
+	return token;
+}
+
+Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t arg)
+{
+	// Only a block made by pushUserdata has a serial (debug.setmetatable can give
+	// a creature metatable to any userdata).
+	if (lua_type(L, arg) != LUA_TUSERDATA || lua_rawlen(L, arg) != sizeof(CreatureHandleBlock)) {
+		return nullptr;
+	}
+	// Read before the push below shifts relative indices.
+	const uint64_t handleSerial = static_cast<const CreatureHandleBlock*>(lua_touserdata(L, arg))->serial;
+
+	// lua_getiuservalue pushes a value in every case, LUA_TNONE included.
+	const int userValueType = lua_getiuservalue(L, arg, 1);
+	CreatureLifetimeToken* token = nullptr;
+	if (userValueType == LUA_TUSERDATA) {
+		// Not lua_touserdata: debug.setuservalue can place any userdata here,
+		// including a genuine token taken from another handle.
+		token = toCreatureLifetimeToken(L, -1);
+		if (token && token->ownerSerial != handleSerial) {
+			token = nullptr;
+		}
+	}
+	lua_pop(L, 1);
+	return token;
 }
 
 Creature* Lua::getValidatedCreatureUserdata(lua_State* L, int32_t arg)
 {
-	Creature* rawCreature = nullptr;
-	if (Creature** userdata = static_cast<Creature**>(lua_touserdata(L, arg))) {
-		rawCreature = *userdata;
-	}
-
-	const int userValueType = lua_getiuservalue(L, arg, 1);
-	if (userValueType == LUA_TUSERDATA) {
-		auto* weakPtr = static_cast<std::weak_ptr<Creature>*>(lua_touserdata(L, -1));
-		auto creatureRef = weakPtr ? weakPtr->lock() : std::shared_ptr<Creature>{};
-		lua_pop(L, 1);
-
-		if (creatureRef && !creatureRef->isRemoved()) {
-			return creatureRef.get();
-		}
-
+	// The token is the only accepted identity. There is deliberately no
+	// fallback to the raw pointer: Creature::isAlive() only says that *some*
+	// creature lives at that address, which after a free-and-reallocate is a
+	// different creature (ABA). Checked first: it also proves the userdata is
+	// a whole creature handle, before its pointer is read.
+	CreatureLifetimeToken* token = getCreatureLifetimeToken(L, arg);
+	if (!token) {
 		return nullptr;
 	}
-	if (userValueType != LUA_TNONE) {
-		lua_pop(L, 1);
-	}
-
-	if (!rawCreature || !Creature::isAlive(rawCreature) || rawCreature->isRemoved()) {
+	auto** rawUserdata = static_cast<Creature**>(lua_touserdata(L, arg));
+	if (!*rawUserdata) {
+		// Invalidated by creature:remove() / __gc.
 		return nullptr;
 	}
-	return rawCreature;
+
+	auto creatureRef = token->ref.lock();
+	// The token must name the creature this handle was created for: a token
+	// moved from another handle (debug.setuservalue) must not redirect it.
+	if (!creatureRef || creatureRef.get() != *rawUserdata || creatureRef->isRemoved()) {
+		return nullptr;
+	}
+	return creatureRef.get();
+}
+
+bool Lua::isSameCreatureIdentity(lua_State* L, int32_t argA, int32_t argB)
+{
+	CreatureLifetimeToken* tokenA = getCreatureLifetimeToken(L, argA);
+	CreatureLifetimeToken* tokenB = getCreatureLifetimeToken(L, argB);
+	if (!tokenA || !tokenB) {
+		return false;
+	}
+
+	// Ownership comparison works for expired references too, so two handles
+	// to the same dead creature stay equal and handles to two different dead
+	// creatures stay different. An empty (never bound) token has no identity.
+	const std::weak_ptr<Creature> empty;
+	const auto sameOwner = [](const std::weak_ptr<Creature>& a, const std::weak_ptr<Creature>& b) {
+		return !a.owner_before(b) && !b.owner_before(a);
+	};
+	if (sameOwner(tokenA->ref, empty) || sameOwner(tokenB->ref, empty)) {
+		return false;
+	}
+	return sameOwner(tokenA->ref, tokenB->ref);
 }
 
 Tile* Lua::getValidatedTileUserdata(lua_State* L, int32_t arg)
@@ -5170,7 +5284,18 @@ int LuaScriptInterface::luaUserdataCompare(lua_State* L)
 	const LuaDataType typeB = Lua::getUserdataType(L, 2);
 
 	if (typeA >= LuaData_Creature && typeA <= LuaData_Npc && typeB >= LuaData_Creature && typeB <= LuaData_Npc) {
-		Lua::pushBoolean(L, Lua::getCreature(L, 1) == Lua::getCreature(L, 2));
+		// Compare identities, not addresses: a stale handle must never equal a
+		// different creature that later took over the same address.
+		Lua::pushBoolean(L, Lua::isSameCreatureIdentity(L, 1, 2));
+		return 1;
+	}
+
+	const auto isCreatureType = [](LuaDataType type) { return type >= LuaData_Creature && type <= LuaData_Npc; };
+	if (isCreatureType(typeA) || isCreatureType(typeB)) {
+		// A creature never equals a non-creature. Falling through to the raw
+		// pointer compare below would let a stale creature handle equal an
+		// unrelated object allocated at the freed creature's address.
+		Lua::pushBoolean(L, false);
 		return 1;
 	}
 

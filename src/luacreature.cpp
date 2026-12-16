@@ -926,7 +926,10 @@ int luaCreatureIsImmune(lua_State* L)
 int luaCreatureRemove(lua_State* L)
 {
 	// creature:remove()
-	Creature** creaturePtr = getRawUserdata<Creature>(L, 1, false);
+	// Creature.remove(x) is reachable with any userdata from plain Lua: only a
+	// genuine creature handle (its own token) may be written through.
+	Creature** creaturePtr =
+	    getCreatureLifetimeToken(L, 1) ? static_cast<Creature**>(lua_touserdata(L, 1)) : nullptr;
 	Creature* creature = getUserdata<Creature>(L, 1);
 	if (!creaturePtr || !creature) {
 		if (creaturePtr) {
@@ -941,6 +944,10 @@ int luaCreatureRemove(lua_State* L)
 		pushBoolean(L, false);
 		return 1;
 	}
+
+	// kickPlayer() runs logout callbacks (Lua) before the removal itself; keep
+	// the object alive for the whole call no matter what those callbacks do.
+	const auto keepAlive = creature->asCreature();
 
 	if (Player* player = dynamic_cast<Player*>(creature)) {
 		player->kickPlayer(true);
@@ -1326,24 +1333,21 @@ int luaCreatureSetInstanceIdRaw(lua_State *L)
 
 int LuaScriptInterface::luaCreatureGC(lua_State* L)
 {
-	Creature** creaturePtr = getRawUserdata<Creature>(L, 1);
-	if (creaturePtr) {
-		*creaturePtr = nullptr;
+	// debug.setmetatable can give this finalizer to a userdata of any size:
+	// write only into a genuine creature handle. A handle whose token was
+	// detached is already rejected by every validation.
+	CreatureLifetimeToken* token = getCreatureLifetimeToken(L, 1);
+	if (!token) {
+		return 0;
 	}
+	*static_cast<Creature**>(lua_touserdata(L, 1)) = nullptr;
 
-	if (getAssociatedValue(L, 1, 1)) {
-		auto* weakPtr = static_cast<std::weak_ptr<Creature>*>(lua_touserdata(L, -1));
-		if (weakPtr) {
-			std::destroy_at(weakPtr);
-		}
-		lua_pop(L, 1);
-
-		// Remove the ownership userdata after destroying its C++ object. This
-		// makes a repeated/finalizer re-entry a no-op without starting a second
-		// weak_ptr lifetime in memory owned by Lua.
-		lua_pushnil(L);
-		lua_setiuservalue(L, 1, 1);
-	}
+	// The lifetime token owns its weak_ptr and has its own finalizer
+	// (_tfs_creature_lifetime.__gc). Resetting it here only makes the handle
+	// invalid immediately; it is idempotent and never ends the token's lifetime,
+	// so a repeated finalizer or a later finalizer that still reaches the token
+	// sees an empty reference, not a destroyed object.
+	token->ref.reset();
 	return 0;
 }
 

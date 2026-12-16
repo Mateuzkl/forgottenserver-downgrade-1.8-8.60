@@ -122,7 +122,10 @@ TEST_CASE(lua_inbox_zero_is_explicit_and_default_keeps_home_town)
 	g_scripts = std::make_unique<Scripts>();
 	auto& script = g_scripts->getScriptInterface();
 	auto L = script.getLuaState();
-	Player player(nullptr);
+	// Shared ownership, as for every in-game Player: a creature userdata is
+	// only valid while its lifetime token can reach the object.
+	auto playerRef = std::make_shared<Player>(nullptr);
+	Player& player = *playerRef;
 	auto group = std::make_shared<Group>();
 	group->id = 1;
 	player.setGroup(group);

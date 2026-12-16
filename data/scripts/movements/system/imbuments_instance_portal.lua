@@ -96,18 +96,22 @@ local function createInstanceContent(instanceId)
 
     local npc = Game.createNpc(NPC_NAME, NPC_POS, false, true, CONST_ME_NONE, instanceId)
     if npc then
-        instanceNpcs[instanceId] = npc
+        -- Keep the ID, not the userdata: the NPC can leave on its own before
+        -- cleanup, and a stale handle must then resolve to nothing.
+        instanceNpcs[instanceId] = npc:getId()
     end
 end
 
 local function cleanupInstanceContent(instanceId)
     if instanceId == 0 then return end
 
-    local npc = instanceNpcs[instanceId]
+    local npcId = instanceNpcs[instanceId]
+    local npc = npcId and Npc(npcId)
     if npc then
         npc:remove()
-        instanceNpcs[instanceId] = nil
     end
+    -- Forget the ID only once the NPC is gone (or already left on its own).
+    instanceNpcs[instanceId] = nil
 
     for _, pos in ipairs(WORKBENCH_POSITIONS) do
         local item = getWorkbenchByInstance(pos, instanceId)
