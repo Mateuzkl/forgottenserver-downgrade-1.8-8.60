@@ -10,7 +10,7 @@
   | 1 — identidade/lifetime de criaturas | `fix/lua-creature-userdata-lifetime` | #357 |
   | 2 — finalizador e handles liberados de itens | `fix/lua-item-userdata-finalizer` | #358 |
   | 6 — validação do relogin com save pendente | `test/relogin-pending-save-validation` | #359 |
-  | 3 — cache experimental de userdata de criatura | `perf/lua-creature-userdata-cache` | ver §5 |
+  | 3 — cache experimental de userdata de criatura | `perf/lua-creature-userdata-cache` | #360 |
 
 ---
 
