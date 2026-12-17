@@ -238,7 +238,9 @@ public:
 
 private:
 	CreatureWeakHashSet friendList;
-	// friendList size that triggers the next amortized friend revalidation on self-move.
+	// friendList size that triggers the next amortized friend revalidation in addFriend.
+	// Stale entries are weak_ptrs to make_shared monsters: each keeps the dead monster's
+	// storage allocated until pruned, so this bound is also a memory bound per monster.
 	size_t friendPruneThreshold = MIN_FRIEND_PRUNE_THRESHOLD;
 	static constexpr size_t MIN_FRIEND_PRUNE_THRESHOLD = 16;
 	CreatureWeakList targetList;
@@ -310,7 +312,7 @@ private:
 	bool pruneInvalidTargetState();
 	// Drops friends that expired, left the view or are no longer friends. Returns whether any was dropped.
 	bool pruneInvalidFriends();
-	// Self-move: revalidates friends only once the list doubled since the last pass (amortized).
+	// addFriend: revalidates friends only once the list doubled since the last pass (amortized).
 	bool pruneFriendsIfGrown();
 	void clearTargetList();
 	void clearFriendList();
