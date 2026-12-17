@@ -407,8 +407,10 @@ TEST_CASE(save_cycle_writes_every_wal_in_one_commit)
 		}
 		report("median one commit per player", median(oneByOne));
 		report("median batched commit", median(batched));
-		// Not a timing contract (disks differ): batching must simply never be the slower one.
-		CHECK(median(batched) < median(oneByOne));
+		// Reported, not asserted: timing depends on the disk and the scheduler (with
+		// innodb_flush_log_at_trx_commit=2 the two can be equal). What the batch must
+		// guarantee is checked below: one commit, durability and per-player isolation.
+		report("speedup (median one-by-one / median batched)", median(oneByOne) / std::max(median(batched), 0.001));
 	}
 
 	// 2. Every WAL is durable before any flush job runs.

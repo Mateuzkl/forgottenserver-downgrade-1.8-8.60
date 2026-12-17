@@ -726,18 +726,68 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 				break;
 		}
 	}
+	if (walBatch && durability == Durability::Ordered) {
+		// Dispatched by schedulePlayerFlushes once the batched WAL commit is done.
+		// The entry is stored before the player is marked in flight: if storing it
+		// throws, nothing was marked and nothing is left stranded.
+		walBatch->push_back({guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, false}});
+		flushInFlight.insert(guid);
+		if (trackSaveAll) {
+			beginTrackedFlush();
+		}
+		return true;
+	}
 	flushInFlight.insert(guid);
 	if (trackSaveAll) {
 		beginTrackedFlush();
 	}
-	if (walBatch && durability == Durability::Ordered) {
-		// Dispatched by schedulePlayerFlushes once the batched WAL commit is done.
-		walBatch->push_back({guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, false}});
-		return true;
-	}
 	dispatchPlayerFlush(guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, walPersisted});
 	return !hasFailedRecovery(guid);
 }
+
+class SaveManager::DispatcherWalTransaction
+{
+public:
+	explicit DispatcherWalTransaction(SaveManager& manager) : manager(manager) {}
+	~DispatcherWalTransaction()
+	{
+		transaction.rollback(); // no-op once committed
+		if (capped) {
+			Database::getInstance().executeQuery(
+			    fmt::format("SET SESSION innodb_lock_wait_timeout = {}", *manager.dispatcherLockWaitSeconds));
+		}
+	}
+	DispatcherWalTransaction(const DispatcherWalTransaction&) = delete;
+	DispatcherWalTransaction& operator=(const DispatcherWalTransaction&) = delete;
+
+	bool begin()
+	{
+		Database& db = Database::getInstance();
+		if (!manager.dispatcherLockWaitSeconds) {
+			auto result = db.storeQuery("SELECT @@SESSION.innodb_lock_wait_timeout AS `value`");
+			if (!result) {
+				return false;
+			}
+			manager.dispatcherLockWaitSeconds = result->getNumber<uint32_t>("value");
+		}
+		// The NOWAIT probes cover the rows; a gap lock another client holds on the WAL
+		// index is invisible to them, so any wait left is capped at 1 s (the minimum).
+		if (*manager.dispatcherLockWaitSeconds > 1) {
+			if (!db.executeQuery("SET SESSION innodb_lock_wait_timeout = 1")) {
+				return false;
+			}
+			capped = true;
+		}
+		return transaction.begin(true);
+	}
+	bool commit() { return transaction.commit(); }
+	bool rollback() { return transaction.rollback(); }
+
+private:
+	SaveManager& manager;
+	DBTransaction transaction;
+	bool capped = false;
+};
 
 void SaveManager::schedulePlayerFlushes(const std::vector<std::shared_ptr<Player>>& players, bool trackSaveAll,
                                         uint32_t& queued, uint32_t& rejected)
@@ -746,20 +796,20 @@ void SaveManager::schedulePlayerFlushes(const std::vector<std::shared_ptr<Player
 	// Batching needs NOWAIT (a locked row must not hold the whole batch) and its own transaction.
 	const bool batching = players.size() > 1 && !walBatch && noWaitSupported() &&
 	                      !Database::getInstance().isInTransaction();
+	// Every collected entry is already marked in flight, so each must be dispatched
+	// exactly once whatever happens: on an exception (while collecting, writing the
+	// batch or dispatching), the guard dispatches the entries not dispatched yet,
+	// unbatched. Their walPersisted is only set after the batch committed.
 	struct Collecting
 	{
 		SaveManager& manager;
 		std::vector<BatchedFlush>& batch;
-		bool active;
+		size_t dispatched = 0;
 		~Collecting()
 		{
-			if (!active) {
-				return;
-			}
 			manager.walBatch = nullptr;
-			// Only reached by an exception while collecting: every collected player is
-			// already marked in flight, so each must still be dispatched (unbatched).
-			for (auto& entry : batch) {
+			while (dispatched < batch.size()) {
+				auto& entry = batch[dispatched++];
 				try {
 					manager.dispatchPlayerFlush(entry.guid, std::move(entry.pending));
 				} catch (const std::exception& e) {
@@ -767,9 +817,9 @@ void SaveManager::schedulePlayerFlushes(const std::vector<std::shared_ptr<Player
 				}
 			}
 		}
-	} collecting{*this, batch, batching};
+	} collecting{*this, batch};
 	if (batching) {
-		batch.reserve(players.size());
+		batch.reserve(players.size()); // push_back never reallocates while collecting
 		walBatch = &batch;
 	}
 	for (const auto& player : players) {
@@ -783,10 +833,16 @@ void SaveManager::schedulePlayerFlushes(const std::vector<std::shared_ptr<Player
 		return;
 	}
 	walBatch = nullptr;
-	collecting.active = false;
 
-	writeWalBatch(batch);
-	for (auto& entry : batch) {
+	try {
+		writeWalBatch(batch);
+	} catch (const std::exception& e) {
+		// Rolled back by the transaction's destructor; nothing was marked durable,
+		// so each player writes its own WAL on dispatch.
+		LOG_ERROR(fmt::format("[SaveManager] batched WAL write failed: {}", e.what()));
+	}
+	while (collecting.dispatched < batch.size()) {
+		auto& entry = batch[collecting.dispatched++];
 		dispatchPlayerFlush(entry.guid, std::move(entry.pending));
 		if (hasFailedRecovery(entry.guid)) {
 			// Same accounting as an unbatched schedulePlayerFlush: its WAL failed on dispatch.
@@ -806,11 +862,12 @@ void SaveManager::writeWalBatch(std::vector<BatchedFlush>& batch)
 	std::vector<size_t> written;
 	written.reserve(batch.size());
 	{
-		DBTransaction transaction;
+		// READ COMMITTED and a 1 s lock wait cap, like every dispatcher WAL write.
+		DispatcherWalTransaction transaction(*this);
 		if (!transaction.begin()) {
 			return;
 		}
-		// Any early return rolls the whole batch back (DBTransaction's destructor):
+		// Any early return rolls the whole batch back (the transaction's destructor):
 		// nothing is marked durable, and each player writes its own WAL on dispatch.
 		for (size_t index = 0; index < batch.size(); ++index) {
 			auto& entry = batch[index];
@@ -819,11 +876,13 @@ void SaveManager::writeWalBatch(std::vector<BatchedFlush>& batch)
 			}
 			bool busy = false;
 			if (lockPlayerRowsNoWait(entry.guid, busy)) {
-				if (!writePendingFlushRows(entry.guid, entry.pending.save)) {
-					return;
+				if (writePendingFlushRows(entry.guid, entry.pending.save)) {
+					written.push_back(index);
+					continue;
 				}
-				written.push_back(index);
-				continue;
+				// The insert hit the capped wait (another client's gap lock): handled
+				// like locked rows. Any other error rolls the whole batch back.
+				busy = db.lastQueryWasLockBusy();
 			}
 			// Another transaction holds this player's rows. Undo only this player; on
 			// dispatch it tries again, and a worker writes its WAL if still locked.
