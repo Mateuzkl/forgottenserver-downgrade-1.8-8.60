@@ -1,8 +1,8 @@
 # Auditoria de Lifetime e Identidade de Userdata Lua + Cache Experimental
 
-- **Data:** 2026-12-16
+- **Data:** 2026-12-16 (cache revalidado em 2026-12-17)
 - **Repositório:** `Mateuzkl/forgottenserver-downgrade-1.8-8.60`
-- **Commit base (`main`):** `29753491`
+- **Commit base (`main`):** `29753491` (fases 1, 2 e 6). #357, #358 e #359 foram integrados por squash: `c9b9e429`, `273a01fa` e `66271bd8`. O #360 foi revalidado sobre `66271bd8` (head `c013d89a` e seguintes).
 - **Ambiente:** Ubuntu 24.04 / WSL2 (`6.18.58.1-microsoft-standard-WSL2`, 8 CPUs, 7,7 GiB), GCC 13.3.0, C++23 com `-Wall -Wextra -pedantic -Werror`, Ninja, ccache, **Lua 5.5.0 com `tools/patches/lua-5.5.0-write-barrier.patch`** (verificado pelo teste de write barrier do `build.sh`), MySQL 8.0.46 descartável via socket Unix.
 - **Pull requests:**
   | Fase | Branch | PR |
@@ -26,6 +26,8 @@
 | 6 | `getThing` desreferenciava `shared_ptr` vazio de Container/Teleport | **Segfault** num simples `container == outro` em script | Corrigido (#358) |
 | 7 | INSERT do WAL (`player_save_async_pending`, FK → `players`) roda no dispatcher | Thread do jogo congela enquanto a linha do jogador está travada (até 30 s, depois quarentena) | **Documentado, não corrigido** (§6) |
 | 8 | `OfflinePlayer` tem tag de tipo `LuaData_Unknown` | Métodos de `OfflinePlayer` retornam nil (`promote.lua` offline) | Pré-existente, fora do escopo (§8) |
+| 9 | Com o cache, `addEvent` gravava o ID da criatura agendada no uv 2 de um userdata **compartilhado** | Outro callback (com `debug`) podia trocar qual criatura o timer receberia | Corrigido (#360, §5.1) |
+| 10 | `Creature.remove(x)` aceitava qualquer userdata e escrevia `nullptr` nele; o `__gc` de criatura confiava só na metatable | Escrita em userdata de outro tipo (ou além de um bloco menor) a partir de Lua | Corrigido (#357) |
 
 Nenhuma alteração de protocolo 8.60, gameplay, DLL ou client. Nenhum `reload` usado.
 
@@ -113,7 +115,7 @@ Os demais `addEvent` passam `getId()`. `outburst_explode.lua` e `sapling_explode
 
 ### 2.6 Testes
 
-`test_lua_creature_identity` — 16 casos: handle antigo × endereço reutilizado (padrão `setMetatable` e `setCreatureMetatable`), closure e tabela, `__eq`, criaturas mortas diferentes, userdata legado sem token, token forjado, bind idempotente, balanço da pilha, conversões Creature/Player/Monster/`getThing`, criatura removida, relogin, finalizadores repetidos, finalizador Lua posterior no mesmo ciclo, `closeState` com handles pendentes, 200 gerações no mesmo endereço.
+`test_lua_creature_identity` — 22 casos (contados em `src/tests/test_lua_creature_identity.cpp`): handle antigo × endereço reutilizado (padrão `setMetatable` e `setCreatureMetatable`), closure e tabela, `__eq`, criaturas mortas diferentes, userdata legado sem token, token forjado, bind idempotente, balanço da pilha, conversões Creature/Player/Monster/`getThing`, criatura removida, relogin, finalizadores repetidos, finalizador Lua posterior no mesmo ciclo, `closeState` com handles pendentes, 200 gerações no mesmo endereço, metatable de token em userdata estrangeiro, token movido entre handles e para um handle antigo no mesmo endereço, token retido aceito por um handle novo que reutiliza a memória do dono coletado (alocador `lua_Alloc` que força o reuso), metatable de criatura em userdata de 1 byte ou sem token e `Creature.remove()` em outro tipo de userdata.
 
 `test_market_delivery` usava um `Player` na pilha sem dono `shared_ptr`; funcionava apenas via o fallback removido. Todo `Player` de jogo tem dono `shared_ptr`.
 
@@ -184,9 +186,10 @@ Inspirado no Atlas #406, mas sem as suas propriedades perigosas:
 
 - Valores fracos (`__mode = "v"`): o cache não mantém userdata nem criatura vivos; a entrada some quando o userdata é coletado (antes do finalizador). Crescimento limitado ao número de userdata de criatura vivos no Lua.
 - Inserção só quando o userdata recebeu a metatable **canônica** da criatura (`Player`/`Monster`/`Npc`). Um userdata compartilhado nunca tem a metatable trocada (`setMetatable`/`setCreatureMetatable` não retipam um userdata que já tem metatable).
-- User values preservados: token (uv 1) é o mesmo para todos os detentores; o ID gravado pelo `addEvent` (uv 2) é sempre o ID da mesma criatura.
+- User values preservados: o token (uv 1) é o mesmo para todos os detentores.
+- `addEvent` **não escreve** no userdata: o ID da criatura agendada (conversão de `convertUnsafeScripts`) fica em `LuaTimerEventDesc::creatureIds`, do próprio timer. Antes ele ia para o uv 2 do argumento; com o cache esse userdata é compartilhado, e outro callback (com a biblioteca `debug`) podia trocar qual criatura o timer receberia. Na execução, `Lua::resolveTimerCreatureArgument` usa só o ID gravado pelo timer (ou, sem ID, o próprio handle validado pelo token) e ignora user values. Testes: `add_event_does_not_write_into_a_shared_creature_userdata` e `timer_argument_is_resolved_from_the_recorded_id_only`.
 - Finalizadores inalterados (§2.3), idempotentes.
-- **Desligado por padrão** (ver §5.5). Contadores de hits/misses/stale/inserts opcionais, também desligados por padrão.
+- **Desligado por padrão** (ver §5.6). Contadores de hits/misses/stale/inserts opcionais, também desligados por padrão.
 
 ### 5.2 Mudanças de semântica
 
@@ -195,43 +198,73 @@ Inspirado no Atlas #406, mas sem as suas propriedades perigosas:
 - `creature:remove()` zera o ponteiro do handle — agora para todos os detentores do userdata compartilhado. Como a criatura já foi removida, todos eles já a rejeitariam; a única diferença é quando `removeCreature` falha, caso em que os outros detentores também perdem o handle (o próximo push cria um novo).
 - Tabela fraca não é limpa entre `lua_State`s; cada estado tem a sua.
 
-### 5.3 Medição
+### 5.3 Medição (benchmark)
 
-`src/benchs/bench_lua_creature_push.cpp` (Google Benchmark 1.8.3), **Lua 5.5.0 com patch**, build `balanced` (Release `-O3 -march=native`, mimalloc, sem LTO), mesmo arquivo de benchmark nas três árvores, executado só depois de a máquina ficar ociosa (load de 1 min < 1,0), 5 repetições × ≥ 2 s, mediana. Medição refeita depois das correções de review (checagem de acerto endurecida no cache, token com número mágico no #357).
+Uma única execução, refeita depois das correções de review (#360 `c013d89a` = `main` `66271bd8` + cache). É a fonte de todos os números do PR.
 
-- Mundo com N jogadores; cada tick chama `onThink(creature)` para todos, `onMove` para 20% e `onCombat(attacker, target)` para 10% — cada chamada empilha userdata de criatura pelo caminho real (`pushUserdata` + `setMetatable`).
-- Alocador Lua contador (`lua_Alloc`) para alocações por callback; `tick_p50/p99` = latência do tick inteiro (proxy da latência do dispatcher).
+- Binário: `bench_lua_creature_push`, build `balanced` (Release, `-O3 -march=native`, sem LTO). O `mimalloc` não estava instalado neste ambiente, então o build usou o alocador do sistema. A própria biblioteca Google Benchmark avisa que foi compilada em Debug; o código medido é Release.
+- O mesmo binário mede os dois modos: `cache:1` ligado, `cache:0` desligado. Com o cache desligado o caminho é o da `main` atual, que já contém o #357.
+- Máquina ociosa antes de começar (load de 1 min 0,42). WSL2, 8 vCPUs. 5 repetições × ≥ 2 s, mediana.
+- Cada tick: `onThink` para todas as criaturas, `onMove` para 20%, `onCombat(attacker, target)` para 10%. Cada chamada empilha o userdata pelo caminho real (`pushUserdata` + `setMetatable`). Um alocador Lua contador mede as alocações por callback.
 
-**Tempo por tick (µs, mediana) e alocações por callback**
+**Tempo por tick (µs, mediana)**
 
-| Criaturas | `main` | #357 | #357 + cache | cache desligado |
-|---|---|---|---|---|
-| 250 | 103,9 · 1,08 aloc | 168,4 · 2,15 aloc | **91,3 · 0 aloc** | 167,0 · 2,15 aloc |
-| 2 000 | 864,1 | 1 364 | **753,5** | 1 409 |
-| 10 000 | 4 999 | 7 739 | **4 858** | 8 439 |
-
-**Latência p99 do tick (µs)**
-
-| Criaturas | `main` | #357 | #357 + cache |
+| Criaturas | cache desligado (`main`) | cache ligado | diferença |
 |---|---|---|---|
-| 250 | 216,2 | 335,8 | **169,1** |
-| 2 000 | 1 682 | 2 890 | **1 396** |
-| 10 000 | 17 260 | 38 280 | **8 711** |
+| 250 | 171 | **92,0** | −46% |
+| 2 000 | 1 435 | **765** | −47% |
+| 10 000 | 7 842 | **4 513** | −42% |
 
-**Push isolado** (`pushUserdata<Player>` + `setMetatable`, ns): `main` 136,4 · #357 288,4 · cache 96,9 (desligado: 302,6).
+CV das repetições: ≤ 1,3% com o cache ligado e ≤ 5,4% com o cache desligado.
 
-CV das repetições ≤ 4,6% em todas as linhas.
+**Latência p99 do tick (µs), alocações e heap Lua**
 
-### 5.4 Conclusões
+| Criaturas | p99 desligado | p99 ligado | aloc/callback desligado → ligado | heap Lua no fim (KB) desligado → ligado |
+|---|---|---|---|---|
+| 250 | 334 | **154** | 2,15 → **0** | 410 851 → 350 |
+| 2 000 | 2 887 | **1 018** | 2,15 → **0** | 399 609 → 773 |
+| 10 000 | 35 282 | **6 004** | 2,15 → **0** | 317 340 → 3 418 |
 
-1. **O #357 custa caro sozinho**: o token é uma segunda alocação por push; push isolado 2,1× mais lento, tick +55–62%, p99 até 2,2× pior neste cenário sintético. É o preço da correção de segurança.
-2. **O cache recupera o custo**: com acerto, zero alocações por callback; tick 37–46% mais rápido que o #357 sozinho e 3–13% mais rápido que o `main`; p99 1,2–2,0× melhor que o `main`.
-3. **Sem acerto o cache custa um pouco**: com o cache desligado (todas as buscas falham), de 0% a 9% mais lento que o #357 sozinho.
-4. **Limite da medição**: o acerto de 100% vem de criaturas vivas empilhadas repetidamente entre coletas. Em produção, cada ciclo completo de GC limpa as entradas de criaturas não referenciadas; a taxa real de acerto depende da frequência do GC e **não foi medida num servidor com clientes**. Os contadores de diagnóstico existem para isso.
+O heap Lua no fim inclui o lixo ainda não coletado. Ele depende de quando o GC rodou, então serve para comparar a pressão no GC, não como memória permanente.
 
-**Recomendação:** manter o #360 como **experimental**. O ganho é mensurável e reproduzível no benchmark, mas o benefício em produção depende de uma taxa de acerto não medida, e o cache muda a semântica de `rawequal`/chave de tabela (§5.2). Fazer merge do #357 primeiro; decidir o #360 depois de medir a taxa de acerto em carga real.
+**Push isolado** (uma criatura, sempre acerto): 319 ns desligado, **102 ns** ligado.
 
-### 5.5 Configuração (experimental, desligado por padrão)
+**Pior caso: todo push é um miss.** `BM_LuaCreaturePushAllMisses`: 20 000 criaturas, cada uma empilhada uma única vez, então com o cache ligado cada push é miss + insert. Resultado: **522 ns ligado contra 323 ns desligado (+62%, ~200 ns por push)**, com CV de 4,2% e 2,1%. Esse é o custo do cache **ligado** sem acerto. Antes ele não tinha sido medido: a comparação "0–9%" das versões anteriores media o cache **desligado**, que retorna na primeira instrução.
+
+### 5.4 Medição (servidor real sob carga)
+
+O binário **full-performance** (LTO ligado, `-O3 -march=native`, sem mimalloc pelo mesmo motivo) rodou com o mapa e os scripts padrão e um MySQL 8 descartável. Um script Lua só desta execução (não faz parte do PR):
+- coloca **3 000 monstros** no mapa;
+- a cada segundo remove 100 e cria 100 novos (criaturas novas, reuso de endereço, misses, GC);
+- a cada 50 ms passa todos os monstros para o Lua (`Game.getMonsters()` + métodos em cada um e num segundo monstro), cerca de 120 mil pushes por segundo;
+- mede quanto cada timer atrasou em relação ao horário previsto (fila do dispatcher; resolução de 1 ms, `os.mtime`) e o tempo de CPU de cada passada.
+
+O CPU e a RSS do processo vêm de `/proc`. São 4 execuções alternadas (desligado, ligado, desligado, ligado), cada uma com 20 s de aquecimento e 150 s medidos.
+
+| Execução | Cache | Atraso do timer p50 / p95 / p99 / máx (ms) | CPU da passada média / p99 (ms) | CPU do processo | RSS máx | Memória privada | Heap Lua no fim |
+|---|---|---|---|---|---|---|---|
+| 1 | desligado | 8 / 27 / 33 / 42 | 10,29 / 32,8 | 17,6% | 221 MB | 213 MB | 29,0 MB |
+| 2 | ligado | 8 / 18 / 22 / 25 | 8,96 / 21,3 | 15,7% | 190 MB | 182 MB | 15,6 MB |
+| 3 | desligado | 8 / 27 / 33 / 47 | 10,28 / 32,8 | 17,6% | 233 MB | 225 MB | 26,2 MB |
+| 4 | ligado | 8 / 17 / 22 / 27 | 9,00 / 21,4 | 15,8% | 190 MB | 182 MB | 11,7 MB |
+
+Contadores da execução 4 (linha única no shutdown): `hits=10197210 misses=24023 stale=0 inserts=24023`, **99,8% de acerto**. Os misses são as criaturas novas da troca contínua mais as entradas limpas pelo GC.
+
+**O que esse teste não cobre:**
+- **jogadores ou bots conectados**: não existe cliente/bot 8.60 neste ambiente; nenhum caminho de rede, login ou save de jogador foi exercitado sob carga;
+- a taxa de acerto de um servidor de produção, onde os scripts não iteram todas as criaturas a cada 50 ms;
+- execuções longas (horas).
+
+Os números valem para este padrão de carga sintético num servidor real, não como garantia de produção.
+
+### 5.5 Conclusões
+
+1. Com acerto, o cache elimina as 2,15 alocações por callback do #357. O tick fica 42–47% mais rápido, e o p99 fica de 2,2× a 5,9× melhor no benchmark.
+2. No servidor sob carga, com 99,8% de acerto: CPU do processo −10%, p99 do atraso do dispatcher de 33 para 22 ms, RSS máxima 14–18% menor. As duas execuções de cada modo deram resultados consistentes entre si.
+3. Sem acerto, o cache ligado custa ~200 ns por push (+62% no push isolado). Ele só compensa quando a mesma criatura é empilhada de novo antes de o GC limpar a entrada. Os contadores (`luaCreatureUserdataCacheStats`) mostram se isso acontece num servidor.
+4. Com o cache desligado (padrão), o caminho é o da `main`: um teste e retorno no início de `pushCachedCreatureUserdata`.
+
+### 5.6 Configuração (experimental, desligado por padrão)
 
 ```lua
 -- config.lua (lido só na inicialização; sem reload)
@@ -239,8 +272,8 @@ luaCreatureUserdataCache = false       -- true liga o cache
 luaCreatureUserdataCacheStats = false  -- true conta hits/misses/stale/inserts
 ```
 
-- Com o cache desligado, `pushCachedCreatureUserdata` retorna na primeira instrução: o caminho é o mesmo do #357 (coluna "cache off" da §5.3).
-- Com o cache ligado, uma linha `>> Experimental Lua creature userdata cache enabled` na inicialização.
+- Com o cache desligado, `pushCachedCreatureUserdata` retorna na primeira instrução: o caminho é o mesmo da `main` (coluna "cache desligado" da §5.3).
+- Com o cache ligado, uma linha `>> Experimental Lua creature userdata cache enabled` na inicialização, em nível WARNING. Em INFO ela ficava invisível, porque a inicialização esconde INFO do console por padrão; isso foi visto no teste de carga.
 - Com os contadores ligados, **uma** linha no shutdown: `>> Lua creature userdata cache: enabled=… hits=… misses=… stale=… inserts=…`. Nada é registrado por push ou por ciclo (sem spam no console). Desligados, nenhum contador é incrementado.
 - Comparar com e sem cache: o benchmark `bench_lua_creature_push` já roda os dois modos (`BM_LuaCreatureCallbacksPerTick/<criaturas>/<0|1>`); num servidor, alternar `luaCreatureUserdataCache` entre duas inicializações e comparar a métrica de interesse com os contadores ligados.
 - Testes: `cache_and_its_counters_are_off_by_default` (estado inicial do processo) e `counters_stay_at_zero_unless_enabled`.
@@ -298,9 +331,9 @@ Decisão: manter a implementação atual; não introduzir código redundante.
 
 **Não executado:**
 - **TSan**: o caminho alterado (pilha Lua, tokens, cache) roda só na thread do dispatcher; não há nova concorrência a validar. O save/relogin (Fase 6) foi exercido com threads reais, mas sem TSan.
-- **ASan/UBSan nas branches #358 e #359 e na do cache**: rodaram só em Release; o build sanitizado (Debug) foi feito para #357.
-- **Build `full-performance` (LTO)**: não rodado; os benchmarks usam `balanced` (`-O3`, `-march=native`, mimalloc, sem LTO), suficiente para comparação relativa.
-- **Carga de servidor real com clientes conectados**: não disponível; o benchmark (§5) simula ticks de callbacks.
+- ~~ASan/UBSan nas branches #358 e #359 e na do cache~~: executados depois. A integração `main` + #357 + #358 + #359 deu 83/83 com 0 relatórios, e o #360 sobre a `main` nova deu 84/84 com 0 relatórios (§9.2).
+- ~~Build `full-performance` (LTO)~~: executado para o #360 (§9.2). O teste de carga do servidor (§5.4) usa esse binário.
+- **Carga de servidor real com clientes conectados (jogadores/bots)**: não disponível, porque não existe cliente/bot 8.60 neste ambiente. O servidor real rodou só com monstros (§5.4).
 
 ### 9.1 CI e reviews automáticos
 
@@ -312,9 +345,25 @@ Decisão: manter a implementação atual; não introduzir código redundante.
 
 Findings dos bots (Sourcery, Greptile, Vortex, CodeRabbit) foram corrigidos com testes de regressão (token forjado/transplantado, finalizador com metatable estrangeira, handles de item liberados comparando iguais, timeout global do MySQL, gates e threads seguros contra exceção, acerto do cache com token transplantado ou metatable trocada) ou respondidos na thread com a justificativa (colisão de ID no cache, `ProtocolGame::login` real, replay legado de `onlinetime`).
 
+### 9.2 Revalidação do #360 sobre a `main` `66271bd8` (2026-12-17)
+
+| Execução | Resultado |
+|---|---|
+| Suíte completa, `low-memory` (Release) | **84/84** (testes de DB pulados sem banco, código 77), wall 1 121 s, maxrss 1,19 GB |
+| Testes de DB contra MySQL 8 descartável | **5/5** (`account_manager`, `lunar_orb_transactions`, `market_delivery`, `relogin_save_race`, `save_system`) |
+| **ASan + UBSan + LSan** (Debug, `low-memory`), suíte completa | **84/84, 0 relatórios do sanitizer**, wall 2 413 s, maxrss 1,76 GB |
+| Build `balanced` (`tfs`) | OK |
+| Build **`full-performance`** (`tfs`, LTO ligado, `-O3 -march=native`) | OK. O `mimalloc` não está instalado neste ambiente (`libmimalloc-dev`), então o build usou o alocador do sistema |
+| CI do PR (`c013d89a`): GCC, Clang, Windows (MSVC/vcpkg), Docker, Lua lint/format/syntax | Todos verdes. O Windows falhou uma vez em `test_lua_stats_gate` (linha de origem de timer ausente no `lua.log`). Esse teste não passa por `addEvent` nem pelo cache, e a `main` e os commits anteriores do #360 passaram nesse job. Rodado de novo **sem mudança de código**, passou. No Linux passou 10/10 em execução repetida. Registrado como instabilidade do próprio teste, não regressão |
+| Benchmark e teste de carga | §5.3 e §5.4 |
+
+Erros vistos no log do servidor durante o teste de carga, **não relacionados ao #360**: `talkactions/gm/condition.lua:71` usa a variável `promote` (vem do #323, `0ccc642d`, já está na `main`); e um arquivo de quarentena (`data/save-quarantine/920011.sql`) deixado pelos testes de DB na árvore usada para o teste.
+
 ## 10. Riscos residuais
 
 - Estouro de `monsterAutoID` (`0x40000000` + 2³⁰ spawns) invade a faixa de NPC; IDs guardados por scripts poderiam resolver outra criatura. Improvável em uptime realista.
 - Scripts que guardam userdata de criatura através do tempo agora recebem `nil` em vez de outra criatura — comportamento correto, mas pode revelar scripts de terceiros que dependiam silenciosamente do erro.
 - O token de Tile ainda é lido sem `luaL_testudata`.
 - Bloqueio do dispatcher no INSERT do WAL (§6).
+- Cache ligado: ~200 ns a mais por push quando não há acerto (§5.3). Mudança de semântica de `rawequal` e de chave de tabela (§5.2). Taxa de acerto com jogadores reais não medida (§5.4).
+- `test_lua_stats_gate` instável no Windows (§9.2), independente deste trabalho.

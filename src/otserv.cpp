@@ -411,7 +411,8 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	Lua::setCreatureUserdataCacheEnabled(getBoolean(ConfigManager::LUA_CREATURE_USERDATA_CACHE));
 	Lua::setCreatureUserdataCacheStatsEnabled(getBoolean(ConfigManager::LUA_CREATURE_USERDATA_CACHE_STATS));
 	if (Lua::isCreatureUserdataCacheEnabled()) {
-		LOG_INFO(">> Experimental Lua creature userdata cache enabled");
+		// WARNING, not INFO: startup hides INFO on the console by default.
+		LOG_WARN(">> Experimental Lua creature userdata cache enabled");
 	}
 #ifdef STATS_ENABLED
 	g_stats.prepareFileLogging();
