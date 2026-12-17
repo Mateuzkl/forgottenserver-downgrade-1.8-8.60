@@ -12,7 +12,7 @@
 //   allocs/cb     Lua allocations (counting lua_Alloc wrapper)
 //   luaKB         Lua heap after the run (collectgarbage("count"))
 //   tick_p50_us / tick_p99_us   per-tick wall time percentiles
-//   rssMB         process max RSS
+//   rssMB         process max RSS (POSIX only; not reported on Windows)
 //   hit% / miss   creature userdata cache (only when the build has one)
 
 #include "../otpch.h"
@@ -26,8 +26,11 @@
 
 #include <algorithm>
 #include <chrono>
-#include <sys/resource.h>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
 
 extern LuaEnvironment g_luaEnvironment;
 
@@ -186,8 +189,6 @@ void BM_LuaCreatureCallbacksPerTick(benchmark::State& state)
 		return tickMicros.empty() ? 0.0 : tickMicros[std::min(tickMicros.size() - 1,
 		                                                    static_cast<size_t>(p * tickMicros.size()))];
 	};
-	rusage usage{};
-	getrusage(RUSAGE_SELF, &usage);
 
 	state.SetItemsProcessed(static_cast<int64_t>(callbacks));
 	state.counters["allocs/cb"] =
@@ -195,7 +196,11 @@ void BM_LuaCreatureCallbacksPerTick(benchmark::State& state)
 	state.counters["luaKB"] = benchmark::Counter(static_cast<double>(lua_gc(world.L, LUA_GCCOUNT)));
 	state.counters["tick_p50_us"] = benchmark::Counter(percentile(0.50));
 	state.counters["tick_p99_us"] = benchmark::Counter(percentile(0.99));
+#if !defined(_WIN32)
+	rusage usage{};
+	getrusage(RUSAGE_SELF, &usage);
 	state.counters["rssMB"] = benchmark::Counter(static_cast<double>(usage.ru_maxrss) / 1024.0);
+#endif
 #ifdef TFS_HAS_CREATURE_USERDATA_CACHE
 	const auto stats = Lua::getCreatureUserdataCacheStats();
 	const double lookups = static_cast<double>(stats.hits + stats.misses);
@@ -231,6 +236,38 @@ void BM_LuaCreaturePushOnly(benchmark::State& state)
 	}
 }
 BENCHMARK(BM_LuaCreaturePushOnly)->ArgName("cache")->Arg(1)->Arg(0)->Repetitions(5)->ReportAggregatesOnly(true);
+
+// Worst case for the cache: every push is the first push of its creature, so
+// with the cache on each one is a miss plus an insert. cache=0 is the same
+// pushes without the cache, so the difference is the enabled-cache miss cost.
+constexpr int64_t missPopulation = 20000;
+void BM_LuaCreaturePushAllMisses(benchmark::State& state)
+{
+#ifdef TFS_HAS_CREATURE_USERDATA_CACHE
+	Lua::setCreatureUserdataCacheEnabled(state.range(0) != 0);
+	Lua::setCreatureUserdataCacheStatsEnabled(true);
+	Lua::resetCreatureUserdataCacheStats();
+#endif
+	World world(static_cast<size_t>(missPopulation));
+	const int top = lua_gettop(world.L);
+	size_t next = 0;
+	for (auto _ : state) {
+		world.push(world.creatures[next++].get());
+		lua_settop(world.L, top);
+	}
+#ifdef TFS_HAS_CREATURE_USERDATA_CACHE
+	const auto stats = Lua::getCreatureUserdataCacheStats();
+	state.counters["hits"] = benchmark::Counter(static_cast<double>(stats.hits));
+	state.counters["misses"] = benchmark::Counter(static_cast<double>(stats.misses));
+#endif
+}
+BENCHMARK(BM_LuaCreaturePushAllMisses)
+    ->ArgName("cache")
+    ->Arg(1)
+    ->Arg(0)
+    ->Iterations(missPopulation)
+    ->Repetitions(10)
+    ->ReportAggregatesOnly(true);
 
 } // namespace
 

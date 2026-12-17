@@ -204,6 +204,11 @@ struct LuaTimerEventDesc
 	int32_t scriptId = -1;
 	int32_t function = -1;
 	std::vector<int32_t> parameters;
+	// Parallel to `parameters`: the creature ID a creature argument had when
+	// addEvent ran (unsafe-script conversion), 0 otherwise. Owned by the timer,
+	// so no Lua code can change which creature the callback receives; the
+	// argument's userdata may be shared with other holders.
+	std::vector<uint32_t> creatureIds;
 	uint32_t eventId = 0;
 	uint32_t effectSourceId = 0;
 	std::string origin;
@@ -1002,6 +1007,10 @@ inline std::unique_ptr<T> releaseOwnedUserdataPtr(lua_State* L, int32_t arg)
 }
 
 Creature* getValidatedCreatureUserdata(lua_State* L, int32_t arg);
+// Replaces the creature argument at the top of the stack before a timer
+// callback runs: by the creature now holding scheduledCreatureId when it is not
+// 0, else by the argument itself if it is still valid; nil otherwise.
+void resolveTimerCreatureArgument(lua_State* L, uint32_t scheduledCreatureId);
 Tile* getValidatedTileUserdata(lua_State* L, int32_t arg);
 
 template <class T>

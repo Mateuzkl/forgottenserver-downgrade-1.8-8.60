@@ -1472,6 +1472,25 @@ Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t 
 	return token;
 }
 
+void Lua::resolveTimerCreatureArgument(lua_State* L, uint32_t scheduledCreatureId)
+{
+	if (scheduledCreatureId != 0) {
+		if (auto creature = g_game.getCreatureByIDShared(scheduledCreatureId)) {
+			pushUserdata<Creature>(L, creature.get());
+			setCreatureMetatable(L, -1, creature.get());
+		} else {
+			lua_pushnil(L);
+		}
+		lua_replace(L, -2);
+		return;
+	}
+
+	if (!getValidatedCreatureUserdata(L, -1)) {
+		lua_pushnil(L);
+		lua_replace(L, -2);
+	}
+}
+
 Creature* Lua::getValidatedCreatureUserdata(lua_State* L, int32_t arg)
 {
 	// The token is the only accepted identity. There is deliberately no
@@ -4836,6 +4855,11 @@ int LuaScriptInterface::luaAddEvent(lua_State* L)
 	// 	return 1;
 	// }
 
+	// Creature arguments are resolved by ID when the timer fires. The ID is
+	// kept by the timer itself, never written into the argument's userdata:
+	// that userdata may be shared (creature userdata cache) and its user values
+	// can be changed from Lua.
+	std::vector<uint32_t> argumentCreatureIds(parameters + 1, 0);
 	if (getBoolean(ConfigManager::WARN_UNSAFE_SCRIPTS) || getBoolean(ConfigManager::CONVERT_UNSAFE_SCRIPTS)) {
 		std::vector<std::pair<int32_t, LuaDataType>> indexes;
 		for (int i = 3; i <= parameters; ++i) {
@@ -4857,8 +4881,7 @@ int LuaScriptInterface::luaAddEvent(lua_State* L)
 				case LuaData_Monster:
 				case LuaData_Npc: {
 					if (auto creature = Lua::getCreature(L, i)) {
-						lua_pushinteger(L, creature->getID());
-						lua_setiuservalue(L, i, 2);
+						argumentCreatureIds[i] = creature->getID();
 					}
 
 					break;
@@ -4935,7 +4958,10 @@ int LuaScriptInterface::luaAddEvent(lua_State* L)
 	}
 	eventDesc.parameters.reserve(parameters -
 	                             2); // safe to use -2 since we garanteed that there is at least two parameters
+	eventDesc.creatureIds.reserve(parameters - 2);
 	for (int i = 0; i < parameters - 2; ++i) {
+		// luaL_ref pops the top: argument number `parameters - i`.
+		eventDesc.creatureIds.push_back(argumentCreatureIds[parameters - i]);
 		eventDesc.parameters.push_back(luaL_ref(L, LUA_REGISTRYINDEX));
 	}
 
@@ -5748,7 +5774,10 @@ void LuaEnvironment::executeTimerEvent(uint32_t eventIndex)
 	lua_rawgeti(luaState, LUA_REGISTRYINDEX, timerEventDesc.function);
 
 	// push parameters
-	for (auto parameter : std::views::reverse(timerEventDesc.parameters)) {
+	for (size_t parameterIndex = timerEventDesc.parameters.size(); parameterIndex-- > 0;) {
+		const int32_t parameter = timerEventDesc.parameters[parameterIndex];
+		const uint32_t scheduledCreatureId =
+		    parameterIndex < timerEventDesc.creatureIds.size() ? timerEventDesc.creatureIds[parameterIndex] : 0;
 		lua_rawgeti(luaState, LUA_REGISTRYINDEX, parameter);
 		const int parameterStackTop = lua_gettop(luaState);
 		if (lua_getmetatable(luaState, -1) == 0) {
@@ -5763,44 +5792,7 @@ void LuaEnvironment::executeTimerEvent(uint32_t eventIndex)
 			case LuaData_Player:
 			case LuaData_Monster:
 			case LuaData_Npc: {
-				auto replaceCreatureParameter = [this](uint32_t creatureId) {
-					if (auto creature = g_game.getCreatureByIDShared(creatureId)) {
-						Lua::pushUserdata<Creature>(luaState, creature.get());
-						Lua::setCreatureMetatable(luaState, -1, creature.get());
-					} else {
-						lua_pushnil(luaState);
-					}
-
-					lua_replace(luaState, -2);
-				};
-
-				int userValueType = lua_getiuservalue(luaState, -1, 2);
-				if (userValueType == LUA_TNUMBER) {
-					auto creatureId = Lua::getInteger<uint32_t>(luaState, -1);
-					lua_pop(luaState, 1);
-					replaceCreatureParameter(creatureId);
-					break;
-				}
-				if (userValueType != LUA_TNONE) {
-					lua_pop(luaState, 1);
-				}
-
-				userValueType = lua_getiuservalue(luaState, -1, 1);
-				if (userValueType == LUA_TNUMBER) {
-					auto creatureId = Lua::getInteger<uint32_t>(luaState, -1);
-					lua_pop(luaState, 1);
-					replaceCreatureParameter(creatureId);
-					break;
-				}
-				if (userValueType != LUA_TNONE) {
-					lua_pop(luaState, 1);
-				}
-
-				if (!Lua::getValidatedCreatureUserdata(luaState, -1)) {
-					lua_pushnil(luaState);
-					lua_replace(luaState, -2);
-				}
-
+				Lua::resolveTimerCreatureArgument(luaState, scheduledCreatureId);
 				break;
 			}
 

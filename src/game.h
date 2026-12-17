@@ -738,6 +738,7 @@ private:
 	friend struct LootHighlightTestAccess;
 	friend struct PartyLifetimeTestAccess;
 	friend struct CombatReentryTestAccess;
+	friend struct CreatureUserdataCacheTestAccess;
 
 	StorageMap storageMap;
 

@@ -7,6 +7,7 @@
 
 #include "../otpch.h"
 
+#include "../configmanager.h"
 #include "../creature.h"
 #include "../game.h"
 #include "../luascript.h"
@@ -345,7 +346,8 @@ TEST_CASE(user_values_survive_reuse)
 	auto creature = makeCreature(0x40001008, "UserValues");
 	pushCreature(L, creature.get());
 	Lua::CreatureLifetimeToken* token = Lua::getCreatureLifetimeToken(L, -1);
-	// addEvent's unsafe-script conversion stores the creature ID in slot 2.
+	// Any value a script puts in slot 2 (debug.setuservalue) stays with the
+	// shared userdata.
 	lua_pushinteger(L, creature->getID());
 	lua_setiuservalue(L, -2, 2);
 
@@ -354,6 +356,120 @@ TEST_CASE(user_values_survive_reuse)
 	CHECK(Lua::getCreatureLifetimeToken(L, -1) == token);
 	CHECK(lua_getiuservalue(L, -1, 2) == LUA_TNUMBER);
 	CHECK(lua_tointeger(L, -1) == creature->getID());
+	lua_settop(L, top);
+}
+
+struct CreatureUserdataCacheTestAccess
+{
+	static void registerCreature(const std::shared_ptr<Creature>& creature)
+	{
+		g_game.creatureSharedRefs[creature->getID()] = creature;
+	}
+	static void unregisterCreature(uint32_t id) { g_game.creatureSharedRefs.erase(id); }
+};
+
+namespace {
+
+// Registers creatures in Game's ID registry for the duration of a test.
+struct RegisteredCreatures
+{
+	std::vector<uint32_t> ids;
+	void add(const std::shared_ptr<FixedIdCreature>& creature)
+	{
+		CreatureUserdataCacheTestAccess::registerCreature(creature);
+		ids.push_back(creature->getID());
+	}
+	void remove(uint32_t id)
+	{
+		CreatureUserdataCacheTestAccess::unregisterCreature(id);
+		std::erase(ids, id);
+	}
+	~RegisteredCreatures()
+	{
+		for (uint32_t id : ids) {
+			CreatureUserdataCacheTestAccess::unregisterCreature(id);
+		}
+	}
+};
+
+struct ConvertUnsafeScripts
+{
+	ConvertUnsafeScripts() { ConfigManager::setBoolean(ConfigManager::CONVERT_UNSAFE_SCRIPTS, true); }
+	~ConvertUnsafeScripts() { ConfigManager::setBoolean(ConfigManager::CONVERT_UNSAFE_SCRIPTS, false); }
+};
+
+} // namespace
+
+// addEvent used to store the scheduled creature's ID in the argument's user
+// value 2. With the cache that userdata is shared with every other holder of
+// the creature, so another callback could rewrite which creature the timer
+// receives. The ID is now kept by the timer; the userdata is not written.
+TEST_CASE(add_event_does_not_write_into_a_shared_creature_userdata)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+	ConvertUnsafeScripts convert;
+	CHECK(LuaScriptInterface::reserveScriptEnv());
+
+	auto creature = makeCreature(0x40001020, "Scheduled");
+	RegisteredCreatures registered;
+	registered.add(creature);
+
+	pushCreature(L, creature.get());
+	lua_setglobal(L, "scheduled");
+	CHECK(luaL_dostring(L, "addEvent(function() end, 100, scheduled)") == LUA_OK);
+	lua_settop(L, top);
+
+	// Another holder of the same creature gets the same (shared) userdata.
+	pushCreature(L, creature.get());
+	lua_getglobal(L, "scheduled");
+	CHECK(lua_rawequal(L, -1, -2));
+	CHECK(lua_getiuservalue(L, -1, 2) == LUA_TNIL);
+	lua_settop(L, top);
+
+	while (LuaScriptInterface::hasScriptEnv()) {
+		LuaScriptInterface::resetScriptEnv();
+	}
+}
+
+// When the timer fires, the creature argument is resolved from the ID the
+// timer recorded. A forged user value on the shared userdata (the debug
+// library, or another callback holding the same handle) changes nothing.
+TEST_CASE(timer_argument_is_resolved_from_the_recorded_id_only)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto scheduled = makeCreature(0x40001021, "Scheduled");
+	auto other = makeCreature(0x40001022, "Other");
+	RegisteredCreatures registered;
+	registered.add(scheduled);
+	registered.add(other);
+
+	pushCreature(L, scheduled.get());
+	lua_pushinteger(L, other->getID());
+	lua_setiuservalue(L, -2, 2);
+
+	// Recorded ID: the creature that holds it now, never the forged one.
+	lua_pushvalue(L, -1);
+	Lua::resolveTimerCreatureArgument(L, scheduled->getID());
+	CHECK(Lua::getUserdata<Creature>(L, -1) == scheduled.get());
+	lua_pop(L, 1);
+
+	// No recorded ID: the argument itself, while it is valid.
+	lua_pushvalue(L, -1);
+	Lua::resolveTimerCreatureArgument(L, 0);
+	CHECK(Lua::getUserdata<Creature>(L, -1) == scheduled.get());
+	lua_pop(L, 1);
+
+	// The recorded creature left: nil, not the creature in the forged slot.
+	registered.remove(scheduled->getID());
+	lua_pushvalue(L, -1);
+	Lua::resolveTimerCreatureArgument(L, scheduled->getID());
+	CHECK(lua_isnil(L, -1));
+	CHECK(lua_gettop(L) == top + 2);
 	lua_settop(L, top);
 }
 
