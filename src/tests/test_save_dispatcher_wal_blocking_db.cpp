@@ -217,6 +217,8 @@ public:
 private:
 	MYSQL* handle = nullptr;
 };
+// For code outside this namespace, where ::Connection (the server's) makes the name ambiguous.
+using TestConnection = Connection;
 
 // Another client (an AAC, a tool, a slow statement) holding an exclusive lock
 // on some rows until released.
@@ -927,6 +929,64 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		std::error_code ignored;
 		std::filesystem::remove(emergency, ignored);
 		std::filesystem::remove(emergency.parent_path(), ignored); // only if empty
+	}
+
+	// 10. The READ COMMITTED decision belongs to one session. The dispatcher's connection
+	//     dies while idle and the server now gives new sessions STATEMENT binlog: the
+	//     reconnect (the idle ping in the next transaction) must not reuse the earlier ROW
+	//     decision. Under STATEMENT, an InnoDB write at READ COMMITTED fails (1665).
+	{
+		std::cout << "[wal-blocking] isolation decision after a reconnect\n";
+		TestConnection admin;
+		bool logBin = false;
+		uint64_t connectionId = 0;
+		uint64_t sessionBefore = 0;
+		dispatch([&] {
+			Database& db = Database::getInstance();
+			if (auto result = db.storeQuery("SELECT @@GLOBAL.log_bin AS `b`, CONNECTION_ID() AS `id`")) {
+				logBin = result->getNumber<uint32_t>("b") != 0;
+				connectionId = result->getNumber<uint64_t>("id");
+			}
+			CHECK(db.readCommittedAllowed()); // ROW: the MySQL 8 default, cached for this session
+			sessionBefore = db.connectionGeneration();
+		});
+		CHECK(connectionId != 0);
+		if (!logBin) {
+			// Without a binary log every session allows READ COMMITTED: nothing to tell apart.
+			std::cout << "[wal-blocking] NOT RUN: binary log disabled on this server\n";
+		} else {
+			// New sessions only; restored before leaving the scenario, whatever happens.
+			admin.run("SET GLOBAL binlog_format = 'STATEMENT'");
+			struct RestoreRow
+			{
+				TestConnection& admin;
+				~RestoreRow() { admin.tryRun("SET GLOBAL binlog_format = 'ROW'"); }
+			} restore{admin};
+			admin.run(fmt::format("KILL {}", connectionId));
+			// Past the idle threshold: the next statement pings first and reconnects.
+			std::this_thread::sleep_for(std::chrono::seconds(31));
+			bool began = false;
+			bool wrote = false;
+			unsigned writeError = 0;
+			std::string sessionFormat;
+			dispatch([&] {
+				Database& db = Database::getInstance();
+				began = db.beginTransaction(true);
+				if (began) {
+					wrote = db.executeQuery("DELETE FROM `player_save_async_pending` WHERE `guid` = 0");
+					writeError = db.getLastErrno();
+					if (auto result = db.storeQuery("SELECT @@SESSION.binlog_format AS `f`")) {
+						sessionFormat = std::string(result->getString("f"));
+					}
+					db.rollback();
+				}
+				CHECK(db.connectionGeneration() != sessionBefore);
+			});
+			CHECK(began);
+			CHECK(sessionFormat == "STATEMENT"); // the new session really is STATEMENT
+			CHECK(wrote);                        // so the transaction must not be READ COMMITTED
+			CHECK(writeError != 1665);
+		}
 	}
 #endif
 }

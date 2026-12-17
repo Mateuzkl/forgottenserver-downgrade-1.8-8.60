@@ -604,16 +604,33 @@ bool Database::beginTransaction(bool readCommitted)
 	}
 	ctx.lastErrno = 0;
 	ctx.lastIndeterminate = false;
-	// Applies to the next transaction only; the session default is untouched.
-	if (readCommitted && readCommittedAllowed() &&
-	    !executeQuery("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")) {
+	// The isolation decision, SET TRANSACTION and START TRANSACTION must run on one session.
+	// Replace a dead idle connection first (the ping executeQuery would otherwise do inside
+	// SET TRANSACTION), so the READ COMMITTED decision is made for the session that runs it.
+	if (!ensureConnected(ctx)) {
 		return false;
 	}
-	const bool result = executeQuery("START TRANSACTION");
-	if (result) {
-		ctx.inTransaction = true;
+	// readCommittedAllowed's own probe may reconnect: its answer is then about the new session.
+	const bool useReadCommitted = readCommitted && readCommittedAllowed();
+	const uint64_t session = ctx.generation;
+	// Applies to the next transaction only; the session default is untouched.
+	if (useReadCommitted && !executeQuery("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")) {
+		return false;
 	}
-	return result;
+	if (ctx.generation != session) {
+		return false; // reconnected after the decision: nothing started, the caller retries
+	}
+	if (!executeQuery("START TRANSACTION")) {
+		return false;
+	}
+	ctx.inTransaction = true;
+	if (ctx.generation != session) {
+		// Started on a session other than the one the isolation was decided and set for.
+		// Nothing was written yet: end it and refuse.
+		rollback();
+		return false;
+	}
+	return true;
 }
 
 bool Database::rollback()
