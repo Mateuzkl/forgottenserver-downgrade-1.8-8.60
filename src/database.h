@@ -139,6 +139,9 @@ public:
 	[[nodiscard]] bool lastQueryWasDeadlock() const;
 	// The last statement on this thread found a row locked: NOWAIT refused it or the lock wait timed out.
 	[[nodiscard]] bool lastQueryWasLockBusy() const;
+	// The last statement on this thread failed because the connection was lost (inside a
+	// transaction the server rolls it back: nothing of that transaction was written).
+	[[nodiscard]] bool lastQueryLostConnection() const;
 
 	// While alive, lock-busy failures on this thread are not logged: the caller
 	// expects them (FOR UPDATE NOWAIT probes) and handles them itself.
@@ -170,8 +173,13 @@ public:
 	bool commit();
 	[[nodiscard]] bool isInTransaction() const;
 	// READ COMMITTED transactions are only safe for writes when the binary log is off or
-	// not in STATEMENT format (MySQL refuses those writes otherwise). Probed once.
+	// not in STATEMENT format (MySQL refuses those writes otherwise). binlog_format is a
+	// session setting: probed once per connection of the calling thread, again after a reconnect.
 	[[nodiscard]] bool readCommittedAllowed();
+	// Identifies the calling thread's current connection: changes whenever that thread
+	// connects or reconnects (unique across threads), so session settings cached against
+	// it can be detected as lost. 0 before the first connection.
+	[[nodiscard]] uint64_t connectionGeneration() const;
 
 	struct ConnectionParams
 	{
@@ -203,6 +211,10 @@ private:
 		// further statement of that transaction is refused until commit()/rollback() discards it.
 		bool connectionBroken = false;
 		std::chrono::steady_clock::time_point lastUsed{};
+		// See connectionGeneration(); bumped by every successful establishConnection.
+		uint64_t generation = 0;
+		// readCommittedAllowed() for this connection; reset on reconnect.
+		std::optional<bool> readCommittedAllowed;
 		// Circuit breaker: no new connection attempt before this instant after a failure.
 		std::chrono::steady_clock::time_point nextReconnectAttempt{};
 	};

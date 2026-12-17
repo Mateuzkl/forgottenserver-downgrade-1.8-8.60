@@ -25,6 +25,74 @@ extern Game g_game;
 
 SaveManager g_saveManager;
 
+class SaveManager::DispatcherWalTransaction
+{
+public:
+	explicit DispatcherWalTransaction(SaveManager& manager) : manager(manager) {}
+	~DispatcherWalTransaction()
+	{
+		transaction.rollback(); // no-op once committed
+		// Restore only on the session that was capped: after a reconnect the new session
+		// already has the server default, and the cached value belongs to the old one.
+		Database& db = Database::getInstance();
+		if (capped && manager.dispatcherLockWait && db.connectionGeneration() == cappedGeneration &&
+		    !db.executeQuery(fmt::format("SET SESSION innodb_lock_wait_timeout = {}", manager.dispatcherLockWait->seconds))) {
+			// Unknown session state: read it again before the next capped write.
+			manager.dispatcherLockWait.reset();
+		}
+	}
+	DispatcherWalTransaction(const DispatcherWalTransaction&) = delete;
+	DispatcherWalTransaction& operator=(const DispatcherWalTransaction&) = delete;
+
+	// False: no transaction was started and nothing was written.
+	bool begin()
+	{
+		Database& db = Database::getInstance();
+		// The cached timeout is the value of one session: read it again on a new connection.
+		if (!manager.dispatcherLockWait || manager.dispatcherLockWait->connectionGeneration != db.connectionGeneration()) {
+			manager.dispatcherLockWait.reset();
+			auto result = db.storeQuery("SELECT @@SESSION.innodb_lock_wait_timeout AS `value`");
+			if (!result) {
+				return false;
+			}
+			// storeQuery may have reconnected first: the value is the current session's.
+			manager.dispatcherLockWait = SessionLockWait{db.connectionGeneration(), result->getNumber<uint32_t>("value")};
+		}
+		// The NOWAIT probes cover the rows; a gap lock another client holds on the WAL
+		// index is invisible to them, so any wait left is capped at 1 s (the minimum).
+		if (manager.dispatcherLockWait->seconds > 1) {
+			if (!db.executeQuery("SET SESSION innodb_lock_wait_timeout = 1")) {
+				manager.dispatcherLockWait.reset();
+				return false;
+			}
+			if (db.connectionGeneration() != manager.dispatcherLockWait->connectionGeneration) {
+				// Reconnected in between: the cap may be on a session that no longer exists.
+				manager.dispatcherLockWait.reset();
+				return false;
+			}
+			capped = true;
+			cappedGeneration = manager.dispatcherLockWait->connectionGeneration;
+		}
+		if (!transaction.begin(true)) {
+			return false;
+		}
+		if (capped && db.connectionGeneration() != cappedGeneration) {
+			// START TRANSACTION ran on a fresh session without the cap: never write uncapped.
+			transaction.rollback();
+			return false;
+		}
+		return true;
+	}
+	bool commit() { return transaction.commit(); }
+	bool rollback() { return transaction.rollback(); }
+
+private:
+	SaveManager& manager;
+	DBTransaction transaction;
+	bool capped = false;
+	uint64_t cappedGeneration = 0;
+};
+
 void SaveManager::saveWorldState(uint32_t& failures)
 {
 	// Save game storage values (on dispatcher thread - fast)
@@ -78,7 +146,7 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 		return false;
 	}
 	if (mandatory) {
-		(void)drainForShutdown();
+		(void)drainForShutdown(false);
 		if (isSaving()) {
 			// Earlier cycle is still unresolved even after drainForShutdown(), so we cannot
 			// start a fresh tracked cycle. Still persist synchronous world state (storages,
@@ -258,13 +326,11 @@ SaveManager::SyncSaveResult SaveManager::savePlayerSyncResult(Player* player, bo
 		// a lock on any of those rows would stall the game.
 		return queue(true);
 	}
-	// Offline players keep the synchronous apply (callers read the rows right after).
-	// Only the `players` row is taken without waiting; their child rows can still wait.
-	const auto result = IOLoginData::flushPlayerSaveChecked(*save, noWaitSupported() ? guid : 0);
-	if (result == IOLoginData::FlushResult::Busy) {
-		// The WAL is durable: a worker applies it in order instead of the dispatcher waiting.
-		return queue(true);
-	}
+	// Offline players keep the synchronous apply: callers read the rows right after, so
+	// Committed must mean applied. This apply waits for the player's rows like before this
+	// change (an offline player's rows are only locked by short admin/script writes); a
+	// Busy here would leave a durable WAL behind a Failed result.
+	const auto result = IOLoginData::flushPlayerSaveChecked(*save);
 	if (result != IOLoginData::FlushResult::Committed) {
 		retainedFailures[guid] = std::move(*save);
 		quarantinePlayer(guid, "sync-flush", result == IOLoginData::FlushResult::Indeterminate);
@@ -289,7 +355,7 @@ void SaveManager::quarantinePlayer(uint32_t guid, std::string_view stage, bool c
 	}
 }
 
-bool SaveManager::drainForShutdown()
+bool SaveManager::drainForShutdown(bool finalDrain)
 {
 	if (!g_dispatcher.isDispatcherThread()) {
 		LOG_ERROR("[SaveManager] drainForShutdown must be called on the dispatcher thread.");
@@ -300,6 +366,12 @@ bool SaveManager::drainForShutdown()
 		const uint32_t guid = activeFlushes.begin()->first;
 		const auto active = activeFlushes.begin()->second;
 		if (active.completion.wait_until(deadline) != std::future_status::ready) {
+			if (!finalDrain) {
+				// The caller captures the latest live state next and drains again: preserving
+				// now would quarantine the players before that final snapshot exists.
+				LOG_WARN("[SaveManager] Preliminary shutdown drain timed out; the final drain decides.");
+				return false;
+			}
 			LOG_CRITICAL("[SaveManager] Shutdown drain timed out; durable WAL retained. No flush success is reported.");
 			preserveVolatileSnapshots("shutdown-timeout");
 			return false;
@@ -319,6 +391,22 @@ void SaveManager::preserveVolatileSnapshots(std::string_view reason)
 	// Accepted snapshots without a WAL row exist only in this process: an Ordered save
 	// queued behind an active flush, or a generation whose WAL the worker has not written
 	// yet. Put each on disk before giving up, so nothing accepted is lost silently.
+	// First take every result a worker already produced: a finished generation is
+	// acknowledged (or quarantined) by its real outcome, never preserved as if unknown.
+	for (bool progressed = true; progressed;) {
+		std::vector<std::pair<uint32_t, ActiveFlush>> finished;
+		for (const auto& [guid, active] : activeFlushes) {
+			if (active.completion.valid() &&
+			    active.completion.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+				finished.emplace_back(guid, active);
+			}
+		}
+		for (const auto& [guid, active] : finished) {
+			const auto outcome = active.completion.get();
+			onPlayerFlushed(guid, outcome.result, active.save, outcome.walFailed);
+		}
+		progressed = !finished.empty();
+	}
 	std::vector<uint32_t> preserved;
 	for (auto& [guid, pending] : pendingFlushes) {
 		if (!pending.walPersisted) {
@@ -477,11 +565,24 @@ SaveManager::DeliverySaveResult SaveManager::queuePlayerDelivery(const std::vect
 		snapshots.push_back({player->getName(), std::move(*save), false, true});
 	}
 
-	const bool noWait = noWaitSupported();
-	DBTransaction transaction;
-	if (!transaction.begin()) {
+	const NoWait noWaitState = noWaitSupport();
+	if (noWaitState == NoWait::Unknown) {
+		return DeliverySaveResult::Failed; // probe inconclusive: nothing written, never the waiting path
+	}
+	const bool noWait = noWaitState == NoWait::Supported;
+	// Same transaction as the dispatcher's own WAL writes: READ COMMITTED when allowed and
+	// any lock wait the NOWAIT probes cannot see capped at 1 s. Legacy servers (no NOWAIT)
+	// keep their previous waiting behaviour.
+	std::optional<DispatcherWalTransaction> capped;
+	std::optional<DBTransaction> plain;
+	if (noWait) {
+		if (!capped.emplace(*this).begin()) {
+			return DeliverySaveResult::Failed;
+		}
+	} else if (!plain.emplace().begin()) {
 		return DeliverySaveResult::Failed;
 	}
+	const auto commit = [&] { return capped ? capped->commit() : plain->commit(); };
 	if (noWait) {
 		// Refuse (definitely nothing written) rather than wait on another transaction's lock.
 		for (const Player* player : players) {
@@ -496,7 +597,7 @@ SaveManager::DeliverySaveResult SaveManager::queuePlayerDelivery(const std::vect
 			return DeliverySaveResult::Failed;
 		}
 	}
-	if (!transaction.commit()) {
+	if (!commit()) {
 		if (!Database::getInstance().lastFailureIndeterminate()) {
 			return DeliverySaveResult::Failed;
 		}
@@ -880,50 +981,6 @@ SaveManager::NoWait SaveManager::noWaitSupport()
 	return *noWaitAvailable ? NoWait::Supported : NoWait::Unsupported;
 }
 
-class SaveManager::DispatcherWalTransaction
-{
-public:
-	explicit DispatcherWalTransaction(SaveManager& manager) : manager(manager) {}
-	~DispatcherWalTransaction()
-	{
-		transaction.rollback(); // no-op once committed
-		if (capped) {
-			Database::getInstance().executeQuery(
-			    fmt::format("SET SESSION innodb_lock_wait_timeout = {}", *manager.dispatcherLockWaitSeconds));
-		}
-	}
-	DispatcherWalTransaction(const DispatcherWalTransaction&) = delete;
-	DispatcherWalTransaction& operator=(const DispatcherWalTransaction&) = delete;
-
-	bool begin()
-	{
-		Database& db = Database::getInstance();
-		if (!manager.dispatcherLockWaitSeconds) {
-			auto result = db.storeQuery("SELECT @@SESSION.innodb_lock_wait_timeout AS `value`");
-			if (!result) {
-				return false;
-			}
-			manager.dispatcherLockWaitSeconds = result->getNumber<uint32_t>("value");
-		}
-		// The NOWAIT probes cover the rows; a gap lock another client holds on the WAL
-		// index is invisible to them, so any wait left is capped at 1 s (the minimum).
-		if (*manager.dispatcherLockWaitSeconds > 1) {
-			if (!db.executeQuery("SET SESSION innodb_lock_wait_timeout = 1")) {
-				return false;
-			}
-			capped = true;
-		}
-		return transaction.begin(true);
-	}
-	bool commit() { return transaction.commit(); }
-	bool rollback() { return transaction.rollback(); }
-
-private:
-	SaveManager& manager;
-	DBTransaction transaction;
-	bool capped = false;
-};
-
 SaveManager::WalWrite SaveManager::writeWalNoWait(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
 {
 	switch (noWaitSupport()) {
@@ -943,17 +1000,22 @@ SaveManager::WalWrite SaveManager::writeWalNoWait(uint32_t guid, IOLoginData::Pl
 	}
 	DispatcherWalTransaction transaction(*this);
 	if (!transaction.begin()) {
-		return WalWrite::Failed;
+		// No transaction (connection down, or lost while setting it up): nothing was
+		// written. Busy, never a quarantine: the caller undoes or a worker writes it.
+		return WalWrite::Busy;
 	}
+	// A connection lost before COMMIT is rolled back by the server: nothing was written.
+	const auto inconclusive = [&] { return db.lastQueryWasLockBusy() || db.lastQueryLostConnection(); };
 	bool busy = false;
 	if (!lockPlayerRowsNoWait(guid, busy)) {
 		// Only locking reads ran: whatever happens to the rollback, nothing was written.
+		busy = busy || inconclusive();
 		transaction.rollback();
 		return busy ? WalWrite::Busy : WalWrite::Failed;
 	}
 	if (!writePendingFlushRows(guid, save)) {
 		// A lock wait capped at 1 s (another client's gap lock) means nothing was written.
-		busy = db.lastQueryWasLockBusy();
+		busy = !hasFailedRecovery(guid) && inconclusive();
 		transaction.rollback();
 		return busy ? WalWrite::Busy : WalWrite::Failed;
 	}
@@ -1036,13 +1098,14 @@ bool SaveManager::writePendingFlushRows(uint32_t guid, IOLoginData::PlayerSaveSn
 
 void SaveManager::prepareWal(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save)
 {
-	Database& db = Database::getInstance();
 	std::string fingerprint;
 	for (const auto& query : save.queries) {
 		fingerprint += std::to_string(query.size()) + ":" + query;
 	}
 	const uint64_t generation = ++nextWalGeneration;
-	save.walHeader = db.escapeString(fmt::format("-- tfs-save:{:d}:{}", generation, transformToSHA1Hex(fingerprint)));
+	// Digits, hex and fixed text only: quoted directly, so it never depends on a live
+	// connection (escapeString yields '' without one, which would match no header).
+	save.walHeader = fmt::format("'-- tfs-save:{:d}:{}'", generation, transformToSHA1Hex(fingerprint));
 	// A worker for an older generation must never delete a newer queued WAL, even under ABA state transitions.
 	save.walClearQuery = fmt::format(
 	    "DELETE w FROM `player_save_async_pending` w INNER JOIN `player_save_async_pending` h ON h.`guid`=w.`guid` "

@@ -51,14 +51,16 @@ public:
 	[[nodiscard]] bool canSaveDurableNow(uint32_t guid);
 	void saveMapAsync();
 	enum class SyncSaveResult { Failed, Committed, Queued };
-	// Committed: applied (offline players only).
+	// Committed: applied (offline players only; their apply waits for their rows, as it always
+	//            did: callers read those rows right after).
 	// Queued:    online player's latest state is in the WAL; a worker applies it, in order.
 	//            Exception: with orderedFallback (logout) and the rows locked, Queued means
 	//            accepted in the per-player ordered queue but NOT yet durable: the worker writes
 	//            the WAL before applying it, and relogin waits for it. A crash in that window
 	//            restores the previous durable generation.
 	// Failed:    nothing durable (rows locked without orderedFallback, or a real failure).
-	// The dispatcher never waits for another transaction's row lock here.
+	// Online players: the dispatcher never waits for another transaction's row lock here.
+	// Offline players: the WAL write never waits; the synchronous apply after it does.
 	SyncSaveResult savePlayerSyncResult(Player* player, bool orderedFallback = false);
 	// true only when Committed.
 	bool savePlayerSync(Player* player) { return savePlayerSyncResult(player) == SyncSaveResult::Committed; }
@@ -68,7 +70,9 @@ public:
 		return hasFailedRecovery(guid) ? PersistenceState::Quarantined : PersistenceState::Healthy;
 	}
 	void quarantinePlayer(uint32_t guid, std::string_view stage, bool commitUnknown);
-	bool drainForShutdown();
+	// finalDrain=false: only wait (bounded). On timeout nothing is preserved or quarantined,
+	// so the caller can still capture the latest live state; the final drain preserves it.
+	bool drainForShutdown(bool finalDrain = true);
 	// All-or-nothing synchronous batch. Never queues behind another save.
 	bool savePlayersSync(const std::vector<Player*>& players);
 
@@ -171,7 +175,8 @@ private:
 	// Dispatcher WAL transaction: READ COMMITTED when the server allows it (no gap locks, so a
 	// concurrent save's WAL delete never stalls this insert) and a 1 s lock wait cap for any
 	// lock a probe cannot see (gap locks of other clients on the WAL table). Restores the
-	// session's lock wait timeout when destroyed.
+	// session's lock wait timeout when destroyed, on that same connection only (a reconnect
+	// starts with the server default; the cached value is then read again).
 	class DispatcherWalTransaction;
 	// Dispatcher shutdown: keeps on disk every accepted snapshot that has no WAL yet.
 	void preserveVolatileSnapshots(std::string_view reason);
@@ -198,8 +203,14 @@ private:
 	// WAL writes the dispatcher handed to a worker because the rows were locked.
 	uint32_t cycleWalDeferred = 0;
 	std::optional<bool> noWaitAvailable;
-	// The dispatcher connection's own innodb_lock_wait_timeout, restored after each capped WAL write.
-	std::optional<uint32_t> dispatcherLockWaitSeconds;
+	// The dispatcher connection's own innodb_lock_wait_timeout, restored after each capped WAL
+	// write. Valid only for the connection (Database::connectionGeneration) it was read on.
+	struct SessionLockWait
+	{
+		uint64_t connectionGeneration = 0;
+		uint32_t seconds = 0;
+	};
+	std::optional<SessionLockWait> dispatcherLockWait;
 	uint32_t cycleFailures = 0;
 	uint64_t nextWalGeneration = 0;
 	std::unordered_set<uint32_t> flushInFlight;

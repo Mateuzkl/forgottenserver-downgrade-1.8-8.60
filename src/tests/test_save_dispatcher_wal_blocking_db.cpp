@@ -223,8 +223,12 @@ private:
 class RowLockHolder
 {
 public:
-	explicit RowLockHolder(const std::string& lockingSelect)
+	// isolation: e.g. "REPEATABLE READ" for a gap lock, which the server default may not give.
+	explicit RowLockHolder(const std::string& lockingSelect, std::string_view isolation = {})
 	{
+		if (!isolation.empty()) {
+			connection.run(fmt::format("SET TRANSACTION ISOLATION LEVEL {}", isolation));
+		}
 		connection.run("START TRANSACTION");
 		connection.run(lockingSelect);
 	}
@@ -514,8 +518,17 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 	setWorkerLockWait(WORKER_LOCK_WAIT_SECONDS);
 
 	bool noWait = false;
-	dispatch([&] { noWait = Database::getInstance().executeQuery("SELECT `id` FROM `players` WHERE 1=0 FOR UPDATE NOWAIT"); });
+	unsigned probeError = 0;
+	dispatch([&] {
+		noWait = Database::getInstance().executeQuery("SELECT `id` FROM `players` WHERE 1=0 FOR UPDATE NOWAIT");
+		probeError = Database::getInstance().getLastErrno();
+	});
 	if (!noWait) {
+		// Only the missing syntax is a skip; any other probe error is a failure.
+		if (probeError != 1064 /* ER_PARSE_ERROR */) {
+			CHECK(probeError == 1064);
+			return;
+		}
 		// Without NOWAIT (MySQL < 8.0.1, MariaDB < 10.3) the save waits for locks, as before.
 		std::cout << "[SKIP] the database server does not support FOR UPDATE NOWAIT\n";
 		noWaitUnsupported = true;
@@ -864,8 +877,11 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		setWorkerLockWait(WORKER_LOCK_WAIT_SECONDS);
 		auto online = makeOnlinePlayer(PLAYER_GAP);
 		PersistedState expected;
+		// REPEATABLE READ explicitly: under READ COMMITTED this read takes no gap lock and
+		// the scenario would pass without testing anything.
 		auto gap = std::make_unique<RowLockHolder>(fmt::format(
-		    "SELECT * FROM `player_save_async_pending` WHERE `guid` BETWEEN {} AND {} FOR UPDATE", PLAYER_GAP, PLAYER_GAP));
+		    "SELECT * FROM `player_save_async_pending` WHERE `guid` BETWEEN {} AND {} FOR UPDATE", PLAYER_GAP, PLAYER_GAP),
+		    "REPEATABLE READ");
 		bool queued = false;
 		const double saveMs = timedDispatch([&] {
 			expected = mutate(*online, 14);
@@ -874,7 +890,9 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		report("save cycle save, WAL gap locked by another client", saveMs);
 		CHECK(queued);
 		CHECK(saveMs < 1500.0); // the capped wait (1 s), never the session's lock wait timeout
+		CHECK(saveMs >= 900.0); // the gap lock really blocked the insert (the capped wait ran)
 		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_GAP));
+		CHECK(walRows(PLAYER_GAP) == 0); // the dispatcher's insert gave up; the worker waits
 		gap->release();
 		CHECK(pumpUntil([] { return flushed(PLAYER_GAP); }, milliseconds(10000)));
 		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_GAP));

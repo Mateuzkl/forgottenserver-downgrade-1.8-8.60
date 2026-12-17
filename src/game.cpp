@@ -3331,7 +3331,7 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 }
 
 ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count,
-                                              int32_t subType, uint8_t tier)
+                                              int32_t subType, uint8_t tier, const std::function<bool()>& commit)
 {
 	if (!player || count == 0 || player->isPersistenceQuarantined()) {
 		return RETURNVALUE_NOTPOSSIBLE;
@@ -3412,7 +3412,13 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 	}
 
 	const uint32_t afterCount = player->getItemTypeCount(itemId, querySubType);
-	if (failureRet != RETURNVALUE_NOERROR || afterCount < beforeCount || (afterCount - beforeCount) != count) {
+	bool undo = failureRet != RETURNVALUE_NOERROR || afterCount < beforeCount || (afterCount - beforeCount) != count;
+	if (!undo && commit && !commit()) {
+		// The caller could not make the addition durable: take it back, nothing else changed.
+		failureRet = RETURNVALUE_NOTPOSSIBLE;
+		undo = true;
+	}
+	if (undo) {
 		const bool rollbackOk = rollbackPlayerInventoryAdditions(*this, *player, itemId, preSnapshot);
 		player->updateInventoryWeight();
 		player->sendStats();

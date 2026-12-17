@@ -307,8 +307,10 @@ public:
 
 	ReturnValue internalPlayerAddItem(Player* player, Item* item, bool dropOnMap = true,
 	                                  slots_t slot = CONST_SLOT_WHEREEVER);
+	// commit: run once every item was added; returning false removes them again (as on a
+	// failed add) and the result is RETURNVALUE_NOTPOSSIBLE.
 	ReturnValue internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count, int32_t subType = -1,
-	                                       uint8_t tier = 0);
+	                                       uint8_t tier = 0, const std::function<bool()>& commit = {});
 	ReturnValue internalPlayerExchangeItemsExact(Player* player, uint16_t removeItemId, uint32_t removeCount,
 	                                             uint16_t addItemId, uint32_t addCount, int32_t removeSubType = -1,
 	                                             int32_t addSubType = -1);

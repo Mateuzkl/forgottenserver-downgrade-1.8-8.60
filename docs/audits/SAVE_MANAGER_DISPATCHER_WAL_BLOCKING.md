@@ -13,7 +13,12 @@ Duas origens do lock, ambas reproduzidas:
 1. **Outra transação na linha do jogador**: um AAC, uma ferramenta, um script com `db.query`, uma transação lenta.
 2. **O flush do próprio jogador ainda em andamento**: o worker faz `UPDATE players` primeiro e mantém a linha travada até o commit. Um segundo save do mesmo jogador (save periódico, `player:save()`, logout, stash) durante esse flush esperava atrás dele.
 
-Com a correção, o Dispatcher **nunca espera por lock de linha** nesses caminhos. Quando a linha está ocupada, o WAL é gravado por um worker, na ordem do jogador, antes de aplicar o snapshot.
+Com a correção, o Dispatcher não espera pelos locks de linha que as sondas `NOWAIT` cobrem (a linha do jogador em `players` e as linhas do WAL dele). Quando a linha está ocupada, o WAL é gravado por um worker, na ordem do jogador, antes de aplicar o snapshot. Limites dessa garantia, todos medidos ou listados abaixo:
+
+- *gap lock* de outro cliente no índice do WAL: espera limitada a **1 s**, não zero (3.1, cenário 8);
+- `binlog_format=STATEMENT`: as transações de save ficam em REPEATABLE READ, e os *gap locks* das próprias transações voltam (também limitados a 1 s);
+- banco sem `NOWAIT`: comportamento antigo, com espera;
+- `player:save()` de jogador **offline**: o WAL não espera, mas o apply síncrono das tabelas filhas pode esperar (seção 6).
 
 | Medição (lock wait de 2 s no teste) | `main` | com a correção |
 |---|---|---|
@@ -45,7 +50,7 @@ onPlayerFlushed() <------------------------  addTask
 
 ## 3. Nova arquitetura
 
-### 3.1 Dispatcher: nunca esperar lock de linha
+### 3.1 Dispatcher: sem espera nos locks sondados, espera limitada a 1 s nos outros
 
 `SaveManager::writeWalNoWait` abre a transação do WAL e trava antes, **sem esperar**:
 
@@ -57,8 +62,9 @@ SELECT guid FROM player_save_async_pending WHERE guid = ? FOR UPDATE NOWAIT;
 - Conseguiu: grava o WAL como antes. O caminho normal fica igual, mas com dois round-trips locais a mais.
 - Linha ocupada: `ROLLBACK` imediato. Só houve leituras com lock, então **nada foi escrito**. O resultado é `Busy`.
 - Sem suporte a `NOWAIT` (anterior a MySQL 8.0.1 / MariaDB 10.3): detectado uma vez (erro 1064), aviso único no log e comportamento anterior. Se a sondagem falha por outro motivo (erro transitório), o resultado é "desconhecido": tratado como `Busy`, **nunca** como o caminho antigo, que espera.
-- A garantia de "não esperar" vale para os locks que essas duas leituras sondam: a linha de `players` e as linhas do WAL do próprio jogador. Um *gap lock* de outro cliente no índice do WAL é invisível para elas. Para esse caso, a transação do WAL no Dispatcher (`DispatcherWalTransaction`) limita a espera a **1 s** (`innodb_lock_wait_timeout=1` na sessão do Dispatcher, o mínimo do servidor, restaurado ao fim). Estourou: `Busy`, nada escrito.
-- As transações de save do próprio servidor (WAL no Dispatcher, WAL no worker e flush) rodam em **READ COMMITTED** quando o servidor permite (`binlog_format` diferente de `STATEMENT`, verificado uma vez). Assim o `DELETE` do WAL e o `walClearQuery` não criam *gap locks* que travariam o INSERT do WAL de outro jogador.
+- A garantia de "não esperar" vale só para os locks que essas duas leituras sondam: a linha de `players` e as linhas do WAL do próprio jogador. Um *gap lock* de outro cliente no índice do WAL é invisível para elas. Para esse caso, a transação do WAL no Dispatcher (`DispatcherWalTransaction`) limita a espera a **1 s** (`innodb_lock_wait_timeout=1` na sessão do Dispatcher, o mínimo do servidor, restaurado ao fim). Estourou: `Busy`, nada escrito. Isso é uma espera **limitada**, não "sem espera". O valor original é lido **por conexão** (`Database::connectionGeneration`): depois de uma reconexão é lido de novo, e a restauração só roda na mesma sessão que recebeu o limite. Se a conexão cair enquanto o limite é aplicado, a transação não começa (nada escrito, `Busy`).
+- Falha de conexão antes do `COMMIT` (na sonda ou no INSERT): o servidor desfaz a transação, então **nada foi escrito**. O resultado é `Busy`, não quarentena. Só um `COMMIT` com confirmação perdida continua `Failed` / quarentena (resultado desconhecido).
+- As transações de save do próprio servidor (WAL no Dispatcher, WAL no worker e flush) rodam em **READ COMMITTED** quando o servidor permite (`binlog_format` diferente de `STATEMENT`). `binlog_format` é da sessão, então a verificação é **por conexão** e refeita após reconexão. Com `STATEMENT` essas transações ficam em REPEATABLE READ (aviso no log), e os *gap locks* delas voltam a existir. Assim o `DELETE` do WAL e o `walClearQuery` não criam *gap locks* que travariam o INSERT do WAL de outro jogador.
 - Os erros esperados de lock ocupado (3572 no MySQL, 1205 no MariaDB) não vão para o log (`Database::QuietLockBusyScope`), para não gerar spam.
 
 ### 3.2 O que acontece com `Busy`, por tipo de save
@@ -67,12 +73,14 @@ SELECT guid FROM player_save_async_pending WHERE guid = ? FOR UPDATE NOWAIT;
 |---|---|---|---|
 | Save do ciclo (`saveAll`, ordenado) | WAL no Dispatcher (podia esperar) | igual | snapshot vai para a fila do jogador; o **worker** grava o WAL e depois aplica |
 | Save do ciclo com flush do jogador em andamento | WAL imediato no Dispatcher (esperava o worker) | fica em RAM na fila ordenada; WAL gravado ao ser despachado | idem |
-| `savePlayer()` / `player:saveAsync()` (Supply Stash, Forge, Daily Reward: **exigem WAL durável**) | WAL no Dispatcher (podia esperar) | WAL gravado no Dispatcher antes de retornar `true` | **`false` imediato** (`DurableSaveResult::Busy`), nada escrito nem enfileirado, **sem quarentena**. O chamador desfaz a mudança |
-| `player:save()` (Lua, exige durabilidade) | WAL + flush no Dispatcher | WAL no Dispatcher; jogador online: o worker aplica o WAL já durável (`Queued`); offline: flush no Dispatcher com `NOWAIT` em `players` | **falha imediata** (`false`), nada escrito, **sem quarentena** |
+| `savePlayer()` / `player:saveAsync()` (Supply Stash, Forge: **exigem WAL durável**; Daily Reward só usa este caminho quando há save pendente, ver abaixo) | WAL no Dispatcher (podia esperar) | WAL gravado no Dispatcher antes de retornar `true` | **`false` imediato** (`DurableSaveResult::Busy`), nada escrito nem enfileirado, **sem quarentena**. O chamador desfaz a mudança |
+| `player:save()` (Lua, exige durabilidade) | WAL + flush no Dispatcher | WAL no Dispatcher; jogador online: o worker aplica o WAL já durável (`Queued`); offline: WAL sem espera, depois o flush síncrono no Dispatcher, que **espera** as linhas como antes (quem chama lê as linhas logo depois, então `Committed` precisa significar "aplicado") | **falha imediata** (`false`), nada escrito, **sem quarentena** |
 | Logout | WAL + flush no Dispatcher, até 3x | WAL no Dispatcher; o worker aplica (`Queued`) | snapshot vai para a fila ordenada (`Queued`, **ainda não durável**: o worker grava o WAL antes de aplicar); o relogin já espera essa fila |
-| `queuePlayerDelivery` (mailbox) | WAL de todos no Dispatcher | igual | recusa imediata (`Failed`, o mailbox já trata: o item volta) |
+| `queuePlayerDelivery` (mailbox) | WAL de todos no Dispatcher | igual, na mesma transação limitada do Dispatcher (READ COMMITTED quando permitido, espera máxima de 1 s) | recusa imediata (`Failed`, o mailbox já trata: o item volta). Sondagem do `NOWAIT` inconclusiva: `Failed` antes de escrever, nunca o caminho que espera |
 
-Supply Stash com `Busy`: `stow` devolve as quantidades antigas e os itens voltam ao lugar (`HouseItemMoves` desfaz); nada foi gravado. `withdraw` não consegue desfazer itens já entregues, então sonda antes de mudar qualquer coisa (`SaveManager::canSaveDurableNow`, a mesma sonda NOWAIT, revertida). Se a linha for travada entre a sonda e o save, o resultado é `Busy` e o jogador vai para a quarentena, como em qualquer save que falha. Enquanto o próprio flush do jogador está executando (milissegundos; ele segura a linha de `players`), o stash responde "não é possível" e o jogador tenta de novo.
+Supply Stash com `Busy`: `stow` devolve as quantidades antigas e os itens voltam ao lugar (`HouseItemMoves` desfaz); nada foi gravado. `withdraw` sonda antes de mudar qualquer coisa (`SaveManager::canSaveDurableNow`, a mesma sonda NOWAIT, revertida), para o caso comum nunca criar e remover itens. Se a linha for travada entre a sonda e o save, os itens são **encenados**: `Game::internalPlayerAddItemsExact` recebe um *commit hook*, que baixa a quantidade do stash e salva; com `Busy` o hook devolve a quantidade e retorna `false`, e os itens adicionados são removidos pelo mesmo rollback de um add que falha (inclusive a parte que completou uma pilha existente). Nada é gravado e **não há quarentena**. Se esse rollback não conseguir restaurar o inventário, o jogador vai para a quarentena (comportamento já existente do rollback). Teste: `test_add_items_exact_commit_refusal_takes_every_added_item_back`. Enquanto o próprio flush do jogador está executando (milissegundos; ele segura a linha de `players`), o stash responde "não é possível" e o jogador tenta de novo.
+
+Daily Reward **não** desfaz em falha, e isso não mudou neste PR. Ele grava os storages direto (`IOLoginData::savePlayerDailyRewardStorages`) e só passa por `savePlayer()` quando o jogador tem save pendente, onde agora pode receber `Busy`. Com falha, o script avisa o jogador e mantém em memória a recompensa **e** o progresso (`lastDay`, `streak`, `rewardIndex`). As recompensas (itens, wildcards do Prey) também são estado do jogador. Os dois vão juntos no próximo snapshot, e um crash antes disso desfaz os dois juntos. Não há duplicação; há só uma janela sem durabilidade imediata.
 
 Por que o save durável não pode passar quando o próprio flush do jogador está executando: a FK `player_save_async_pending.guid → players.id` exige um S-lock na linha de `players`, que o flush segura em X até o commit. Remover a FK eliminaria essa espera, mas muda o schema e a limpeza em cascata do WAL ao apagar personagens. **Não foi feito**; fica como decisão do mantenedor.
 
@@ -92,10 +100,11 @@ Se o worker não consegue gravar o WAL, o tratamento é o mesmo de uma falha de 
 - **Gerações**: `nextWalGeneration` continua sendo usado só no Dispatcher. O `walClearQuery` de uma geração antiga nunca apaga uma mais nova, como antes.
 - **Durável adiado × durável imediato**: um save `Durable` é **recusado** enquanto o job ativo ainda deve gravar o WAL da sua geração (`ActiveFlush::walOnWorker`). Sem isso, um WAL mais novo gravado no Dispatcher poderia ser sobrescrito pelo WAL mais antigo gravado depois pelo worker.
 - **Deduplicação**: um pedido `Durable` só é considerado "já enfileirado" se o pendente idêntico já estiver no WAL. Esse bug foi pego pelo teste novo durante o desenvolvimento.
-- **Janela de crash** (analisada, não ignorada): um snapshot aceito fica só em RAM em dois casos: (a) a linha estava ocupada e o worker ainda vai gravar o WAL; (b) um save ordenado do ciclo espera, na fila, atrás do flush ativo do mesmo jogador (isso já existia na `main` antes desta correção). Um crash nessa janela restaura a **última geração durável inteira** (ou o estado já confirmado em `players`), nunca um estado parcial: cada geração é um snapshot completo, aplicado numa única transação. Equivale ao crash ter acontecido um pouco antes do save. O teste 6 reproduz esse caso. Nenhuma chamada que promete durabilidade (`savePlayer()` / `player:saveAsync()`, `player:save()`, mailbox) retorna sucesso nessa situação.
+- **Janela de crash** (analisada, não ignorada): um snapshot aceito fica só em RAM em dois casos: (a) a linha estava ocupada e o worker ainda vai gravar o WAL; (b) um save ordenado do ciclo espera, na fila, atrás do flush ativo do mesmo jogador. O caso (b) **é novo neste PR para o save do ciclo**: na `main`, esse save gravava o WAL antes de entrar na fila, mas para isso esperava no Dispatcher o lock que o flush ativo segura, que é exatamente o congelamento corrigido aqui. A troca foi deliberada: em vez de congelar o jogo, a geração nova espera na RAM; a anterior continua durável. Um crash nessa janela restaura a **última geração durável inteira** (ou o estado já confirmado em `players`), nunca um estado parcial: cada geração é um snapshot completo, aplicado numa única transação. Equivale ao crash ter acontecido um pouco antes do save. O teste 6 reproduz esse caso. Nenhuma chamada que promete durabilidade (`savePlayer()` / `player:saveAsync()`, `player:save()`, mailbox) retorna sucesso nessa situação.
 - **Inventário, experiência, saldo bancário, storages**: verificados por valor exato após cada cenário (`PersistedState`).
 - **Relogin**: `drainPlayerFlushAsync` continua esperando `flushInFlight` / `pendingFlushes`; o logout com linha ocupada entra nessa fila. Verificado (cenários 2 e 3).
-- **Shutdown**: `drainForShutdown` espera também o WAL adiado (cenário 5). Se o drain estoura o prazo (30 s), todo snapshot aceito que ainda não tem WAL é gravado em `data/save-quarantine/<guid>.sql` antes de desistir (cenário 9).
+- **Shutdown**: `drainForShutdown` espera também o WAL adiado (cenário 5). O `saveAll` obrigatório do shutdown faz um drain **preliminar** (`finalDrain=false`): se ele estoura o prazo, nada é preservado nem posto em quarentena ainda, porque o estado vivo final dos jogadores é capturado logo depois. Quem decide é o drain **final** (`Game`, depois do `saveAll`). Antes de preservar, ele recolhe os resultados que os workers já produziram: um flush que já fez commit é reconhecido pelo resultado real, não preservado como desconhecido. Só depois disso todo snapshot aceito que ainda não tem WAL é gravado em `data/save-quarantine/<guid>.sql` (cenário 9).
+- **Falha ao gravar o arquivo de emergência** (disco cheio, permissão): o snapshot fica **só em RAM** e o log registra `emergency_snapshot_failed ... latest_state=RAM-only do_not_restart_until_reconciled=true`. O jogador continua em quarentena e o login fica bloqueado. Se o processo terminar nesse estado, esse snapshot se perde: vale a última geração durável no WAL ou em `players`. Não há segundo destino automático. O operador precisa liberar espaço ou permissão **antes** de reiniciar.
 - **Falha sem estado perdido em silêncio**: se o flush ativo termina `Indeterminate`, ou o worker não consegue gravar o WAL, o sucessor que espera na fila **não** é despachado; se ele não tem WAL, vai para o arquivo de emergência (é o estado mais novo). Cenário 7.
 - **Duplicação de itens / rollback**: nenhum caminho que aplicava snapshots de forma atômica mudou (`savePlayersAtomic` inalterado). A falha do WAL adiado preserva o snapshot em disco e coloca o jogador em quarentena, como antes.
 
@@ -156,6 +165,23 @@ Isso já existia na `main` e a correção não altera. Cada `schedulePlayerFlush
 | Testes: gate de NOWAIT em runtime, sleep fixo de 300 ms, lock wait curto no cenário 4 | **corrigidos** |
 | Cenário 6 não é um restart real | mantido: o processo original fica congelado (`WorkerGate`) e a recuperação roda num `SaveManager` novo que só vê o banco. Replay de WAL existente é coberto por `test_save_system_db` e `test_relogin_save_race_db` |
 
+### 5.5 Segunda rodada do review (CodeRabbit)
+
+| Achado | Situação |
+|---|---|
+| `readCommittedAllowed()` guardava o `binlog_format` de uma sessão para todas as conexões | **corrigido**: decisão por conexão (`ConnectionContext`), zerada em cada (re)conexão |
+| Limite de lock wait guardado da primeira sessão e restaurado em outra | **corrigido**: valor associado a `Database::connectionGeneration()`; lido de novo após reconexão; restaurado só na mesma sessão; se a conexão mudar durante o setup, a transação não começa |
+| Sonda inconclusiva (conexão caiu) virava `Failed` e quarentena | **corrigido**: falha de conexão antes do `COMMIT` = `Busy` (o servidor desfaz; nada escrito) |
+| Cabeçalho do WAL virava `''` sem conexão (`escapeString`) | **corrigido**: o cabeçalho só tem dígitos, hex e texto fixo, então é montado entre aspas sem usar a conexão |
+| Mailbox: sondagem inconclusiva caía no caminho que espera; transação sem limite | **corrigido**: três estados (`Unknown` = `Failed` antes de escrever); mesma transação limitada do Dispatcher |
+| `player:save()` offline retornava `Queued` após `Busy` com o WAL já gravado | **corrigido**: o apply offline é síncrono de novo (espera como antes); documentado em 6 e 7 |
+| Timeout do drain preliminar colocava em quarentena antes de capturar o estado final | **corrigido**: `drainForShutdown(false)` no `saveAll` obrigatório; só o drain final preserva |
+| Snapshots já confirmados por workers eram postos em quarentena | **corrigido**: `preserveVolatileSnapshots` recolhe primeiro os resultados prontos |
+| Saque do stash com `Busy` após a sonda ficava em memória + quarentena | **corrigido**: encenado e desfeito (3.2) |
+| Teste: pular com 77 para qualquer erro da sonda | **corrigido**: só 1064 (sintaxe) pula; outro erro falha |
+| Teste 8 podia passar sem *gap lock* (servidor em READ COMMITTED) | **corrigido**: REPEATABLE READ explícito no `RowLockHolder`; verifica espera ≥ 900 ms e WAL ausente enquanto o lock existe |
+| Doc: Daily Reward, janela só em RAM, falha do arquivo de emergência, escopo do limite de 1 s, "nunca espera" | **corrigido** (1, 3.1, 3.2, 4, 6, 7) |
+
 ## 6. Outros caminhos síncronos de banco na game thread (inventário)
 
 No InnoDB, um `SELECT` comum (leitura consistente) **não espera lock de linha**. Esses caminhos dependem só da latência do banco. Quem pode congelar o Dispatcher por lock são escritas e leituras com lock (`FOR UPDATE`).
@@ -164,9 +190,10 @@ No InnoDB, um `SELECT` comum (leitura consistente) **não espera lock de linha**
 |---|---|---|
 | WAL do save (`schedulePlayerFlush`, `dispatchPlayerFlush`) | escrita | **corrigido** |
 | Logout (`savePlayerSync`) | escrita | **corrigido** (NOWAIT + fila ordenada) |
-| `player:save()` | escrita | **corrigido** (falha imediata em vez de esperar; jogador online: apply sempre no worker) |
+| `player:save()` | escrita | **corrigido** para jogador online (falha imediata em vez de esperar; apply sempre no worker). **Offline: o apply síncrono ainda espera** as linhas de `players` e das tabelas filhas (itens, storages), como antes |
+| Daily Reward (`savePlayerDailyRewardStorages`) | escrita direta em `player_storage` | **inalterado**: pode esperar lock nessa tabela; com save pendente usa `savePlayer()` (sem espera, pode dar `Busy`) |
 | `savePlayer()` / `player:saveAsync()` (Stash, Forge, Daily Reward) | escrita | **corrigido** (WAL durável ou `Busy` imediato, sem quarentena) |
-| `queuePlayerDelivery` (mailbox) | escrita | **corrigido** (recusa imediata) |
+| `queuePlayerDelivery` (mailbox) | escrita | **corrigido** (recusa imediata; *gap lock* externo limitado a 1 s) |
 | `savePlayersAtomic` (market, guild, house, bed, echo raid, `luaplayer`) | escrita, transação atômica com SQL do chamador | **inalterado**: precisa ser síncrono e atômico com o estado do jogo. Pode esperar locks externos. Proposta: NOWAIT em `players` dos envolvidos, como o mailbox, mas isso muda o comportamento visível dessas features sob contenção e exige decisão |
 | `saveWorldState` no `saveAll` (game/account storages, KV, casas/mapa) | escrita | **inalterado**: lê estruturas que só o Dispatcher pode acessar. Pode esperar locks externos nessas tabelas |
 | `IOLoginData::savePlayerStorages` direto (fora de save pendente) | escrita | inalterado |
@@ -178,11 +205,12 @@ No InnoDB, um `SELECT` comum (leitura consistente) **não espera lock de linha**
 ## 7. Riscos residuais
 
 - `player:save()` pode retornar `false` com mais frequência sob contenção (antes esperava). Scripts que verificam o retorno (`hireling.lua`) já tratam `false` como "nada foi salvo". O estado continua sendo salvo pelos saves seguintes.
-- O INSERT do WAL no Dispatcher ainda pode esperar um *gap lock* que **outro cliente** (AAC, ferramenta) tenha no índice do WAL, mas no máximo **1 s** (o mínimo do servidor), e depois a gravação vai para o worker (cenário 8: 1001 ms). As transações de save do próprio servidor não criam mais esses locks (READ COMMITTED). Com `binlog_format=STATEMENT`, o servidor continua em REPEATABLE READ (aviso no log) e esses locks voltam a existir, também limitados a 1 s.
-- `player:save()` de jogador **offline** ainda aplica o snapshot no Dispatcher: só a linha de `players` é travada sem esperar; as tabelas filhas (itens, storages) podem esperar lock. Jogador online sempre vai para o worker.
+- O INSERT do WAL no Dispatcher (save do ciclo, save durável e mailbox) ainda pode esperar um *gap lock* que **outro cliente** (AAC, ferramenta) tenha no índice do WAL, mas no máximo **1 s** (o mínimo do servidor). Depois disso, o save do ciclo vai para o worker (cenário 8: 1001 ms); o save durável e o mailbox retornam `Busy` / `Failed`, e quem chama desfaz. As transações de save do próprio servidor não criam mais esses locks (READ COMMITTED). Com `binlog_format=STATEMENT`, essas transações ficam em REPEATABLE READ (aviso no log) e os locks voltam a existir, também limitados a 1 s.
+- Bancos sem `NOWAIT` (anterior a MySQL 8.0.1 / MariaDB 10.3) não recebem o limite de 1 s: usam o caminho antigo, inclusive no mailbox, e podem esperar até `innodb_lock_wait_timeout`.
+- `player:save()` de jogador **offline**: o WAL não espera, mas o apply síncrono no Dispatcher espera as linhas (de `players` e das tabelas filhas), como antes deste PR. Quem chama lê essas linhas logo depois, então o apply não foi adiado. Jogador online sempre vai para o worker.
 - A latência de rede/banco continua afetando todas as chamadas síncronas restantes da seção 6.
 - Bancos sem `NOWAIT` mantêm o comportamento antigo (com aviso no log).
 
 ## 8. Rollback
 
-A mudança fica em `SaveManager`, `IOLoginData::flushPlayerSaveChecked` (parâmetro opcional), `Database` (helpers) e no logout em `Player`. Sem mudança de schema, de formato do WAL ou de protocolo. Para reverter: `git revert` do commit. O WAL gravado pela versão nova é idêntico ao da antiga, então `recoverPendingFlushes` de qualquer versão o recupera.
+A mudança fica em `SaveManager`, `IOLoginData::flushPlayerSaveChecked` (parâmetro opcional), `Database` (helpers, decisão de isolamento por conexão), `Game::internalPlayerAddItemsExact` (*commit hook* opcional), `Stash::withdraw` e no logout em `Player`. Sem mudança de schema, de formato do WAL ou de protocolo. Para reverter: `git revert` do commit. O WAL gravado pela versão nova é idêntico ao da antiga, então `recoverPendingFlushes` de qualquer versão o recupera.

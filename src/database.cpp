@@ -435,6 +435,10 @@ bool Database::establishConnection(ConnectionContext& ctx, const bool retryIfErr
 	}
 	setLastConnectionError({});
 	ctx.lastErrno = 0;
+	// A new session: every session setting cached against the previous one is gone.
+	static std::atomic<uint64_t> nextConnectionGeneration{0};
+	ctx.generation = nextConnectionGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+	ctx.readCommittedAllowed.reset();
 
 	static constexpr std::string_view maxPacketQuery = "SHOW VARIABLES LIKE 'max_allowed_packet'";
 	if (mysql_real_query(ctx.handle.get(), maxPacketQuery.data(), maxPacketQuery.size()) == 0) {
@@ -565,15 +569,16 @@ void Database::shutdown()
 	}
 }
 
-namespace {
-// 0 = not probed yet, 1 = allowed, 2 = not allowed. Server-wide, so shared by every connection.
-std::atomic<uint8_t> readCommittedState{0};
-} // namespace
+uint64_t Database::connectionGeneration() const { return getContext().generation; }
 
 bool Database::readCommittedAllowed()
 {
-	if (const uint8_t state = readCommittedState.load(std::memory_order_acquire); state != 0) {
-		return state == 1;
+	ConnectionContext& ctx = getContext();
+	// binlog_format is per session (a new session takes the global default): the answer
+	// belongs to this connection only and is dropped when it reconnects. The server never
+	// changes binlog_format on a live session itself.
+	if (ctx.readCommittedAllowed && ctx.generation != 0) {
+		return *ctx.readCommittedAllowed;
 	}
 	// With the binary log in STATEMENT format, InnoDB refuses writes made at READ COMMITTED.
 	auto result = storeQuery("SELECT @@GLOBAL.log_bin AS `log_bin`, @@SESSION.binlog_format AS `format`");
@@ -581,9 +586,11 @@ bool Database::readCommittedAllowed()
 		return false; // undecided: keep the default isolation, probe again later
 	}
 	const bool allowed = result->getNumber<uint32_t>("log_bin") == 0 || result->getString("format") != "STATEMENT";
-	readCommittedState.store(allowed ? 1 : 2, std::memory_order_release);
+	// storeQuery may itself have reconnected: the answer is about the session it ran on,
+	// which is the current one.
+	ctx.readCommittedAllowed = allowed;
 	if (!allowed) {
-		LOG_WARN(">> Database: binlog_format=STATEMENT; save transactions keep REPEATABLE READ (gap locks possible).");
+		LOG_WARN(">> Database: binlog_format=STATEMENT on this connection; its save transactions keep REPEATABLE READ (gap locks possible).");
 	}
 	return allowed;
 }
@@ -911,6 +918,7 @@ uint64_t Database::getAffectedRows() const
 }
 
 bool Database::lastQueryWasLockBusy() const { return isLockBusyError(getContext().lastErrno); }
+bool Database::lastQueryLostConnection() const { return isLostConnectionError(getContext().lastErrno); }
 
 Database::QuietLockBusyScope::QuietLockBusyScope() : previous(tlsQuietLockBusy) { tlsQuietLockBusy = true; }
 
