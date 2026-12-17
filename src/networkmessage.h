@@ -256,6 +256,13 @@ public:
 	uint8_t* getRemainingBuffer() { return &buffer[0] + info.position; }
 
 protected:
+	// OutputMessage only: it writes every byte it sends before sending it (payload,
+	// length/checksum headers, XTEA padding filled with 0x33), so its 64 KB buffer is
+	// not zero-filled on each allocation from the pool. Leaves the buffer indeterminate.
+	struct UninitializedBufferTag
+	{};
+	explicit NetworkMessage(UninitializedBufferTag) noexcept {}
+
 	struct NetworkMessageInfo
 	{
 		MsgSize_t length = 0;

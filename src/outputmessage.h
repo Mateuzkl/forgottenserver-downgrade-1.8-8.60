@@ -13,7 +13,8 @@
 class OutputMessage : public NetworkMessage
 {
 public:
-	OutputMessage() = default;
+	// The 64 KB buffer is not zero-filled: see NetworkMessage::UninitializedBufferTag.
+	OutputMessage() noexcept : NetworkMessage(UninitializedBufferTag{}) {}
 	~OutputMessage() = default;
 
 	// non-copyable

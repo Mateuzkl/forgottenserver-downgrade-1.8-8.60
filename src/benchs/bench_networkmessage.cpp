@@ -42,6 +42,24 @@ static void smallEffectProbe(benchmark::State& state)
 	state.SetBytesProcessed(state.iterations() * 8);
 }
 
+// The production send path: every packet batch takes a message from the pool,
+// writes a few bytes and releases it (Protocol::getOutputBuffer, the send queue).
+static void pooledOutputMessageSmallPacket(benchmark::State& state)
+{
+	Position position{100, 200, 7};
+	for (auto _ : state) {
+		benchmark::DoNotOptimize(position);
+		auto output = OutputMessagePool::getOutputMessage();
+		output->addByte(0x83);
+		output->addPosition(position);
+		output->add<uint16_t>(65535);
+		benchmark::DoNotOptimize(output->getBuffer());
+		benchmark::ClobberMemory();
+	}
+	state.SetBytesProcessed(state.iterations() * 8);
+}
+
 BENCHMARK(baselineEffect);
 BENCHMARK(smallEffectProbe);
+BENCHMARK(pooledOutputMessageSmallPacket);
 BENCHMARK_MAIN();
