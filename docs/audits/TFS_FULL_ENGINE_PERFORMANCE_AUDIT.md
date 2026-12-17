@@ -10,7 +10,7 @@ Every number below was measured. Where a phase was not done, this report says so
 
 | PR | Area | Measured effect | State |
 | --- | --- | --- | --- |
-| [#362](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/362) | SQL / save WAL | The dispatcher never waits on InnoDB row locks during saves. Durable save against a locked row: Busy in 2.2 ms instead of waiting. Slowest of 40 saves: 16.4 ms | open, review fixes pushed |
+| [#362](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/362) | SQL / save WAL | On servers with `FOR UPDATE NOWAIT` (MySQL 8.0.1+, MariaDB 10.3+) the dispatcher no longer waits on the player's row locks during saves; a gap lock held by another client on the WAL table can still cost a wait capped at 1 s (the InnoDB minimum). Servers without NOWAIT keep the previous waiting behaviour. Durable save against a locked row: Busy in 2.2 ms instead of waiting. Slowest of 40 saves: 16.4 ms | open, review fixes pushed |
 | [#363](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/363) | SQL / save cycle | WALs of a save cycle in one commit: 2318 ms → 188 ms (12.3×) for the test cycle | open, review fixes pushed |
 | [#364](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/364) | Load testing | Protocol 8.60 load bot (login, walk, talk, XTEA/RSA) and a measured run script (CPU per thread, RSS, perf flamegraph) | open |
 | [#365](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/365) | Monster AI | `Monster::onCreatureMove` 22.1% → 12.5% of samples. Friend revalidation 8.6% → 1.9% | open, review fixes pushed |
@@ -191,5 +191,5 @@ BlackTek, Atlas and the OTLand forks were not compared: their sources were not r
 ## 9. GO / NO-GO
 
 - **#365, #366, #367, #368: GO for maintainer review and merge.** Each is independent, small, covered by new mutation-checked tests, and passes the full suite. Gameplay rules and the 8.60 protocol bytes are unchanged; the residual risks are listed in each PR.
-- **#362, #363: GO after the maintainer's decision on the save design.** One limit remains open: a durable save is refused while that player's own flush holds the row. Removing the foreign key would lift it, and that is a schema decision.
+- **#362, #363: GO after the maintainer's decision on the save design.** One limit remains open: a durable save is refused (Busy) while that player's own flush holds the row. Removing the foreign key alone would **not** lift it: the NOWAIT probe on the player's rows and the guard against a WAL still owed by the worker (`walOnWorker`) would keep refusing. Lifting it needs a different WAL design, not just a schema change.
 - **Engine as a whole: no production claim beyond what was measured.** Phases 6, 8, 9, 12 and parts of 11 and 13 were not done. Before calling the engine production-ready under heavier loads, at least the TSan run and a long soak test are still needed.
