@@ -9226,10 +9226,14 @@ void Game::shutdown()
 	LOG_INFO(">> Shutting down...");
 	if (Lua::isCreatureUserdataCacheStatsEnabled()) {
 		const auto stats = Lua::getCreatureUserdataCacheStats();
-		// WARNING, not INFO: a signal shutdown raises the console threshold
-		// first, and these counters were explicitly requested.
-		LOG_WARN(fmt::format(">> Lua creature userdata cache: enabled={} hits={} misses={} stale={} inserts={}",
-		    Lua::isCreatureUserdataCacheEnabled(), stats.hits, stats.misses, stats.stale, stats.inserts));
+		const std::string summary =
+		    fmt::format(">> Lua creature userdata cache: enabled={} hits={} misses={} stale={} inserts={}",
+		                Lua::isCreatureUserdataCacheEnabled(), stats.hits, stats.misses, stats.stale, stats.inserts);
+		// Explicitly requested counters: written to the console once, past its
+		// level, because a SIGINT/SIGTERM shutdown raises it to CRITICAL first.
+		if (isLoggerInitialized()) {
+			g_logger().writeConsoleBlock([&summary]() { fmt::print("{}\n", summary); });
+		}
 	}
 
 	{

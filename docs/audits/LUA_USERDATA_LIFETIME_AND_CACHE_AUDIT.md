@@ -242,7 +242,7 @@ O heap Lua no fim inclui o lixo ainda não coletado. Ele depende de quando o GC 
 | #360 cache ligado, contadores **desligados** (padrão) | **604** | 3,1% |
 | #360 cache ligado, contadores ligados | 591 | 2,6% |
 
-Sem acerto, o cache ligado custa **~230 ns a mais por push (+63%)**. Os contadores não mudam esse custo (604 contra 591 ns, dentro do ruído). A medição anterior, num commit anterior, deu 522 contra 323 ns, o mesmo resultado.
+Nesta sessão, sem acerto o cache ligado custou **+234 ns por push (+63%)**. Os contadores não mudam esse custo (604 contra 591 ns, dentro do ruído). Uma sessão anterior (`c013d89a`, contadores ligados) deu 522 contra 323 ns, ou seja +199 ns (+62%). As duas sessões ficam na faixa de ~200–235 ns por push, mas os números absolutos são diferentes.
 
 ### 5.4 Medição (servidor real sob carga)
 
@@ -279,8 +279,8 @@ Os números valem para este padrão de carga sintético num servidor real, não 
 ### 5.5 Conclusões
 
 1. **Cache desligado (padrão):** a média do tick e o push isolado ficam dentro do ruído da própria `main` (0,0–1%). O p99 de 10 000 criaturas ficou acima da `main` (55,9 contra 39,2–39,8 ms), diferença não investigada (§5.3). No servidor, as execuções com o cache desligado coincidem entre si.
-2. **Cache ligado, com acerto:** sem alocações por callback, tick 42–48% mais rápido, p99 de 2,4× a 5,8× melhor no benchmark. No servidor sob carga, com 99,8% de acerto: CPU do processo −9% a −11%, p99 do atraso do dispatcher de 33–35 para 22–23 ms, RSS máxima −14% a −18%.
-3. **Cache ligado, no pior caso de miss** (`BM_LuaCreaturePushAllMisses`, todos os pushes dão miss): ~230 ns a mais por push (+63%). O cache só compensa quando a mesma criatura é empilhada de novo antes de o GC limpar a entrada. Os contadores mostram se isso acontece num servidor.
+2. **Cache ligado, com acerto:** sem alocações por callback, tick 47%, 48% e 41% mais rápido que o cache desligado em 250, 2 000 e 10 000 criaturas (41–49% contra a `main`). O p99 fica 2,4×, 2,9× e 8,3× menor que o do cache desligado em 250, 2 000 e 10 000 criaturas; contra a `main`, 2,3–2,4×, 2,7–2,9× e 5,8–5,9×. No servidor sob carga, com 99,8% de acerto: CPU do processo −9% a −11%, p99 do atraso do dispatcher de 33–35 para 22–23 ms, RSS máxima −14% a −18%.
+3. **Cache ligado, no pior caso de miss** (`BM_LuaCreaturePushAllMisses`, todos os pushes dão miss): +234 ns por push (+63%) nesta sessão, +199 ns (+62%) numa sessão anterior. O cache só compensa quando a mesma criatura é empilhada de novo antes de o GC limpar a entrada. Os contadores mostram se isso acontece num servidor.
 
 ### 5.6 Configuração (experimental, desligado por padrão)
 
@@ -292,7 +292,7 @@ luaCreatureUserdataCacheStats = false  -- true conta hits/misses/stale/inserts
 
 - Com o cache desligado, `pushCachedCreatureUserdata` retorna na primeira instrução: o caminho é o da `main` mais uma checagem que retorna logo; medido dentro do ruído da `main` (§5.3).
 - Com o cache ligado, uma linha `>> Experimental Lua creature userdata cache enabled` na inicialização, em nível WARNING. Em INFO ela ficava invisível, porque a inicialização esconde INFO do console por padrão; isso foi visto no teste de carga.
-- Com os contadores ligados, **uma** linha no shutdown, em nível WARNING: `>> Lua creature userdata cache: enabled=… hits=… misses=… stale=… inserts=…`. Em INFO ela sumia num shutdown por SIGINT/SIGTERM, que eleva o nível do console antes de desligar. Nada é registrado por push ou por ciclo (sem spam no console). Desligados, nenhum contador é incrementado. Para guardar a linha em arquivo também, ligue `logToFile`.
+- Com os contadores ligados, **uma** linha no console no shutdown: `>> Lua creature userdata cache: enabled=… hits=… misses=… stale=… inserts=…`. Ela é escrita sem passar pelo filtro de nível do console, porque um shutdown por SIGINT/SIGTERM eleva esse nível para CRITICAL antes (verificado no servidor: SIGTERM no meio da carga, linha presente). Nada é registrado por push ou por ciclo (sem spam no console). Desligados, nenhum contador é incrementado.
 - Comparar com e sem cache: o benchmark `bench_lua_creature_push` já roda os dois modos (`BM_LuaCreatureCallbacksPerTick/<criaturas>/<0|1>`); num servidor, alternar `luaCreatureUserdataCache` entre duas inicializações e comparar a métrica de interesse com os contadores ligados.
 - Testes: `cache_and_its_counters_are_off_by_default` (estado inicial do processo) e `counters_stay_at_zero_unless_enabled`.
 
@@ -386,5 +386,5 @@ Erros vistos no log do servidor durante o teste de carga, **não relacionados ao
 - Scripts que guardam userdata de criatura através do tempo agora recebem `nil` em vez de outra criatura — comportamento correto, mas pode revelar scripts de terceiros que dependiam silenciosamente do erro.
 - O token de Tile ainda é lido sem `luaL_testudata`.
 - Bloqueio do dispatcher no INSERT do WAL (§6).
-- Cache ligado: ~230 ns a mais por push quando não há acerto (§5.3). Mudança de semântica de `rawequal` e de chave de tabela (§5.2). Taxa de acerto com jogadores reais não medida (§5.4).
+- Cache ligado: ~200–235 ns a mais por push quando não há acerto (§5.3). Mudança de semântica de `rawequal` e de chave de tabela (§5.2). Taxa de acerto com jogadores reais não medida (§5.4).
 - `test_lua_stats_gate` instável no Windows (§9.2), independente deste trabalho.
