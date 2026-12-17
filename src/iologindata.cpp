@@ -1206,6 +1206,7 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 	        ? player->getBestiaryDirtySnapshot()
 	        : Player::BestiaryDirtySnapshot{};
 	std::vector<std::string> queries;
+	(void)Database::takeEscapeFailure();
 	try {
 		QueryCaptureScope capture{queries};
 		if (!savePlayerQueries(player, bestiarySnapshot) || !Stash::captureSave(*player)) {
@@ -1213,6 +1214,13 @@ std::optional<IOLoginData::PlayerSaveSnapshot> IOLoginData::buildPlayerSave(Play
 		}
 	} catch (const std::exception& e) {
 		LOG_ERROR(fmt::format("[IOLoginData::buildPlayerSave] Exception: {}", e.what()));
+		return std::nullopt;
+	}
+	if (Database::takeEscapeFailure()) {
+		// A value became '' (no connection, charset not known to be safe): this snapshot
+		// would erase data (item attributes, names) when applied. Never hand it on.
+		LOG_ERROR(fmt::format("[IOLoginData::buildPlayerSave] guid={} snapshot refused: a value could not be escaped",
+		                      player->getGUID()));
 		return std::nullopt;
 	}
 

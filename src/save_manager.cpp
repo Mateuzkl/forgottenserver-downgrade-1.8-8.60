@@ -35,10 +35,20 @@ public:
 		// Restore only on the session that was capped: after a reconnect the new session
 		// already has the server default, and the cached value belongs to the old one.
 		Database& db = Database::getInstance();
-		if (capped && manager.dispatcherLockWait && db.connectionGeneration() == cappedGeneration &&
-		    !db.executeQuery(fmt::format("SET SESSION innodb_lock_wait_timeout = {}", manager.dispatcherLockWait->seconds))) {
-			// Unknown session state: read it again before the next capped write.
-			manager.dispatcherLockWait.reset();
+		if (!capped || db.connectionGeneration() != cappedGeneration) {
+			return; // never capped, or that session is gone (the new one has the server default)
+		}
+		if (manager.dispatcherLockWait &&
+		    db.executeSessionCommand(
+		        fmt::format("SET SESSION innodb_lock_wait_timeout = {}", manager.dispatcherLockWait->seconds))) {
+			return;
+		}
+		// Restore failed. Lost connection: the clean replacement has the default (the old
+		// value is never written onto it). Same session: its timeout is unknown, possibly
+		// still 1 s, so it is closed rather than handed to later, unrelated writes.
+		manager.dispatcherLockWait.reset();
+		if (db.connectionGeneration() == cappedGeneration) {
+			db.discardSession();
 		}
 	}
 	DispatcherWalTransaction(const DispatcherWalTransaction&) = delete;
@@ -61,13 +71,16 @@ public:
 		// The NOWAIT probes cover the rows; a gap lock another client holds on the WAL
 		// index is invisible to them, so any wait left is capped at 1 s (the minimum).
 		if (manager.dispatcherLockWait->seconds > 1) {
-			if (!db.executeQuery("SET SESSION innodb_lock_wait_timeout = 1")) {
+			// Not replayed after a reconnect: the cap stays on the session it was read for.
+			if (!db.executeSessionCommand("SET SESSION innodb_lock_wait_timeout = 1")) {
 				manager.dispatcherLockWait.reset();
 				return false;
 			}
 			if (db.connectionGeneration() != manager.dispatcherLockWait->connectionGeneration) {
-				// Reconnected in between: the cap may be on a session that no longer exists.
+				// An idle ping reconnected before the SET: the cap landed on a session whose
+				// own value was never read, so nothing could restore it. Close that session.
 				manager.dispatcherLockWait.reset();
+				db.discardSession();
 				return false;
 			}
 			capped = true;
@@ -393,6 +406,8 @@ void SaveManager::preserveVolatileSnapshots(std::string_view reason)
 	// yet. Put each on disk before giving up, so nothing accepted is lost silently.
 	// First take every result a worker already produced: a finished generation is
 	// acknowledged (or quarantined) by its real outcome, never preserved as if unknown.
+	// Past the deadline nothing new may touch the database from here: no successor WAL.
+	const bool previousHold = std::exchange(holdSuccessors, true);
 	for (bool progressed = true; progressed;) {
 		std::vector<std::pair<uint32_t, ActiveFlush>> finished;
 		for (const auto& [guid, active] : activeFlushes) {
@@ -415,7 +430,11 @@ void SaveManager::preserveVolatileSnapshots(std::string_view reason)
 		}
 	}
 	for (const auto& [guid, active] : activeFlushes) {
-		if (active.walOnWorker && !pendingFlushes.contains(guid)) {
+		// A worker WAL already committed is durable (replayed at startup): preserving it
+		// too would block that replay behind a manual reconciliation. A commit racing this
+		// read only costs a redundant file, never a lost state.
+		if (active.walOnWorker && !active.walCommitted->load(std::memory_order_acquire) &&
+		    !pendingFlushes.contains(guid)) {
 			preserveRejectedSnapshot(guid, *active.save);
 			preserved.push_back(guid);
 		}
@@ -423,6 +442,7 @@ void SaveManager::preserveVolatileSnapshots(std::string_view reason)
 	for (const uint32_t guid : preserved) {
 		quarantinePlayer(guid, reason, true);
 	}
+	holdSuccessors = previousHold;
 }
 
 bool SaveManager::hasWalRow(uint32_t guid) const
@@ -675,7 +695,11 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 		// generation stays in the WAL meanwhile, so a crash rolls back to a whole,
 		// older snapshot, never to a mix.
 		bool walPersisted = false;
-		if (durability == Durability::Durable) {
+		// A server without NOWAIT keeps the previous contract: the successor's WAL is written
+		// (waiting) before the save is accepted. walOnWorker never happens there: every WAL
+		// write on such a server completes on the dispatcher.
+		const bool legacyServer = noWaitAvailable == std::optional<bool>{false};
+		if (durability == Durability::Durable || legacyServer) {
 			// The worker may still have to write the active generation's WAL: a
 			// newer WAL written now could be overwritten by that older one.
 			if (active != activeFlushes.end() && active->second.walOnWorker) {
@@ -741,6 +765,9 @@ void SaveManager::onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result
 	}
 	auto pending = pendingFlushes.find(guid);
 	const bool unknown = result == IOLoginData::FlushResult::Indeterminate;
+	if (holdSuccessors && !unknown && !walFailed && !hasFailedRecovery(guid) && pending != pendingFlushes.end()) {
+		return; // the expired final drain: the successor stays queued for preservation
+	}
 	// A failed worker WAL write quarantines the player like any WAL failure: the
 	// successor is never dispatched past it.
 	if (!unknown && !walFailed && !hasFailedRecovery(guid) && pending != pendingFlushes.end()) {
@@ -813,8 +840,9 @@ void SaveManager::dispatchPlayerFlush(uint32_t guid, PendingPlayerFlush pending)
 		return;
 	}
 	auto save = std::make_shared<IOLoginData::PlayerSaveSnapshot>(std::move(pending.save));
+	auto walCommitted = std::make_shared<std::atomic<bool>>(!walOnWorker);
 	try {
-		auto future = g_threadPool.submit_task([this, guid, save, walOnWorker] {
+		auto future = g_threadPool.submit_task([this, guid, save, walOnWorker, walCommitted] {
 			const auto start = std::chrono::steady_clock::now();
 			FlushOutcome outcome;
 			bool walWritten = !walOnWorker;
@@ -822,6 +850,7 @@ void SaveManager::dispatchPlayerFlush(uint32_t guid, PendingPlayerFlush pending)
 				if (!walWritten) {
 					const auto walResult = writeWalOnWorker(guid, *save);
 					walWritten = walResult == IOLoginData::FlushResult::Committed;
+					walCommitted->store(walWritten, std::memory_order_release);
 					if (!walWritten) {
 						outcome = FlushOutcome{walResult, true};
 					}
@@ -839,9 +868,9 @@ void SaveManager::dispatchPlayerFlush(uint32_t guid, PendingPlayerFlush pending)
 			g_dispatcher.addTask([this, guid, outcome, save] { onPlayerFlushed(guid, outcome.result, save, outcome.walFailed); });
 			return outcome;
 		}).share();
-		activeFlushes.emplace(guid, ActiveFlush{save, std::move(future), pending.trackedBySaveAll, walOnWorker});
+		activeFlushes.emplace(guid, ActiveFlush{save, std::move(future), pending.trackedBySaveAll, walOnWorker, walCommitted});
 	} catch (const std::exception&) {
-		activeFlushes.emplace(guid, ActiveFlush{save, {}, pending.trackedBySaveAll, walOnWorker});
+		activeFlushes.emplace(guid, ActiveFlush{save, {}, pending.trackedBySaveAll, walOnWorker, walCommitted});
 		// No job started. A WAL that was never written means the snapshot exists only here.
 		onPlayerFlushed(guid, IOLoginData::FlushResult::Failed, save, walOnWorker);
 	}

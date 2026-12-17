@@ -51,6 +51,12 @@ uint64_t projectedInsertQueryLength(size_t currentLength, size_t additionalGrowt
 thread_local std::vector<std::string>* tlsQueryCapture = nullptr;
 // Set by Database::QuietLockBusyScope: the caller expects and handles lock-busy failures.
 thread_local bool tlsQuietLockBusy = false;
+// Set by executeSessionCommand: a lost connection is restored but the statement not replayed.
+thread_local bool tlsNoReplay = false;
+// Set by escapeBlob when it had to return '' for a value it could not escape.
+thread_local bool tlsEscapeFailed = false;
+// The last connection's charset escapes like escapeOffline (see Database::escapeOffline).
+std::atomic<bool> offlineEscapeSafe{false};
 
 bool isLockBusyError(unsigned int error) { return error == ER_LOCK_WAIT_TIMEOUT || error == ER_LOCK_NOWAIT; }
 thread_local bool tlsSuppressConnectionErrorLogging = false;
@@ -435,6 +441,14 @@ bool Database::establishConnection(ConnectionContext& ctx, const bool retryIfErr
 	}
 	setLastConnectionError({});
 	ctx.lastErrno = 0;
+	// In these charsets no multibyte sequence contains an ASCII byte, so escaping byte by byte
+	// gives exactly what mysql_real_escape_string gives (escapeOffline).
+	if (const char* charset = mysql_character_set_name(ctx.handle.get())) {
+		const std::string_view name{charset};
+		offlineEscapeSafe.store(name == "utf8mb4" || name == "utf8mb3" || name == "utf8" || name == "latin1" ||
+		                            name == "ascii" || name == "binary",
+		                        std::memory_order_release);
+	}
 	// A new session: every session setting cached against the previous one is gone.
 	static std::atomic<uint64_t> nextConnectionGeneration{0};
 	ctx.generation = nextConnectionGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -614,11 +628,19 @@ bool Database::beginTransaction(bool readCommitted)
 	const bool useReadCommitted = readCommitted && readCommittedAllowed();
 	const uint64_t session = ctx.generation;
 	// Applies to the next transaction only; the session default is untouched.
-	if (useReadCommitted && !executeQuery("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")) {
+	// Never replayed on a replacement session: that session would carry READ COMMITTED into
+	// its next transaction, which may run on a STATEMENT binlog (error 1665).
+	if (useReadCommitted && !executeSessionCommand("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")) {
 		return false;
 	}
 	if (ctx.generation != session) {
-		return false; // reconnected after the decision: nothing started, the caller retries
+		// Reconnected after the decision: nothing started, the caller retries. If an idle
+		// ping reconnected before a successful SET, the new session holds the pending READ
+		// COMMITTED it was never checked for: close it so no later transaction inherits it.
+		if (useReadCommitted && ctx.handle && ctx.lastErrno == 0) {
+			resetBrokenConnection(ctx);
+		}
+		return false;
 	}
 	if (!executeQuery("START TRANSACTION")) {
 		return false;
@@ -758,6 +780,9 @@ bool Database::executeQuery(std::string_view query)
 				// Only the statement head is logged: values may hold secrets (e.g. cast passwords).
 				LOG_ERROR(fmt::format(">> Database: connection lost (error {}) during a write; outcome is INDETERMINATE and the statement was NOT retried: {}",
 				                      mysqlError, queryHeadForLog(query)));
+				reconnect(ctx);
+			} else if (tlsNoReplay) {
+				// Session state: open a clean session, do not move the setting onto it.
 				reconnect(ctx);
 			} else if (reconnect(ctx)) {
 				success = ::executeQuery(ctx.handle, query, false);
@@ -937,6 +962,24 @@ uint64_t Database::getAffectedRows() const
 bool Database::lastQueryWasLockBusy() const { return isLockBusyError(getContext().lastErrno); }
 bool Database::lastQueryLostConnection() const { return isLostConnectionError(getContext().lastErrno); }
 
+bool Database::executeSessionCommand(std::string_view query)
+{
+	const bool previous = std::exchange(tlsNoReplay, true);
+	const bool success = executeQuery(query);
+	tlsNoReplay = previous;
+	return success;
+}
+
+void Database::discardSession()
+{
+	ConnectionContext& ctx = getContext();
+	if (ctx.inTransaction || !ctx.handle) {
+		return;
+	}
+	LOG_WARN(">> Database: discarding a session left in an unknown state.");
+	resetBrokenConnection(ctx); // the next statement reconnects: a new generation, server defaults
+}
+
 Database::QuietLockBusyScope::QuietLockBusyScope() : previous(tlsQuietLockBusy) { tlsQuietLockBusy = true; }
 
 Database::QuietLockBusyScope::~QuietLockBusyScope() { tlsQuietLockBusy = previous; }
@@ -961,10 +1004,37 @@ void Database::endQueryCapture()
 
 std::string Database::escapeString(std::string_view s) const { return escapeBlob(s.data(), s.length()); }
 
+std::string Database::escapeOffline(std::string_view s)
+{
+	std::string escaped;
+	escaped.reserve(s.size() * 2 + 2);
+	escaped.push_back('\'');
+	for (const char c : s) {
+		switch (c) {
+			case '\0': escaped += "\\0"; break;
+			case '\n': escaped += "\\n"; break;
+			case '\r': escaped += "\\r"; break;
+			case '\\': escaped += "\\\\"; break;
+			case '\'': escaped += "\\'"; break;
+			case '"': escaped += "\\\""; break;
+			case '\032': escaped += "\\Z"; break;
+			default: escaped.push_back(c); break;
+		}
+	}
+	escaped.push_back('\'');
+	return escaped;
+}
+
+bool Database::takeEscapeFailure() noexcept { return std::exchange(tlsEscapeFailed, false); }
+
 std::string Database::escapeBlob(const char* s, uint32_t length) const
 {
 	ConnectionContext& ctx = getContext();
 	if (!ctx.handle) {
+		if (offlineEscapeSafe.load(std::memory_order_acquire)) {
+			return escapeOffline(std::string_view{s, length});
+		}
+		tlsEscapeFailed = true;
 		LOG_ERROR(">> Database: connection not established, cannot escape blob.");
 		return "''";
 	}

@@ -222,7 +222,14 @@ private:
 		// The worker writes this generation's WAL itself: no newer WAL may be
 		// written from the dispatcher until it completes.
 		bool walOnWorker = false;
+		// Set by the worker once that WAL is committed, before it applies the snapshot:
+		// from then on the generation is durable even while its apply still waits.
+		std::shared_ptr<std::atomic<bool>> walCommitted = std::make_shared<std::atomic<bool>>(false);
 	};
+	// Set while the expired final drain preserves snapshots: a finished generation does
+	// not dispatch its successor (that would write a WAL on the dispatcher, possibly
+	// waiting); the successor stays queued and is preserved like any RAM-only state.
+	bool holdSuccessors = false;
 	std::unordered_map<uint32_t, ActiveFlush> activeFlushes;
 	// Retain failed states in RAM as well as durable WAL; never silently discard
 	// a latest snapshot after WAL insertion itself fails.

@@ -41,6 +41,7 @@
 #include <iostream>
 #include <iterator>
 #include <latch>
+#include <random>
 #include <thread>
 
 extern Game g_game;
@@ -939,12 +940,15 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		std::cout << "[wal-blocking] isolation decision after a reconnect\n";
 		TestConnection admin;
 		bool logBin = false;
+		std::string originalFormat;
 		uint64_t connectionId = 0;
 		uint64_t sessionBefore = 0;
 		dispatch([&] {
 			Database& db = Database::getInstance();
-			if (auto result = db.storeQuery("SELECT @@GLOBAL.log_bin AS `b`, CONNECTION_ID() AS `id`")) {
+			if (auto result = db.storeQuery(
+			        "SELECT @@GLOBAL.log_bin AS `b`, @@GLOBAL.binlog_format AS `f`, CONNECTION_ID() AS `id`")) {
 				logBin = result->getNumber<uint32_t>("b") != 0;
+				originalFormat = std::string(result->getString("f"));
 				connectionId = result->getNumber<uint64_t>("id");
 			}
 			CHECK(db.readCommittedAllowed()); // ROW: the MySQL 8 default, cached for this session
@@ -957,11 +961,13 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		} else {
 			// New sessions only; restored before leaving the scenario, whatever happens.
 			admin.run("SET GLOBAL binlog_format = 'STATEMENT'");
-			struct RestoreRow
+			CHECK(originalFormat == "ROW" || originalFormat == "MIXED");
+			struct RestoreFormat
 			{
 				TestConnection& admin;
-				~RestoreRow() { admin.tryRun("SET GLOBAL binlog_format = 'ROW'"); }
-			} restore{admin};
+				std::string format; // the server's own value, read before the change
+				~RestoreFormat() { admin.tryRun(fmt::format("SET GLOBAL binlog_format = '{}'", format)); }
+			} restore{admin, originalFormat};
 			admin.run(fmt::format("KILL {}", connectionId));
 			// Past the idle threshold: the next statement pings first and reconnects.
 			std::this_thread::sleep_for(std::chrono::seconds(31));
@@ -987,6 +993,127 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 			CHECK(wrote);                        // so the transaction must not be READ COMMITTED
 			CHECK(writeError != 1665);
 		}
+	}
+
+	// 11. A session setting is never moved onto a replacement session. The connection is
+	//     killed while idle (under the ping threshold, so the SET itself meets the dead
+	//     connection): the SET fails, the replacement session keeps the server default.
+	//     Through executeQuery the SET would be replayed there and report success.
+	{
+		std::cout << "[wal-blocking] session setting not replayed after a reconnect
+";
+		TestConnection admin;
+		auto killDispatcherSession = [&] {
+			uint64_t id = 0;
+			dispatch([&] {
+				if (auto result = Database::getInstance().storeQuery("SELECT CONNECTION_ID() AS `id`")) {
+					id = result->getNumber<uint64_t>("id");
+				}
+			});
+			CHECK(id != 0);
+			admin.run(fmt::format("KILL {}", id));
+		};
+		uint32_t serverDefault = 0;
+		dispatch([&] {
+			if (auto result = Database::getInstance().storeQuery("SELECT @@GLOBAL.innodb_lock_wait_timeout AS `v`")) {
+				serverDefault = result->getNumber<uint32_t>("v");
+			}
+		});
+		CHECK(serverDefault > 1);
+
+		killDispatcherSession();
+		bool sessionSet = true;
+		uint32_t after = 0;
+		dispatch([&] {
+			Database& db = Database::getInstance();
+			const uint64_t before = db.connectionGeneration();
+			sessionSet = db.executeSessionCommand("SET SESSION innodb_lock_wait_timeout = 1");
+			CHECK(db.connectionGeneration() != before); // reconnected
+			if (auto result = db.storeQuery("SELECT @@SESSION.innodb_lock_wait_timeout AS `v`")) {
+				after = result->getNumber<uint32_t>("v");
+			}
+		});
+		CHECK(!sessionSet);
+		CHECK(after == serverDefault);
+
+		// The capped WAL path on a fresh session still restores the default afterwards.
+		auto online = makeOnlinePlayer(PLAYER_SELF);
+		killDispatcherSession();
+		dispatch([&] {
+			mutate(*online, 11);
+			(void)g_saveManager.savePlayerDurable(online.get());
+			if (auto result = Database::getInstance().storeQuery("SELECT @@SESSION.innodb_lock_wait_timeout AS `v`")) {
+				after = result->getNumber<uint32_t>("v");
+			}
+		});
+		CHECK(after == serverDefault);
+		CHECK(pumpUntil([] { return flushed(PLAYER_SELF); }, milliseconds(10000)));
+	}
+
+	// 12. Escaping without a connection (a snapshot captured during an outage) gives the
+	//     same literal mysql_real_escape_string gives on this utf8mb4 connection: every
+	//     byte value, and random binary and UTF-8 strings.
+	{
+		std::cout << "[wal-blocking] offline escaping matches the server's escaping
+";
+		std::vector<std::string> samples;
+		std::string everyByte;
+		for (int b = 0; b < 256; ++b) {
+			everyByte.push_back(static_cast<char>(b));
+		}
+		samples.push_back(everyByte);
+		samples.push_back("plain");
+		samples.push_back("O'Brien \\ \"quoted\" \r\n\x1a end");
+		samples.push_back("\xc3\xa1\xe2\x82\xac\xf0\x9f\x98\x80'\\"); // multibyte UTF-8 next to specials
+		std::mt19937 rng(362);
+		for (int i = 0; i < 2000; ++i) {
+			std::string value(rng() % 64, '\0');
+			for (char& c : value) {
+				c = static_cast<char>(rng() % 256);
+			}
+			samples.push_back(std::move(value));
+		}
+		size_t mismatches = 0;
+		dispatch([&] {
+			Database& db = Database::getInstance();
+			for (const std::string& value : samples) {
+				if (db.escapeBlob(value.data(), static_cast<uint32_t>(value.size())) != Database::escapeOffline(value)) {
+					++mismatches;
+				}
+			}
+		});
+		CHECK(mismatches == 0);
+	}
+
+	// 13. Shutdown gives up while a worker has already committed a deferred WAL and is
+	//     still waiting to apply it: that generation is durable (startup replays it), so
+	//     it is neither written to an emergency file nor quarantined.
+	{
+		std::cout << "[wal-blocking] shutdown timeout with the worker WAL already committed\n";
+		auto online = makeOnlinePlayer(PLAYER_SELF);
+		const auto emergency = std::filesystem::path("data/save-quarantine") / fmt::format("{}.sql", PLAYER_SELF);
+		std::filesystem::remove(emergency);
+		auto childLock = std::make_unique<RowLockHolder>(
+		    fmt::format("SELECT * FROM `player_storage` WHERE `player_id`={} AND `key`={} FOR UPDATE", PLAYER_SELF,
+		                STORAGE_KEY));
+		auto rowLock = std::make_unique<RowLockHolder>(PLAYER_SELF); // the dispatcher defers the WAL
+		PersistedState expected;
+		dispatch([&] {
+			expected = mutate(*online, 13);
+			CHECK(orderedSave(*online));
+		});
+		CHECK(walRows(PLAYER_SELF) == 0);
+		rowLock->release(); // the worker commits the WAL, then waits for the storage row
+		CHECK(pumpUntil([] { return walRows(PLAYER_SELF) > 0; }, milliseconds(10000)));
+		CHECK(!flushed(PLAYER_SELF));
+		dispatch([&] { SaveManagerTestAccess::preserveVolatile("test-shutdown-timeout"); });
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_SELF));
+		CHECK(!std::filesystem::exists(emergency));
+		childLock->release();
+		CHECK(pumpUntil([] { return flushed(PLAYER_SELF); }, milliseconds(10000)));
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_SELF));
+		CHECK(walRows(PLAYER_SELF) == 0);
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_SELF)));
 	}
 #endif
 }

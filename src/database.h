@@ -113,6 +113,14 @@ public:
 	 * @return quoted string
 	 */
 	std::string escapeBlob(const char* s, uint32_t length) const;
+	// The quoted literal mysql_real_escape_string produces for a single-byte-safe connection
+	// charset (utf8mb4, utf8mb3, latin1, ascii, binary): \\, ', ", NUL, \n, \r and ^Z escaped.
+	// escapeBlob uses it while this thread has no connection, so a snapshot captured during
+	// an outage keeps its values instead of turning them into ''.
+	static std::string escapeOffline(std::string_view s);
+	// True (and cleared) when escapeBlob on this thread could not escape a value since the
+	// last call: no connection and a connection charset that is not known to be safe.
+	static bool takeEscapeFailure() noexcept;
 
 	/**
 	 * Retrieve id of last inserted row
@@ -142,6 +150,15 @@ public:
 	// The last statement on this thread failed because the connection was lost (inside a
 	// transaction the server rolls it back: nothing of that transaction was written).
 	[[nodiscard]] bool lastQueryLostConnection() const;
+
+	// Runs a session-state statement (SET ...) on the current session only. If the connection
+	// drops, the replacement session is opened clean and the statement is NOT replayed on it:
+	// false, with connectionGeneration() changed. executeQuery would replay it there, leaving
+	// a setting meant for the old session on the new one.
+	bool executeSessionCommand(std::string_view query);
+	// Closes this thread's connection outside a transaction, so the next statement starts on
+	// a fresh session with server defaults. For a session left in an unknown state.
+	void discardSession();
 
 	// While alive, lock-busy failures on this thread are not logged: the caller
 	// expects them (FOR UPDATE NOWAIT probes) and handles them itself.
