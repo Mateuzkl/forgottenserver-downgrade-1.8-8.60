@@ -4907,8 +4907,11 @@ int LuaScriptInterface::luaAddEvent(lua_State* L)
 	// kept by the timer itself, never written into the argument's userdata:
 	// that userdata may be shared (creature userdata cache) and its user values
 	// can be changed from Lua.
+	// Runs whatever warnUnsafeScripts/convertUnsafeScripts say: creature IDs are
+	// recorded in every case; the item warning and conversion below check their
+	// own flag.
 	std::vector<std::optional<uint32_t>> argumentCreatureIds(parameters + 1);
-	if (getBoolean(ConfigManager::WARN_UNSAFE_SCRIPTS) || getBoolean(ConfigManager::CONVERT_UNSAFE_SCRIPTS)) {
+	{
 		std::vector<std::pair<int32_t, LuaDataType>> indexes;
 		for (int i = 3; i <= parameters; ++i) {
 			if (lua_getmetatable(L, i) == 0) {
