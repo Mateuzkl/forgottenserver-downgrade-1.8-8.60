@@ -200,36 +200,49 @@ Inspirado no Atlas #406, mas sem as suas propriedades perigosas:
 
 ### 5.3 Medição (benchmark)
 
-Uma única execução, refeita depois das correções de review (#360 `c013d89a` = `main` `66271bd8` + cache). É a fonte de todos os números do PR.
+Uma única sessão em `b4ea0d81`. A `main` e o #360 foram medidos em sequência, com a máquina ociosa antes de cada um (load de 1 min < 1,0). É a fonte de todos os números de benchmark do PR.
 
-- Binário: `bench_lua_creature_push`, build `balanced` (Release, `-O3 -march=native`, sem LTO). O `mimalloc` não estava instalado neste ambiente, então o build usou o alocador do sistema. A própria biblioteca Google Benchmark avisa que foi compilada em Debug; o código medido é Release.
-- O mesmo binário mede os dois modos: `cache:1` ligado, `cache:0` desligado. Com o cache desligado o caminho é o da `main` atual, que já contém o #357.
-- Máquina ociosa antes de começar (load de 1 min 0,42). WSL2, 8 vCPUs. 5 repetições × ≥ 2 s, mediana.
+- **`main`** (`66271bd8`): o mesmo arquivo de benchmark compilado numa árvore sem o cache (macro `TFS_HAS_CREATURE_USERDATA_CACHE` ausente). Os argumentos `cache:0` e `cache:1` executam ali o mesmo código, então a diferença entre essas duas linhas mostra o ruído da medição.
+- **#360**: o mesmo binário mede o cache desligado (`cache:0`) e ligado (`cache:1`).
+- Build `balanced` (Release, `-O3 -march=native`, sem LTO). O `mimalloc` não estava instalado neste ambiente, então os builds usaram o alocador do sistema. A biblioteca Google Benchmark avisa que foi compilada em Debug; o código medido é Release.
+- WSL2, 8 vCPUs. Tick: 5 repetições × ≥ 2 s, mediana. Push isolado: 5 repetições. Todo push miss: 10 repetições.
 - Cada tick: `onThink` para todas as criaturas, `onMove` para 20%, `onCombat(attacker, target)` para 10%. Cada chamada empilha o userdata pelo caminho real (`pushUserdata` + `setMetatable`). Um alocador Lua contador mede as alocações por callback.
+- O benchmark de tick liga os contadores do cache para reportar a taxa de acerto. Ligados ou desligados, eles não mudam o custo de forma mensurável (veja "Pior caso" abaixo).
 
 **Tempo por tick (µs, mediana)**
 
-| Criaturas | cache desligado (`main`) | cache ligado | diferença |
+| Criaturas | `main` (duas linhas de código idêntico) | #360 cache desligado | #360 cache ligado |
 |---|---|---|---|
-| 250 | 171 | **92,0** | −46% |
-| 2 000 | 1 435 | **765** | −47% |
-| 10 000 | 7 842 | **4 513** | −42% |
+| 250 | 170 · 180 | 172 | **91,3** |
+| 2 000 | 1 507 · 1 502 | 1 495 | **777** |
+| 10 000 | 8 367 · 8 383 | 8 406 | **4 947** |
 
-CV das repetições: ≤ 1,3% com o cache ligado e ≤ 5,4% com o cache desligado.
+CV ≤ 2,4% em todas as linhas. O cache desligado fica dentro da faixa da própria `main` (0,0–0,5% na média do tick). O `setMetatable` do #360 faz uma checagem a mais (`cacheCreatureUserdata`, que retorna logo com o cache desligado), e essa checagem não aparece acima do ruído.
 
 **Latência p99 do tick (µs), alocações e heap Lua**
 
-| Criaturas | p99 desligado | p99 ligado | aloc/callback desligado → ligado | heap Lua no fim (KB) desligado → ligado |
-|---|---|---|---|---|
-| 250 | 334 | **154** | 2,15 → **0** | 410 851 → 350 |
-| 2 000 | 2 887 | **1 018** | 2,15 → **0** | 399 609 → 773 |
-| 10 000 | 35 282 | **6 004** | 2,15 → **0** | 317 340 → 3 418 |
+| Criaturas | p99 `main` | p99 cache desligado | p99 cache ligado | aloc/callback | heap Lua no fim (KB): desligado → ligado |
+|---|---|---|---|---|---|
+| 250 | 353 · 342 | 347 | **147** | 2,15 → **0** | 439 373 → 350 |
+| 2 000 | 2 917 · 3 046 | 3 126 | **1 061** | 2,15 → **0** | 423 300 → 773 |
+| 10 000 | 39 828 · 39 194 | 55 904 | **6 760** | 2,15 → **0** | 296 559 → 3 418 |
+
+No p99 de 10 000 criaturas, o cache desligado (55,9 ms) ficou acima da `main` (39,2–39,8 ms). A média do tick não mudou. Essa diferença no p99 não foi investigada e precisa de mais execuções para ser confirmada ou descartada.
 
 O heap Lua no fim inclui o lixo ainda não coletado. Ele depende de quando o GC rodou, então serve para comparar a pressão no GC, não como memória permanente.
 
-**Push isolado** (uma criatura, sempre acerto): 319 ns desligado, **102 ns** ligado.
+**Push isolado** (uma criatura, sempre **acerto**): `main` 317 ns · cache desligado 321 ns · cache ligado **99,1 ns**.
 
-**Pior caso: todo push é um miss.** `BM_LuaCreaturePushAllMisses`: 20 000 criaturas, cada uma empilhada uma única vez, então com o cache ligado cada push é miss + insert. Resultado: **522 ns ligado contra 323 ns desligado (+62%, ~200 ns por push)**, com CV de 4,2% e 2,1%. Esse é o custo do cache **ligado** sem acerto. Antes ele não tinha sido medido: a comparação "0–9%" das versões anteriores media o cache **desligado**, que retorna na primeira instrução.
+**Pior caso: todos os pushes dão miss** (`BM_LuaCreaturePushAllMisses`). São 20 000 criaturas, cada uma empilhada uma única vez, então com o cache ligado cada push é miss + insert:
+
+| Configuração | ns por push (mediana) | CV |
+|---|---|---|
+| `main` (três linhas de código idêntico) | 356 · 373 · 360 | ≤ 7,7% |
+| #360 cache desligado | 370 | 7,8% |
+| #360 cache ligado, contadores **desligados** (padrão) | **604** | 3,1% |
+| #360 cache ligado, contadores ligados | 591 | 2,6% |
+
+Sem acerto, o cache ligado custa **~230 ns a mais por push (+63%)**. Os contadores não mudam esse custo (604 contra 591 ns, dentro do ruído). A medição anterior, num commit anterior, deu 522 contra 323 ns, o mesmo resultado.
 
 ### 5.4 Medição (servidor real sob carga)
 
@@ -239,16 +252,22 @@ O binário **full-performance** (LTO ligado, `-O3 -march=native`, sem mimalloc p
 - a cada 50 ms passa todos os monstros para o Lua (`Game.getMonsters()` + métodos em cada um e num segundo monstro), cerca de 120 mil pushes por segundo;
 - mede quanto cada timer atrasou em relação ao horário previsto (fila do dispatcher; resolução de 1 ms, `os.mtime`) e o tempo de CPU de cada passada.
 
-O CPU e a RSS do processo vêm de `/proc`. São 4 execuções alternadas (desligado, ligado, desligado, ligado), cada uma com 20 s de aquecimento e 150 s medidos.
+O CPU e a RSS do processo vêm de `/proc`. Cada execução tem 20 s de aquecimento e 150 s medidos, alternando desligado e ligado.
 
-| Execução | Cache | Atraso do timer p50 / p95 / p99 / máx (ms) | CPU da passada média / p99 (ms) | CPU do processo | RSS máx | Memória privada | Heap Lua no fim |
-|---|---|---|---|---|---|---|---|
-| 1 | desligado | 8 / 27 / 33 / 42 | 10,29 / 32,8 | 17,6% | 221 MB | 213 MB | 29,0 MB |
-| 2 | ligado | 8 / 18 / 22 / 25 | 8,96 / 21,3 | 15,7% | 190 MB | 182 MB | 15,6 MB |
-| 3 | desligado | 8 / 27 / 33 / 47 | 10,28 / 32,8 | 17,6% | 233 MB | 225 MB | 26,2 MB |
-| 4 | ligado | 8 / 17 / 22 / 27 | 9,00 / 21,4 | 15,8% | 190 MB | 182 MB | 11,7 MB |
+| Execução | Commit | Cache | Contadores | Atraso p50 / p95 / p99 / máx (ms) | CPU da passada média / p99 (ms) | CPU do processo | RSS máx | Memória privada |
+|---|---|---|---|---|---|---|---|---|
+| A1 | `c013d89a` | desligado | — | 8 / 27 / 33 / 42 | 10,29 / 32,8 | 17,6% | 221 MB | 213 MB |
+| A2 | `c013d89a` | ligado | ligados | 8 / 18 / 22 / 25 | 8,96 / 21,3 | 15,7% | 190 MB | 182 MB |
+| A3 | `c013d89a` | desligado | — | 8 / 27 / 33 / 47 | 10,28 / 32,8 | 17,6% | 233 MB | 225 MB |
+| A4 | `c013d89a` | ligado | ligados | 8 / 17 / 22 / 27 | 9,00 / 21,4 | 15,8% | 190 MB | 182 MB |
+| B1 | `b4ea0d81` | desligado | — | 8 / 27 / 34 / 47 | 10,35 / 33,6 | 17,7% | 222 MB | 214 MB |
+| B2 | `b4ea0d81` | ligado | **desligados** | 9 / 18 / 23 / 29 | 9,30 / 23,0 | 16,2% | 189 MB | 182 MB |
+| B3 | `b4ea0d81` | desligado | — | 8 / 27 / 35 / 46 | 10,55 / 35,0 | 18,0% | 221 MB | 214 MB |
+| B4 | `b4ea0d81` | ligado | **desligados** | 8 / 18 / 22 / 26 | 9,19 / 21,6 | 16,1% | 190 MB | 182 MB |
 
-Contadores da execução 4 (linha única no shutdown): `hits=10197210 misses=24023 stale=0 inserts=24023`, **99,8% de acerto**. Os misses são as criaturas novas da troca contínua mais as entradas limpas pelo GC.
+Contadores da execução A4 (linha única no shutdown): `hits=10197210 misses=24023 stale=0 inserts=24023`, **99,8% de acerto**. Os misses são as criaturas novas da troca contínua mais as entradas limpas pelo GC.
+
+As execuções B usam a configuração padrão dos contadores (desligados) e o código final. Os resultados coincidem com as execuções A.
 
 **O que esse teste não cobre:**
 - **jogadores ou bots conectados**: não existe cliente/bot 8.60 neste ambiente; nenhum caminho de rede, login ou save de jogador foi exercitado sob carga;
@@ -259,10 +278,9 @@ Os números valem para este padrão de carga sintético num servidor real, não 
 
 ### 5.5 Conclusões
 
-1. Com acerto, o cache elimina as 2,15 alocações por callback do #357. O tick fica 42–47% mais rápido, e o p99 fica de 2,2× a 5,9× melhor no benchmark.
-2. No servidor sob carga, com 99,8% de acerto: CPU do processo −10%, p99 do atraso do dispatcher de 33 para 22 ms, RSS máxima 14–18% menor. As duas execuções de cada modo deram resultados consistentes entre si.
-3. Sem acerto, o cache ligado custa ~200 ns por push (+62% no push isolado). Ele só compensa quando a mesma criatura é empilhada de novo antes de o GC limpar a entrada. Os contadores (`luaCreatureUserdataCacheStats`) mostram se isso acontece num servidor.
-4. Com o cache desligado (padrão), o caminho é o da `main`: um teste e retorno no início de `pushCachedCreatureUserdata`.
+1. **Cache desligado (padrão):** a média do tick e o push isolado ficam dentro do ruído da própria `main` (0,0–1%). O p99 de 10 000 criaturas ficou acima da `main` (55,9 contra 39,2–39,8 ms), diferença não investigada (§5.3). No servidor, as execuções com o cache desligado coincidem entre si.
+2. **Cache ligado, com acerto:** sem alocações por callback, tick 42–48% mais rápido, p99 de 2,4× a 5,8× melhor no benchmark. No servidor sob carga, com 99,8% de acerto: CPU do processo −9% a −11%, p99 do atraso do dispatcher de 33–35 para 22–23 ms, RSS máxima −14% a −18%.
+3. **Cache ligado, no pior caso de miss** (`BM_LuaCreaturePushAllMisses`, todos os pushes dão miss): ~230 ns a mais por push (+63%). O cache só compensa quando a mesma criatura é empilhada de novo antes de o GC limpar a entrada. Os contadores mostram se isso acontece num servidor.
 
 ### 5.6 Configuração (experimental, desligado por padrão)
 
@@ -272,9 +290,9 @@ luaCreatureUserdataCache = false       -- true liga o cache
 luaCreatureUserdataCacheStats = false  -- true conta hits/misses/stale/inserts
 ```
 
-- Com o cache desligado, `pushCachedCreatureUserdata` retorna na primeira instrução: o caminho é o mesmo da `main` (coluna "cache desligado" da §5.3).
+- Com o cache desligado, `pushCachedCreatureUserdata` retorna na primeira instrução: o caminho é o da `main` mais uma checagem que retorna logo; medido dentro do ruído da `main` (§5.3).
 - Com o cache ligado, uma linha `>> Experimental Lua creature userdata cache enabled` na inicialização, em nível WARNING. Em INFO ela ficava invisível, porque a inicialização esconde INFO do console por padrão; isso foi visto no teste de carga.
-- Com os contadores ligados, **uma** linha no shutdown: `>> Lua creature userdata cache: enabled=… hits=… misses=… stale=… inserts=…`. Nada é registrado por push ou por ciclo (sem spam no console). Desligados, nenhum contador é incrementado.
+- Com os contadores ligados, **uma** linha no shutdown, em nível WARNING: `>> Lua creature userdata cache: enabled=… hits=… misses=… stale=… inserts=…`. Em INFO ela sumia num shutdown por SIGINT/SIGTERM, que eleva o nível do console antes de desligar. Nada é registrado por push ou por ciclo (sem spam no console). Desligados, nenhum contador é incrementado. Para guardar a linha em arquivo também, ligue `logToFile`.
 - Comparar com e sem cache: o benchmark `bench_lua_creature_push` já roda os dois modos (`BM_LuaCreatureCallbacksPerTick/<criaturas>/<0|1>`); num servidor, alternar `luaCreatureUserdataCache` entre duas inicializações e comparar a métrica de interesse com os contadores ligados.
 - Testes: `cache_and_its_counters_are_off_by_default` (estado inicial do processo) e `counters_stay_at_zero_unless_enabled`.
 
@@ -349,12 +367,15 @@ Findings dos bots (Sourcery, Greptile, Vortex, CodeRabbit) foram corrigidos com 
 
 | Execução | Resultado |
 |---|---|
-| Suíte completa, `low-memory` (Release) | **84/84** (testes de DB pulados sem banco, código 77), wall 1 121 s, maxrss 1,19 GB |
+| `c013d89a`: suíte completa, `low-memory` (Release) | **84/84** (testes de DB pulados sem banco, código 77), wall 1 121 s, maxrss 1,19 GB |
 | Testes de DB contra MySQL 8 descartável | **5/5** (`account_manager`, `lunar_orb_transactions`, `market_delivery`, `relogin_save_race`, `save_system`) |
 | **ASan + UBSan + LSan** (Debug, `low-memory`), suíte completa | **84/84, 0 relatórios do sanitizer**, wall 2 413 s, maxrss 1,76 GB |
 | Build `balanced` (`tfs`) | OK |
 | Build **`full-performance`** (`tfs`, LTO ligado, `-O3 -march=native`) | OK. O `mimalloc` não está instalado neste ambiente (`libmimalloc-dev`), então o build usou o alocador do sistema |
 | CI do PR (`c013d89a`): GCC, Clang, Windows (MSVC/vcpkg), Docker, Lua lint/format/syntax | Todos verdes. O Windows falhou uma vez em `test_lua_stats_gate` (linha de origem de timer ausente no `lua.log`). Esse teste não passa por `addEvent` nem pelo cache, e a `main` e os commits anteriores do #360 passaram nesse job. Rodado de novo **sem mudança de código**, passou. No Linux passou 10/10 em execução repetida. Registrado como instabilidade do próprio teste, não regressão |
+| `b4ea0d81` (ID 0 capturado, log em WARNING): `test_lua_creature_userdata_cache`, `test_lua_creature_identity`, `test_lua_timer_rejection`, `test_lua_item_userdata_lifetime`, `test_market_delivery` | 17/17, 22/22, 6/6, 5/5, 12/12 |
+| `b4ea0d81`, ASan + UBSan + LSan nos testes de cache, identidade e timer | 3/3, **0 relatórios** |
+| `b4ea0d81`, build `full-performance` (LTO) | OK (usado nas execuções B da §5.4) |
 | Benchmark e teste de carga | §5.3 e §5.4 |
 
 Erros vistos no log do servidor durante o teste de carga, **não relacionados ao #360**: `talkactions/gm/condition.lua:71` usa a variável `promote` (vem do #323, `0ccc642d`, já está na `main`); e um arquivo de quarentena (`data/save-quarantine/920011.sql`) deixado pelos testes de DB na árvore usada para o teste.
@@ -365,5 +386,5 @@ Erros vistos no log do servidor durante o teste de carga, **não relacionados ao
 - Scripts que guardam userdata de criatura através do tempo agora recebem `nil` em vez de outra criatura — comportamento correto, mas pode revelar scripts de terceiros que dependiam silenciosamente do erro.
 - O token de Tile ainda é lido sem `luaL_testudata`.
 - Bloqueio do dispatcher no INSERT do WAL (§6).
-- Cache ligado: ~200 ns a mais por push quando não há acerto (§5.3). Mudança de semântica de `rawequal` e de chave de tabela (§5.2). Taxa de acerto com jogadores reais não medida (§5.4).
+- Cache ligado: ~230 ns a mais por push quando não há acerto (§5.3). Mudança de semântica de `rawequal` e de chave de tabela (§5.2). Taxa de acerto com jogadores reais não medida (§5.4).
 - `test_lua_stats_gate` instável no Windows (§9.2), independente deste trabalho.
