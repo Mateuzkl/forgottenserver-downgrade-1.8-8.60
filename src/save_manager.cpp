@@ -170,13 +170,7 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 			saveWorldState(degradedFailures);
 			uint32_t queuedCount = 0;
 			uint32_t rejectedCount = 0;
-			for (const auto& player : g_game.getPlayers()) {
-				if (schedulePlayerFlush(player.get(), false)) {
-					++queuedCount;
-				} else {
-					++rejectedCount;
-				}
-			}
+			schedulePlayerFlushes(g_game.getPlayers(), false, queuedCount, rejectedCount);
 			LOG_CRITICAL(fmt::format(
 			    "[SaveManager] mandatory save (degraded): world_failures={} queued_players={} rejected_players={}; earlier cycle still unresolved",
 			    degradedFailures, queuedCount, rejectedCount));
@@ -213,6 +207,7 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 	cycleStarted = std::chrono::steady_clock::now();
 	cycleSnapshotUs = cycleWalUs = 0;
 	cycleWalDeferred = 0;
+	cycleWalBatched = 0;
 	cycleFailures = 0;
 	beginTrackedFlush(); // sentinel: a fast worker cannot finish this cycle during snapshot construction
 	LOG_INFO(fmt::format("[SaveManager] cycle_begin reason={} mandatory={} timestamp_ms={}", reason, mandatory, nowMs));
@@ -224,15 +219,7 @@ bool SaveManager::saveAll(std::string_view reason, bool mandatory)
 	// Build all online players on dispatcher and flush SQL on the thread pool.
 	uint32_t playerCount = 0;
 	uint32_t rejectedCount = 0;
-	const auto& players = g_game.getPlayers();
-
-	for (const auto& player : players) {
-		if (schedulePlayerFlush(player.get(), true)) {
-			playerCount++;
-		} else {
-			++rejectedCount;
-		}
-	}
+	schedulePlayerFlushes(g_game.getPlayers(), true, playerCount, rejectedCount);
 
 	// Persist global storages, account storages, KV store, and house/map state on dispatcher.
 	beginTrackedFlush();
@@ -743,8 +730,119 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 	if (trackSaveAll) {
 		beginTrackedFlush();
 	}
+	if (walBatch && durability == Durability::Ordered) {
+		// Dispatched by schedulePlayerFlushes once the batched WAL commit is done.
+		walBatch->push_back({guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, false}});
+		return true;
+	}
 	dispatchPlayerFlush(guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, walPersisted});
 	return !hasFailedRecovery(guid);
+}
+
+void SaveManager::schedulePlayerFlushes(const std::vector<std::shared_ptr<Player>>& players, bool trackSaveAll,
+                                        uint32_t& queued, uint32_t& rejected)
+{
+	std::vector<BatchedFlush> batch;
+	// Batching needs NOWAIT (a locked row must not hold the whole batch) and its own transaction.
+	const bool batching = players.size() > 1 && !walBatch && noWaitSupported() &&
+	                      !Database::getInstance().isInTransaction();
+	struct Collecting
+	{
+		SaveManager& manager;
+		std::vector<BatchedFlush>& batch;
+		bool active;
+		~Collecting()
+		{
+			if (!active) {
+				return;
+			}
+			manager.walBatch = nullptr;
+			// Only reached by an exception while collecting: every collected player is
+			// already marked in flight, so each must still be dispatched (unbatched).
+			for (auto& entry : batch) {
+				try {
+					manager.dispatchPlayerFlush(entry.guid, std::move(entry.pending));
+				} catch (const std::exception& e) {
+					LOG_ERROR(fmt::format("[SaveManager] guid={} dispatch after a failed batch: {}", entry.guid, e.what()));
+				}
+			}
+		}
+	} collecting{*this, batch, batching};
+	if (batching) {
+		batch.reserve(players.size());
+		walBatch = &batch;
+	}
+	for (const auto& player : players) {
+		if (schedulePlayerFlush(player.get(), trackSaveAll)) {
+			++queued;
+		} else {
+			++rejected;
+		}
+	}
+	if (!batching) {
+		return;
+	}
+	walBatch = nullptr;
+	collecting.active = false;
+
+	writeWalBatch(batch);
+	for (auto& entry : batch) {
+		dispatchPlayerFlush(entry.guid, std::move(entry.pending));
+		if (hasFailedRecovery(entry.guid)) {
+			// Same accounting as an unbatched schedulePlayerFlush: its WAL failed on dispatch.
+			--queued;
+			++rejected;
+		}
+	}
+}
+
+void SaveManager::writeWalBatch(std::vector<BatchedFlush>& batch)
+{
+	if (batch.empty()) {
+		return;
+	}
+	Database& db = Database::getInstance();
+	const auto start = std::chrono::steady_clock::now();
+	std::vector<size_t> written;
+	written.reserve(batch.size());
+	{
+		DBTransaction transaction;
+		if (!transaction.begin()) {
+			return;
+		}
+		// Any early return rolls the whole batch back (DBTransaction's destructor):
+		// nothing is marked durable, and each player writes its own WAL on dispatch.
+		for (size_t index = 0; index < batch.size(); ++index) {
+			auto& entry = batch[index];
+			if (!db.executeQuery("SAVEPOINT `tfs_wal_batch`")) {
+				return;
+			}
+			bool busy = false;
+			if (lockPlayerRowsNoWait(entry.guid, busy)) {
+				if (!writePendingFlushRows(entry.guid, entry.pending.save)) {
+					return;
+				}
+				written.push_back(index);
+				continue;
+			}
+			// Another transaction holds this player's rows. Undo only this player; on
+			// dispatch it tries again, and a worker writes its WAL if still locked.
+			if (!busy || !db.executeQuery("ROLLBACK TO SAVEPOINT `tfs_wal_batch`")) {
+				return;
+			}
+		}
+		if (!transaction.commit()) {
+			// Possibly committed: a WAL written again on dispatch replaces it as a whole.
+			return;
+		}
+	}
+	for (const size_t index : written) {
+		batch[index].pending.walPersisted = true;
+	}
+	cycleWalBatched += static_cast<uint32_t>(written.size());
+	LOG_DEBUG(fmt::format("[SaveManager] stage=wal-batch players={} written={} elapsed_us={}", batch.size(),
+	                      written.size(), std::chrono::duration_cast<std::chrono::microseconds>(
+	                                          std::chrono::steady_clock::now() - start).count()));
 }
 
 void SaveManager::onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result,
@@ -911,9 +1009,10 @@ void SaveManager::completeTrackedFlush() noexcept
 			periodicSaveOutcome = cycleFailures == 0;
 		}
 		saving.store(false, std::memory_order_release);
-		LOG_INFO(fmt::format("[SaveManager] cycle_flush_complete status={} elapsed_ms={} snapshot_us={} wal_us={} wal_deferred={} failures={}",
+		LOG_INFO(fmt::format("[SaveManager] cycle_flush_complete status={} elapsed_ms={} snapshot_us={} wal_us={} wal_batched={} wal_deferred={} failures={}",
 		    cycleFailures ? "partial" : "complete", std::chrono::duration_cast<std::chrono::milliseconds>(
-		    std::chrono::steady_clock::now() - cycleStarted).count(), cycleSnapshotUs, cycleWalUs, cycleWalDeferred, cycleFailures));
+		    std::chrono::steady_clock::now() - cycleStarted).count(), cycleSnapshotUs, cycleWalUs, cycleWalBatched,
+		    cycleWalDeferred, cycleFailures));
 		if (std::exchange(followupSaveRequested, false) && g_game.getGameState() != GAME_STATE_SHUTDOWN) {
 			g_dispatcher.addTask([this] { saveAll("coalesced-manual"); });
 		}

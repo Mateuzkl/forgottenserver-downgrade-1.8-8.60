@@ -153,6 +153,20 @@ private:
 	// Player state snapshots and flush queue bookkeeping must run on the dispatcher thread.
 	void saveWorldState(uint32_t& failures);
 	bool schedulePlayerFlush(Player* player, bool trackSaveAll = false, Durability durability = Durability::Ordered);
+	// Save cycle: snapshots every player, then writes all their WALs in one transaction
+	// (one commit, one fsync) before any of their flush jobs starts.
+	void schedulePlayerFlushes(const std::vector<std::shared_ptr<Player>>& players, bool trackSaveAll,
+	                           uint32_t& queued, uint32_t& rejected);
+	struct BatchedFlush
+	{
+		uint32_t guid;
+		PendingPlayerFlush pending;
+	};
+	// Writes the WALs of `batch` in one transaction, each player under its own savepoint
+	// with NOWAIT. Marks walPersisted only after the commit. Players whose rows are
+	// locked, or the whole batch on any other error, keep walPersisted == false and
+	// write their WAL on dispatch, exactly as an unbatched save.
+	void writeWalBatch(std::vector<BatchedFlush>& batch);
 	void onPlayerFlushed(uint32_t guid, IOLoginData::FlushResult result,
 	                     const std::shared_ptr<IOLoginData::PlayerSaveSnapshot>& save, bool walFailed = false);
 	void acknowledgePlayerSave(uint32_t guid, const IOLoginData::PlayerSaveSnapshot& save);
@@ -202,6 +216,10 @@ private:
 	uint64_t cycleSnapshotUs = 0, cycleWalUs = 0;
 	// WAL writes the dispatcher handed to a worker because the rows were locked.
 	uint32_t cycleWalDeferred = 0;
+	// WALs written by the save cycle's single batched commit.
+	uint32_t cycleWalBatched = 0;
+	// Set while schedulePlayerFlushes collects: new flushes are batched instead of dispatched.
+	std::vector<BatchedFlush>* walBatch = nullptr;
 	std::optional<bool> noWaitAvailable;
 	// The dispatcher connection's own innodb_lock_wait_timeout, restored after each capped WAL
 	// write. Valid only for the connection (Database::connectionGeneration) it was read on.
