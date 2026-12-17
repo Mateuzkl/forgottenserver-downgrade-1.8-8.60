@@ -31,6 +31,7 @@
 #include "disposable_database.h"
 #include "test_support.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -629,14 +630,23 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		report(fmt::format("queue {} saves, no lock", MASS_COUNT), freeMs);
 
 		auto lock = std::make_unique<RowLockHolder>(MASS_FIRST);
+		// Each save is timed on its own: a lock wait shows up as one save that
+		// lasts the whole lock wait timeout. The totals of the two loops are not
+		// compared, because both depend on commit (fsync) latency, which varies
+		// between runs by more than the budget.
+		double slowestMs = 0.0;
 		const double lockedMs = timedDispatch([&] {
 			for (uint32_t i = 0; i < MASS_COUNT; ++i) {
 				expected[i] = mutate(*players[i], 200 + i);
+				const auto saveStart = std::chrono::steady_clock::now();
 				CHECK(g_saveManager.savePlayer(players[i].get()));
+				slowestMs = std::max(slowestMs, std::chrono::duration<double, std::milli>(
+				                                    std::chrono::steady_clock::now() - saveStart).count());
 			}
 		});
 		report(fmt::format("queue {} saves, first row locked", MASS_COUNT), lockedMs);
-		CHECK(lockedMs < DISPATCHER_BUDGET.count() + freeMs * 2);
+		report(fmt::format("slowest of {} saves, first row locked", MASS_COUNT), slowestMs);
+		CHECK(slowestMs < DISPATCHER_BUDGET.count());
 		// Every other player commits while the first row is still locked
 		// (one worker waits for it, the other carries on).
 		CHECK(pumpUntil([&] {
