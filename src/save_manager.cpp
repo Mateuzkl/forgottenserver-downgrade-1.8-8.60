@@ -745,50 +745,6 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 	return !hasFailedRecovery(guid);
 }
 
-class SaveManager::DispatcherWalTransaction
-{
-public:
-	explicit DispatcherWalTransaction(SaveManager& manager) : manager(manager) {}
-	~DispatcherWalTransaction()
-	{
-		transaction.rollback(); // no-op once committed
-		if (capped) {
-			Database::getInstance().executeQuery(
-			    fmt::format("SET SESSION innodb_lock_wait_timeout = {}", *manager.dispatcherLockWaitSeconds));
-		}
-	}
-	DispatcherWalTransaction(const DispatcherWalTransaction&) = delete;
-	DispatcherWalTransaction& operator=(const DispatcherWalTransaction&) = delete;
-
-	bool begin()
-	{
-		Database& db = Database::getInstance();
-		if (!manager.dispatcherLockWaitSeconds) {
-			auto result = db.storeQuery("SELECT @@SESSION.innodb_lock_wait_timeout AS `value`");
-			if (!result) {
-				return false;
-			}
-			manager.dispatcherLockWaitSeconds = result->getNumber<uint32_t>("value");
-		}
-		// The NOWAIT probes cover the rows; a gap lock another client holds on the WAL
-		// index is invisible to them, so any wait left is capped at 1 s (the minimum).
-		if (*manager.dispatcherLockWaitSeconds > 1) {
-			if (!db.executeQuery("SET SESSION innodb_lock_wait_timeout = 1")) {
-				return false;
-			}
-			capped = true;
-		}
-		return transaction.begin(true);
-	}
-	bool commit() { return transaction.commit(); }
-	bool rollback() { return transaction.rollback(); }
-
-private:
-	SaveManager& manager;
-	DBTransaction transaction;
-	bool capped = false;
-};
-
 void SaveManager::schedulePlayerFlushes(const std::vector<std::shared_ptr<Player>>& players, bool trackSaveAll,
                                         uint32_t& queued, uint32_t& rejected)
 {
