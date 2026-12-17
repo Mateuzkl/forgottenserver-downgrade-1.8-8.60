@@ -76,9 +76,12 @@ constexpr uint32_t MASS_COUNT = 40;
 constexpr uint32_t STORAGE_KEY = 47101;
 constexpr int LOCK_WAIT_TIMEOUT_SECONDS = 2;
 constexpr int WORKERS = 2;
-// Far below the lock wait the dispatcher used to sit through (2 s here, 50 s
-// by default), and generous for sanitizer builds.
-constexpr milliseconds DISPATCHER_BUDGET{250};
+// Half the lock wait the dispatcher used to sit through (2 s here, 50 s by
+// default): a lock wait always exceeds it. A tighter budget measures disk speed
+// instead, because the WAL commit still fsyncs on the dispatcher: on a WSL2
+// virtual disk a single commit took up to 418 ms with no lock involved, and
+// under 3 ms with innodb_flush_log_at_trx_commit=2.
+constexpr milliseconds DISPATCHER_BUDGET{LOCK_WAIT_TIMEOUT_SECONDS * 1000 / 2};
 
 double msSince(Clock::time_point start)
 {
