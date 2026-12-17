@@ -9226,7 +9226,9 @@ void Game::shutdown()
 	LOG_INFO(">> Shutting down...");
 	if (Lua::isCreatureUserdataCacheStatsEnabled()) {
 		const auto stats = Lua::getCreatureUserdataCacheStats();
-		LOG_INFO(fmt::format(">> Lua creature userdata cache: enabled={} hits={} misses={} stale={} inserts={}",
+		// WARNING, not INFO: a signal shutdown raises the console threshold
+		// first, and these counters were explicitly requested.
+		LOG_WARN(fmt::format(">> Lua creature userdata cache: enabled={} hits={} misses={} stale={} inserts={}",
 		    Lua::isCreatureUserdataCacheEnabled(), stats.hits, stats.misses, stats.stale, stats.inserts));
 	}
 

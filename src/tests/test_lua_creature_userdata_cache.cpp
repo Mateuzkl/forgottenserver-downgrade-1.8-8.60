@@ -460,8 +460,16 @@ TEST_CASE(timer_argument_is_resolved_from_the_recorded_id_only)
 
 	// No recorded ID: the argument itself, while it is valid.
 	lua_pushvalue(L, -1);
-	Lua::resolveTimerCreatureArgument(L, 0);
+	Lua::resolveTimerCreatureArgument(L, std::nullopt);
 	CHECK(Lua::getUserdata<Creature>(L, -1) == scheduled.get());
+	lua_pop(L, 1);
+
+	// A recorded ID of 0 (a creature that had no ID yet when addEvent ran,
+	// e.g. in Monster:onSpawn) resolves to nil, as it did before, even though
+	// the handle itself is valid.
+	lua_pushvalue(L, -1);
+	Lua::resolveTimerCreatureArgument(L, 0u);
+	CHECK(lua_isnil(L, -1));
 	lua_pop(L, 1);
 
 	// The recorded creature left: nil, not the creature in the forged slot.

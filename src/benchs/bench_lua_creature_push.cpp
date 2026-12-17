@@ -240,12 +240,14 @@ BENCHMARK(BM_LuaCreaturePushOnly)->ArgName("cache")->Arg(1)->Arg(0)->Repetitions
 // Worst case for the cache: every push is the first push of its creature, so
 // with the cache on each one is a miss plus an insert. cache=0 is the same
 // pushes without the cache, so the difference is the enabled-cache miss cost.
+// stats=0 is the default configuration (counters off); stats=1 adds the
+// counter increments and reports hits/misses to confirm every push missed.
 constexpr int64_t missPopulation = 20000;
 void BM_LuaCreaturePushAllMisses(benchmark::State& state)
 {
 #ifdef TFS_HAS_CREATURE_USERDATA_CACHE
 	Lua::setCreatureUserdataCacheEnabled(state.range(0) != 0);
-	Lua::setCreatureUserdataCacheStatsEnabled(true);
+	Lua::setCreatureUserdataCacheStatsEnabled(state.range(1) != 0);
 	Lua::resetCreatureUserdataCacheStats();
 #endif
 	World world(static_cast<size_t>(missPopulation));
@@ -262,9 +264,10 @@ void BM_LuaCreaturePushAllMisses(benchmark::State& state)
 #endif
 }
 BENCHMARK(BM_LuaCreaturePushAllMisses)
-    ->ArgName("cache")
-    ->Arg(1)
-    ->Arg(0)
+    ->ArgNames({"cache", "stats"})
+    ->Args({1, 0})
+    ->Args({1, 1})
+    ->Args({0, 0})
     ->Iterations(missPopulation)
     ->Repetitions(10)
     ->ReportAggregatesOnly(true);

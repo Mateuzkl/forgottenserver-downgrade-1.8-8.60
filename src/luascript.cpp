@@ -1472,10 +1472,10 @@ Lua::CreatureLifetimeToken* Lua::getCreatureLifetimeToken(lua_State* L, int32_t 
 	return token;
 }
 
-void Lua::resolveTimerCreatureArgument(lua_State* L, uint32_t scheduledCreatureId)
+void Lua::resolveTimerCreatureArgument(lua_State* L, std::optional<uint32_t> scheduledCreatureId)
 {
-	if (scheduledCreatureId != 0) {
-		if (auto creature = g_game.getCreatureByIDShared(scheduledCreatureId)) {
+	if (scheduledCreatureId) {
+		if (auto creature = *scheduledCreatureId != 0 ? g_game.getCreatureByIDShared(*scheduledCreatureId) : nullptr) {
 			pushUserdata<Creature>(L, creature.get());
 			setCreatureMetatable(L, -1, creature.get());
 		} else {
@@ -4859,7 +4859,7 @@ int LuaScriptInterface::luaAddEvent(lua_State* L)
 	// kept by the timer itself, never written into the argument's userdata:
 	// that userdata may be shared (creature userdata cache) and its user values
 	// can be changed from Lua.
-	std::vector<uint32_t> argumentCreatureIds(parameters + 1, 0);
+	std::vector<std::optional<uint32_t>> argumentCreatureIds(parameters + 1);
 	if (getBoolean(ConfigManager::WARN_UNSAFE_SCRIPTS) || getBoolean(ConfigManager::CONVERT_UNSAFE_SCRIPTS)) {
 		std::vector<std::pair<int32_t, LuaDataType>> indexes;
 		for (int i = 3; i <= parameters; ++i) {
@@ -5776,8 +5776,9 @@ void LuaEnvironment::executeTimerEvent(uint32_t eventIndex)
 	// push parameters
 	for (size_t parameterIndex = timerEventDesc.parameters.size(); parameterIndex-- > 0;) {
 		const int32_t parameter = timerEventDesc.parameters[parameterIndex];
-		const uint32_t scheduledCreatureId =
-		    parameterIndex < timerEventDesc.creatureIds.size() ? timerEventDesc.creatureIds[parameterIndex] : 0;
+		const std::optional<uint32_t> scheduledCreatureId = parameterIndex < timerEventDesc.creatureIds.size()
+		                                                        ? timerEventDesc.creatureIds[parameterIndex]
+		                                                        : std::nullopt;
 		lua_rawgeti(luaState, LUA_REGISTRYINDEX, parameter);
 		const int parameterStackTop = lua_gettop(luaState);
 		if (lua_getmetatable(luaState, -1) == 0) {
