@@ -282,9 +282,9 @@ TEST_CASE(move_spectators_equal_the_union_of_both_end_queries)
 					if (z < 0 || z >= MAP_MAX_LAYERS) {
 						continue;
 					}
-					for (int far : {1, 4}) { // far: a teleport, which takes the two-query path
-						const Position newPos{static_cast<uint16_t>(oldPos.x + dx * far),
-						                      static_cast<uint16_t>(oldPos.y + dy * far), static_cast<uint8_t>(z)};
+					for (int stride : {1, 4}) { // 4: a teleport, which takes the two-query path (never name it "far": a Windows macro)
+						const Position newPos{static_cast<uint16_t>(oldPos.x + dx * stride),
+						                      static_cast<uint16_t>(oldPos.y + dy * stride), static_cast<uint8_t>(z)};
 						SpectatorVec expected, newPosSpectators;
 						map.getSpectators(expected, oldPos, true);
 						map.getSpectators(newPosSpectators, newPos, true);
