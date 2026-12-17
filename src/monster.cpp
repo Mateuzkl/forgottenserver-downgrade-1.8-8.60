@@ -808,6 +808,15 @@ bool Monster::setType(const std::shared_ptr<MonsterType>& newType, bool restoreH
 
 bool Monster::removeFriend(Creature* creature)
 {
+	if (!creature) {
+		return false;
+	}
+	// The set is ordered by owner: find the creature's own entry in O(log n)
+	// instead of locking every friend (this runs for each creature leaving view).
+	if (const auto weakRef = g_game.getCreatureWeakRef(creature); !weakRef.expired()) {
+		return friendList.erase(weakRef) != 0;
+	}
+	// No longer registered (being destroyed): match by identity.
 	const size_t oldSize = friendList.size();
 	std::erase_if(friendList, [creature](const auto& weakRef) {
 		auto friendCreature = weakRef.lock();
@@ -877,23 +886,42 @@ bool Monster::isValidKnownTarget(const std::shared_ptr<Creature>& creature) cons
 	return isOpponent(creature.get());
 }
 
+bool Monster::pruneInvalidFriends()
+{
+	const size_t oldFriendCount = friendList.size();
+	std::erase_if(friendList,
+	              [this](const auto& weakRef) { return !isValidKnownFriend(weakRef.lock()); });
+	friendPruneThreshold = std::max(MIN_FRIEND_PRUNE_THRESHOLD, friendList.size() * 2);
+	if (g_performanceMetrics.isEnabled()) {
+		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::FriendsPruned,
+		                                       oldFriendCount - friendList.size());
+	}
+	return friendList.size() != oldFriendCount;
+}
+
+bool Monster::pruneFriendsIfGrown()
+{
+	return friendList.size() >= friendPruneThreshold && pruneInvalidFriends();
+}
+
 bool Monster::pruneInvalidTargetState()
 {
+	// Friends are not revalidated here. Nothing in the engine reads them: they are
+	// only exposed to Lua (getFriendList validates on read), and idle status
+	// depends on targets and conditions only. The per-move paths used to revalidate
+	// every friend (every non-summon monster in view) on every move in view, the top
+	// dispatcher hotspot with crowded spawns. Full refreshes (updateTargetList) and
+	// an amortized pass on self-move keep the set bounded.
 	const bool metricsEnabled = g_performanceMetrics.isEnabled();
 	if (metricsEnabled) {
 		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::PruneCalls);
 	}
 
-	const size_t oldFriendCount = friendList.size();
-	std::erase_if(friendList,
-	              [this](const auto& weakRef) { return !isValidKnownFriend(weakRef.lock()); });
 	const size_t oldTargetCount = targetList.size();
 	std::erase_if(targetList,
 	              [this](const auto& weakRef) { return !isValidKnownTarget(weakRef.lock()); });
-	bool changed = friendList.size() != oldFriendCount || targetList.size() != oldTargetCount;
+	bool changed = targetList.size() != oldTargetCount;
 	if (metricsEnabled) {
-		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::FriendsPruned,
-		                                       oldFriendCount - friendList.size());
 		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::TargetsPruned,
 		                                       oldTargetCount - targetList.size());
 	}
@@ -934,6 +962,7 @@ bool Monster::pruneInvalidTargetState()
 
 void Monster::updateTargetList()
 {
+	pruneInvalidFriends();
 	pruneInvalidTargetState();
 
 	SpectatorVec spectators;
@@ -953,6 +982,7 @@ void Monster::updateTargetList()
 void Monster::updateTargetListAfterMovement(const Position& oldPosition, const Position& newPosition)
 {
 	bool changed = pruneInvalidTargetState();
+	changed = pruneFriendsIfGrown() || changed;
 	const size_t targetCount = targetList.size();
 	const size_t friendCount = friendList.size();
 	SpectatorVec spectators;
@@ -1007,6 +1037,7 @@ void Monster::clearTargetList()
 void Monster::clearFriendList()
 {
 	friendList.clear();
+	friendPruneThreshold = MIN_FRIEND_PRUNE_THRESHOLD;
 }
 
 void Monster::onCreatureFound(Creature* creature, bool pushFront /* = false*/, bool refreshIdle /* = true*/)

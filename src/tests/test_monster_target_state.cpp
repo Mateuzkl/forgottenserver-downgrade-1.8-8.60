@@ -37,6 +37,12 @@ struct CreatureWalkTestAccess
 	static void forceRefresh(Creature& creature) { creature.forceUpdateFollowPath = true; }
 };
 
+struct MonsterTestAccess
+{
+	// The stored set, without the validation getFriendList() does on read.
+	static size_t storedFriends(const Monster& monster) { return monster.friendList.size(); }
+};
+
 namespace {
 
 class TestCreature final : public Creature
@@ -434,6 +440,80 @@ TEST_CASE(monster_prunes_expired_friend_reference)
 	CHECK(expiredFriend.expired());
 	monster->onThink(EVENT_CREATURE_THINK_INTERVAL);
 
+	CHECK(monster->getFriendList().empty());
+}
+
+TEST_CASE(monster_friend_list_is_validated_on_read)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto friendMonster = makeMonster();
+	world.place(monster, Position{640, 500, 7});
+	world.place(friendMonster, Position{641, 500, 7});
+	CHECK(monster->addFriend(friendMonster.get()));
+
+	// Out of view without any leave callback reaching the monster (another
+	// instance): no per-move path revalidates friends any more, the read does.
+	friendMonster->setInstanceID(1);
+	CHECK(monster->getFriendList().empty());
+}
+
+TEST_CASE(monster_removes_friend_that_leaves_view)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto friendMonster = makeMonster();
+	auto otherFriend = makeMonster();
+	world.place(monster, Position{650, 500, 7});
+	world.place(friendMonster, Position{651, 500, 7});
+	world.place(otherFriend, Position{650, 501, 7});
+	CHECK(monster->addFriend(friendMonster.get()));
+	CHECK(monster->addFriend(otherFriend.get()));
+
+	moveCreatureForMonster(friendMonster, Position{690, 500, 7});
+
+	const auto& friends = monster->getFriendList();
+	CHECK(friends.size() == 1);
+	CHECK(friends.begin()->lock() == otherFriend);
+}
+
+TEST_CASE(monster_self_move_bounds_stale_friends)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	world.place(monster, Position{660, 500, 7});
+	world.place(target, Position{662, 500, 7});
+	selectTarget(monster, target); // follows: its own steps take the incremental path
+	std::vector<std::shared_ptr<Monster>> farAway;
+	for (uint16_t i = 0; i < 40; ++i) {
+		auto creature = makeMonster();
+		world.place(creature, Position{static_cast<uint16_t>(700 + i), 530, 7});
+		CHECK(monster->addFriend(creature.get())); // out of view: stale on purpose
+		farAway.push_back(std::move(creature));
+	}
+	CHECK(MonsterTestAccess::storedFriends(*monster) == 40);
+	// One step of its own: the set is above the amortized threshold, so the
+	// stale friends are dropped by the move itself, not only on a later read.
+	moveCreatureByDirection(monster, DIRECTION_SOUTH, Position{660, 501, 7});
+	CHECK(MonsterTestAccess::storedFriends(*monster) == 0);
+	CHECK(monster->getTargetList().size() == 1);
+}
+
+TEST_CASE(monster_self_move_below_threshold_keeps_friend_set)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	auto farAway = makeMonster();
+	world.place(monster, Position{670, 500, 7});
+	world.place(target, Position{672, 500, 7});
+	world.place(farAway, Position{720, 530, 7});
+	selectTarget(monster, target);
+	CHECK(monster->addFriend(farAway.get()));
+	moveCreatureByDirection(monster, DIRECTION_SOUTH, Position{670, 501, 7});
+	// Below the threshold the step does not revalidate friends; the read does.
+	CHECK(MonsterTestAccess::storedFriends(*monster) == 1);
 	CHECK(monster->getFriendList().empty());
 }
 
