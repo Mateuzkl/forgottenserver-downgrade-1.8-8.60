@@ -1000,8 +1000,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 	//     connection): the SET fails, the replacement session keeps the server default.
 	//     Through executeQuery the SET would be replayed there and report success.
 	{
-		std::cout << "[wal-blocking] session setting not replayed after a reconnect
-";
+		std::cout << "[wal-blocking] session setting not replayed after a reconnect\n";
 		TestConnection admin;
 		auto killDispatcherSession = [&] {
 			uint64_t id = 0;
@@ -1054,8 +1053,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 	//     same literal mysql_real_escape_string gives on this utf8mb4 connection: every
 	//     byte value, and random binary and UTF-8 strings.
 	{
-		std::cout << "[wal-blocking] offline escaping matches the server's escaping
-";
+		std::cout << "[wal-blocking] offline escaping matches the server's escaping\n";
 		std::vector<std::string> samples;
 		std::string everyByte;
 		for (int b = 0; b < 256; ++b) {
