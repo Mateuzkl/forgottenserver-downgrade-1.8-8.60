@@ -337,6 +337,16 @@ uint64_t PerformanceMetrics::getPathSteps() const noexcept
 	return path.pathLength.load(std::memory_order_relaxed);
 }
 
+uint64_t PerformanceMetrics::getPathNodesVisited() const noexcept
+{
+	return path.nodesVisited.load(std::memory_order_relaxed);
+}
+
+uint64_t PerformanceMetrics::getPathTilesRead() const noexcept
+{
+	return path.tilesRead.load(std::memory_order_relaxed);
+}
+
 void PerformanceMetrics::maybeReport()
 {
 	if (!isEnabled()) {

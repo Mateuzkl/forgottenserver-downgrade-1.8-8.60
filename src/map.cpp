@@ -871,7 +871,6 @@ bool Map::getPathMatching(const Creature& creature, std::vector<Direction>& dirL
 
 	Position end_position;
 	auto position = start_position;
-	auto nodes = AStarNodes(position.x, position.y);
 	const QTreeLeafNode* pathLeaf = nullptr;
 	Floor* pathFloor = nullptr;
 	uint16_t pathLeafBaseX = 0;
@@ -919,6 +918,44 @@ bool Map::getPathMatching(const Creature& creature, std::vector<Direction>& dirL
 		}
 		return tile;
 	};
+	// Melee goals are the at most 9 tiles of the box around the target, on the
+	// floor of the search. The A* only ever opens tiles canWalkToForPath accepts,
+	// and a start tile that is a goal already returned above (for maxTargetDist <= 1
+	// a goal never leaves best_match non-zero). So when no goal tile is walkable
+	// the search cannot succeed: fail now instead of exploring up to MAX_NODES
+	// tiles. That is a target surrounded by other creatures, where every monster
+	// outside the ring repeated the whole search on each repath.
+	if (fpp.maxTargetDist >= 0 && fpp.maxTargetDist <= 1) {
+		bool goalWalkable = false;
+		for (int32_t dy = -fpp.maxTargetDist; dy <= fpp.maxTargetDist && !goalWalkable; ++dy) {
+			for (int32_t dx = -fpp.maxTargetDist; dx <= fpp.maxTargetDist; ++dx) {
+				if (std::max(std::abs(dx), std::abs(dy)) < fpp.minTargetDist) {
+					continue;
+				}
+				const int32_t goalX = static_cast<int32_t>(target_position.x) + dx;
+				const int32_t goalY = static_cast<int32_t>(target_position.y) + dy;
+				if (goalX < 0 || goalY < 0 || goalX > std::numeric_limits<uint16_t>::max() ||
+				    goalY > std::numeric_limits<uint16_t>::max()) {
+					continue;
+				}
+				const Position goal{static_cast<uint16_t>(goalX), static_cast<uint16_t>(goalY), start_position.z};
+				if (goal == start_position) {
+					continue;
+				}
+				++searchMetrics.tilesRead;
+				if (canWalkToForPath(goal)) {
+					goalWalkable = true;
+					break;
+				}
+			}
+		}
+		if (!goalWalkable) {
+			return finish(false);
+		}
+	}
+
+	auto nodes = AStarNodes(position.x, position.y);
+
 	// Hoisted loop invariants.
 	const bool allowDiagonal = fpp.allowDiagonal;
 	const bool keepDistance = fpp.keepDistance;

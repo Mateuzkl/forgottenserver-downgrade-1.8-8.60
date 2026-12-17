@@ -4,6 +4,7 @@
 #include "../map.h"
 #include "../performance_metrics.h"
 #include "../tile.h"
+#include "../tools.h"
 #include "test_support.h"
 
 #include <limits>
@@ -291,6 +292,106 @@ TEST_CASE(pathfinding_map_walk_cost_keeps_generic_semantics)
 	CHECK(AStarNodes::GetMapWalkCost(node, Position{802, 802, 7}) == MAP_DIAGONALWALKCOST);
 	CHECK(AStarNodes::GetMapWalkCost(node, Position{802, 801, 7}) == MAP_NORMALWALKCOST);
 	CHECK(AStarNodes::GetMapWalkCost(node, Position{800, 802, 7}) == MAP_NORMALWALKCOST);
+}
+
+namespace {
+
+FindPathParams meleePathParams(bool fullPathSearch, bool allowDiagonal)
+{
+	FindPathParams params;
+	params.fullPathSearch = fullPathSearch;
+	params.allowDiagonal = allowDiagonal;
+	params.clearSight = false;
+	params.maxSearchDist = 12;
+	params.minTargetDist = 1;
+	params.maxTargetDist = 1;
+	return params;
+}
+
+BlockedPositions ringAround(const Position& center)
+{
+	BlockedPositions ring;
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			if (dx != 0 || dy != 0) {
+				ring.emplace(center.x + dx, center.y + dy);
+			}
+		}
+	}
+	return ring;
+}
+
+} // namespace
+
+// Every tile around the target is taken (the target is surrounded): no melee
+// search can succeed, and it fails without opening a single A* node.
+TEST_CASE(pathfinding_fails_without_searching_when_every_melee_goal_is_blocked)
+{
+	PathMetricsFixture metrics;
+	const Position target{905, 900, 7};
+	Map map;
+	addGrid(map, 890, 920, 890, 910, ringAround(target));
+
+	for (const bool fullPathSearch : {true, false}) {
+		for (const bool allowDiagonal : {true, false}) {
+			const uint64_t nodesBefore = g_performanceMetrics.getPathNodesVisited();
+			const uint64_t tilesBefore = g_performanceMetrics.getPathTilesRead();
+			std::vector<Direction> directions;
+			CHECK(!findPath(map, Position{898, 900, 7}, target, meleePathParams(fullPathSearch, allowDiagonal),
+			                directions));
+			CHECK(directions.empty());
+			CHECK(g_performanceMetrics.getPathNodesVisited() == nodesBefore);
+			CHECK(g_performanceMetrics.getPathTilesRead() - tilesBefore <= 8);
+		}
+	}
+}
+
+// One free tile around the target, in each of the 8 places: the search still
+// finds it and the path ends on it.
+TEST_CASE(pathfinding_reaches_the_only_free_melee_goal)
+{
+	const Position target{905, 900, 7};
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			if (dx == 0 && dy == 0) {
+				continue;
+			}
+			const Position freeGoal{static_cast<uint16_t>(target.x + dx), static_cast<uint16_t>(target.y + dy), 7};
+			BlockedPositions blocked = ringAround(target);
+			blocked.erase({freeGoal.x, freeGoal.y});
+			Map map;
+			addGrid(map, 890, 920, 890, 910, blocked);
+
+			for (const bool allowDiagonal : {true, false}) {
+				const Position start{898, 900, 7};
+				std::vector<Direction> directions;
+				CHECK(findPath(map, start, target, meleePathParams(true, allowDiagonal), directions));
+				Position end = start;
+				for (auto it = directions.rbegin(); it != directions.rend(); ++it) {
+					end = getNextPosition(*it, end);
+				}
+				CHECK(end == freeGoal);
+			}
+		}
+	}
+}
+
+// Already next to a surrounded target: the only goal is the start tile, which
+// is reported as reached with an empty path.
+TEST_CASE(pathfinding_succeeds_in_place_next_to_a_surrounded_target)
+{
+	const Position target{905, 900, 7};
+	const Position start{904, 900, 7};
+	BlockedPositions blocked = ringAround(target);
+	blocked.erase({start.x, start.y});
+	Map map;
+	addGrid(map, 890, 920, 890, 910, blocked);
+
+	for (const bool fullPathSearch : {true, false}) {
+		std::vector<Direction> directions;
+		CHECK(findPath(map, start, target, meleePathParams(fullPathSearch, true), directions));
+		CHECK(directions.empty());
+	}
 }
 
 TFS_TEST_MAIN()
