@@ -749,7 +749,12 @@ bool Monster::addFriend(Creature* creature)
 		return false;
 	}
 
-	return friendList.insert(std::move(weakRef)).second;
+	const bool inserted = friendList.insert(std::move(weakRef)).second;
+	// Friends are not revalidated on moves (see pruneInvalidTargetState). Prune
+	// here once the set has doubled since the last pass, so stale entries stay
+	// bounded however the monster moves or stands still.
+	pruneFriendsIfGrown();
+	return inserted;
 }
 
 bool Monster::setType(const std::shared_ptr<MonsterType>& newType, bool restoreHealth)
@@ -910,8 +915,8 @@ bool Monster::pruneInvalidTargetState()
 	// only exposed to Lua (getFriendList validates on read), and idle status
 	// depends on targets and conditions only. The per-move paths used to revalidate
 	// every friend (every non-summon monster in view) on every move in view, the top
-	// dispatcher hotspot with crowded spawns. Full refreshes (updateTargetList) and
-	// an amortized pass on self-move keep the set bounded.
+	// dispatcher hotspot with crowded spawns. An amortized pass in addFriend keeps
+	// the set bounded (at most twice its valid size).
 	const bool metricsEnabled = g_performanceMetrics.isEnabled();
 	if (metricsEnabled) {
 		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::PruneCalls);
@@ -962,7 +967,6 @@ bool Monster::pruneInvalidTargetState()
 
 void Monster::updateTargetList()
 {
-	pruneInvalidFriends();
 	pruneInvalidTargetState();
 
 	SpectatorVec spectators;
@@ -982,7 +986,6 @@ void Monster::updateTargetList()
 void Monster::updateTargetListAfterMovement(const Position& oldPosition, const Position& newPosition)
 {
 	bool changed = pruneInvalidTargetState();
-	changed = pruneFriendsIfGrown() || changed;
 	const size_t targetCount = targetList.size();
 	const size_t friendCount = friendList.size();
 	SpectatorVec spectators;
