@@ -36,8 +36,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <latch>
 #include <thread>
 
@@ -58,7 +60,17 @@ struct TaskReactorTestAccess
 	}
 };
 
+struct SaveManagerTestAccess
+{
+	// The save cycle's per-player save (saveAll): ordered, not required to be durable now.
+	static bool orderedSave(Player& player) { return g_saveManager.schedulePlayerFlush(&player); }
+	static void preserveVolatile(std::string_view reason) { g_saveManager.preserveVolatileSnapshots(reason); }
+};
+
 namespace {
+
+bool orderedSave(Player& player) { return SaveManagerTestAccess::orderedSave(player); }
+bool noWaitUnsupported = false;
 
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
@@ -71,10 +83,13 @@ constexpr uint32_t PLAYER_DURABLE = 930014;
 constexpr uint32_t PLAYER_CRASH = 930015;
 constexpr uint32_t PLAYER_SHUTDOWN = 930016;
 constexpr uint32_t PLAYER_WAL_FAIL = 930017;
+constexpr uint32_t PLAYER_GAP = 930018;
+constexpr uint32_t PLAYER_VOLATILE = 930019;
 constexpr uint32_t MASS_FIRST = 930100;
 constexpr uint32_t MASS_COUNT = 40;
 constexpr uint32_t STORAGE_KEY = 47101;
 constexpr int LOCK_WAIT_TIMEOUT_SECONDS = 2;
+constexpr int WORKER_LOCK_WAIT_SECONDS = 30;
 constexpr int WORKERS = 2;
 // Half the lock wait the dispatcher used to sit through (2 s here, 50 s by
 // default): a lock wait always exceeds it. A tighter budget measures disk speed
@@ -188,13 +203,16 @@ public:
 	~Connection() { mysql_close(handle); }
 	Connection(const Connection&) = delete;
 	Connection& operator=(const Connection&) = delete;
-	void run(const std::string& query)
+	void run(const std::string& query) { CHECK(tryRun(query)); }
+	bool tryRun(const std::string& query)
 	{
-		CHECK(mysql_query(handle, query.c_str()) == 0);
+		const bool ok = mysql_query(handle, query.c_str()) == 0;
 		if (MYSQL_RES* result = mysql_store_result(handle)) {
 			mysql_free_result(result);
 		}
+		return ok;
 	}
+	unsigned int lastErrno() { return mysql_errno(handle); }
 
 private:
 	MYSQL* handle = nullptr;
@@ -244,6 +262,50 @@ private:
 	Connection connection;
 	bool released = false;
 };
+
+// True once some other session holds this player's `players` row: a NOWAIT
+// locking read from a fresh session is refused (MySQL 3572, MariaDB 1205).
+bool playersRowLockedElsewhere(Connection& probe, uint32_t guid)
+{
+	probe.run("START TRANSACTION");
+	const bool free = probe.tryRun(fmt::format("SELECT `id` FROM `players` WHERE `id`={} FOR UPDATE NOWAIT", guid));
+	const unsigned int error = free ? 0 : probe.lastErrno();
+	probe.run("ROLLBACK");
+	return error == 3572 || error == 1205;
+}
+
+// Polls until the player's own flush holds its `players` row, instead of
+// sleeping a fixed time and hoping the worker got there.
+bool waitForFlushHoldingRow(uint32_t guid, milliseconds limit)
+{
+	Connection probe;
+	const auto deadline = Clock::now() + limit;
+	while (Clock::now() < deadline) {
+		if (playersRowLockedElsewhere(probe, guid)) {
+			return true;
+		}
+		std::this_thread::sleep_for(milliseconds(5));
+	}
+	return false;
+}
+
+// Sets innodb_lock_wait_timeout on every worker's own session (one task per worker).
+void setWorkerLockWait(int seconds)
+{
+	const std::string query = fmt::format("SET SESSION innodb_lock_wait_timeout={}", seconds);
+	std::latch everyWorker(WORKERS);
+	std::vector<std::future<bool>> sessions;
+	for (int i = 0; i < WORKERS; ++i) {
+		sessions.push_back(g_threadPool.submit_task([&] {
+			const bool ok = Database::getInstance().executeQuery(query);
+			everyWorker.arrive_and_wait();
+			return ok;
+		}));
+	}
+	for (auto& session : sessions) {
+		CHECK(session.get());
+	}
+}
 
 // Holds every save worker until opened.
 class WorkerGate
@@ -400,7 +462,7 @@ void seedCharacters()
 	execSql(fmt::format("INSERT IGNORE INTO `accounts` (`id`, `name`, `password`) VALUES ({}, 'walblock_acc', 'x')",
 	                    ACCOUNT_ID));
 	std::vector<uint32_t> guids{PLAYER_ROW_LOCK, PLAYER_OTHER,    PLAYER_SELF,    PLAYER_DURABLE,
-	                            PLAYER_CRASH,    PLAYER_SHUTDOWN, PLAYER_WAL_FAIL};
+	                            PLAYER_CRASH,    PLAYER_SHUTDOWN, PLAYER_WAL_FAIL, PLAYER_GAP, PLAYER_VOLATILE};
 	for (uint32_t i = 0; i < MASS_COUNT; ++i) {
 		guids.push_back(MASS_FIRST + i);
 	}
@@ -447,19 +509,17 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 	    fmt::format("SET SESSION innodb_lock_wait_timeout={}", LOCK_WAIT_TIMEOUT_SECONDS);
 	execSql(shortLockWait);
 	dispatch([&] { execSql(shortLockWait); });
-	{
-		std::latch everyWorker(WORKERS);
-		std::vector<std::future<bool>> sessions;
-		for (int i = 0; i < WORKERS; ++i) {
-			sessions.push_back(g_threadPool.submit_task([&] {
-				const bool ok = Database::getInstance().executeQuery(shortLockWait);
-				everyWorker.arrive_and_wait(); // one task per worker
-				return ok;
-			}));
-		}
-		for (auto& session : sessions) {
-			CHECK(session.get());
-		}
+	// The workers wait long enough that no scenario's worker gives up while the
+	// test still holds a lock on purpose (scenario 7 shortens it again).
+	setWorkerLockWait(WORKER_LOCK_WAIT_SECONDS);
+
+	bool noWait = false;
+	dispatch([&] { noWait = Database::getInstance().executeQuery("SELECT `id` FROM `players` WHERE 1=0 FOR UPDATE NOWAIT"); });
+	if (!noWait) {
+		// Without NOWAIT (MySQL < 8.0.1, MariaDB < 10.3) the save waits for locks, as before.
+		std::cout << "[SKIP] the database server does not support FOR UPDATE NOWAIT\n";
+		noWaitUnsupported = true;
+		return;
 	}
 
 	// 1. Another transaction holds the player's `players` row (the original
@@ -471,12 +531,29 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		auto other = makeOnlinePlayer(PLAYER_OTHER);
 		PersistedState expected, otherExpected;
 		auto lock = std::make_unique<RowLockHolder>(PLAYER_ROW_LOCK);
+#ifdef TFS_SAVE_MANAGER_NOWAIT
+		// savePlayer() promises a durable WAL: with the row locked it refuses at
+		// once, writes and queues nothing, and does not quarantine.
+		SaveManager::DurableSaveResult durable{};
+		const double durableMs = timedDispatch([&] {
+			mutate(*online, 1);
+			durable = g_saveManager.savePlayerDurable(online.get());
+		});
+		report("savePlayer (durable), row locked by another transaction", durableMs);
+		CHECK(durable == SaveManager::DurableSaveResult::Busy);
+		CHECK(durableMs < DISPATCHER_BUDGET.count());
+		CHECK(!g_saveManager.hasPendingPlayerSave(PLAYER_ROW_LOCK));
+		CHECK(walRows(PLAYER_ROW_LOCK) == 0);
+		dispatch([&] { CHECK(!g_saveManager.canSaveDurableNow(PLAYER_ROW_LOCK)); });
+		dispatch([&] { CHECK(g_saveManager.canSaveDurableNow(PLAYER_OTHER)); });
+#endif
+		// The save cycle's save is ordered: queued now, written by a worker.
 		bool queued = false;
 		const double saveMs = timedDispatch([&] {
 			expected = mutate(*online, 1);
-			queued = g_saveManager.savePlayer(online.get());
+			queued = orderedSave(*online);
 		});
-		report("savePlayer, row locked by another transaction", saveMs);
+		report("save cycle save, row locked by another transaction", saveMs);
 		CHECK(queued);
 		CHECK(saveMs < DISPATCHER_BUDGET.count());
 		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_ROW_LOCK));
@@ -487,9 +564,10 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 
 		const double otherMs = timedDispatch([&] {
 			otherExpected = mutate(*other, 2);
-			CHECK(g_saveManager.savePlayer(other.get()));
+			CHECK(g_saveManager.savePlayer(other.get())); // durable: its WAL is written now
 		});
 		report("savePlayer of another player meanwhile", otherMs);
+		CHECK(walRows(PLAYER_OTHER) > 0 || flushed(PLAYER_OTHER));
 		CHECK(otherMs < DISPATCHER_BUDGET.count());
 		CHECK(pumpUntil([] { return flushed(PLAYER_OTHER); }, milliseconds(5000)));
 		CHECK(sameState(otherExpected, loadAsNewSession(PLAYER_OTHER)));
@@ -514,22 +592,32 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		                STORAGE_KEY));
 		dispatch([&] {
 			mutate(*online, 3);
-			CHECK(g_saveManager.savePlayer(online.get()));
+			CHECK(orderedSave(*online));
 		});
-		// The worker has updated `players` and now waits for the storage row.
-		std::this_thread::sleep_for(milliseconds(300));
+		// The worker has updated `players` and now waits for the storage row:
+		// proven by polling, from another session, until that row is locked.
+		CHECK(waitForFlushHoldingRow(PLAYER_SELF, milliseconds(10000)));
 		CHECK(!flushed(PLAYER_SELF));
 
 		bool queued = false;
 		const double coalescedMs = timedDispatch([&] {
 			expected = mutate(*online, 4);
-			queued = g_saveManager.savePlayer(online.get());
+			queued = orderedSave(*online);
 		});
-		report("savePlayer behind the in-flight flush", coalescedMs);
+		report("save cycle save behind the in-flight flush", coalescedMs);
 		CHECK(queued);
 		CHECK(coalescedMs < DISPATCHER_BUDGET.count());
 
 #ifdef TFS_SAVE_MANAGER_NOWAIT
+		// savePlayer() (Supply Stash, Forge, Daily Reward) needs a durable WAL:
+		// refused at once, nothing quarantined, the queued state untouched.
+		SaveManager::DurableSaveResult stash{};
+		const double stashMs = timedDispatch([&] { stash = g_saveManager.savePlayerDurable(online.get()); });
+		report("savePlayer (durable) behind the in-flight flush", stashMs);
+		CHECK(stash == SaveManager::DurableSaveResult::Busy);
+		CHECK(stashMs < DISPATCHER_BUDGET.count());
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_SELF));
+
 		// player:save() needs the WAL durable now: it reports failure at once
 		// (nothing written, nothing quarantined) instead of waiting.
 		SaveManager::SyncSaveResult durable{};
@@ -619,7 +707,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		const double freeMs = timedDispatch([&] {
 			for (uint32_t i = 0; i < MASS_COUNT; ++i) {
 				mutate(*players[i], 100 + i);
-				CHECK(g_saveManager.savePlayer(players[i].get()));
+				CHECK(orderedSave(*players[i]));
 			}
 		});
 		CHECK(pumpUntil([&] {
@@ -642,7 +730,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 			for (uint32_t i = 0; i < MASS_COUNT; ++i) {
 				expected[i] = mutate(*players[i], 200 + i);
 				const auto saveStart = std::chrono::steady_clock::now();
-				CHECK(g_saveManager.savePlayer(players[i].get()));
+				CHECK(orderedSave(*players[i]));
 				slowestMs = std::max(slowestMs, std::chrono::duration<double, std::milli>(
 				                                    std::chrono::steady_clock::now() - saveStart).count());
 			}
@@ -678,7 +766,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		auto lock = std::make_unique<RowLockHolder>(PLAYER_SHUTDOWN);
 		dispatch([&] {
 			expected = mutate(*online, 8);
-			CHECK(g_saveManager.savePlayer(online.get()));
+			CHECK(orderedSave(*online));
 		});
 		auto releaser = lock->releaseAfter(milliseconds(800));
 		bool drained = false;
@@ -705,7 +793,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		WorkerGate workers; // the "crashed" process never runs its save
 		const double saveMs = timedDispatch([&] {
 			expected = mutate(*online, 9);
-			CHECK(g_saveManager.savePlayer(online.get()));
+			CHECK(orderedSave(*online));
 		});
 		CHECK(saveMs < DISPATCHER_BUDGET.count());
 		CHECK(walRows(PLAYER_CRASH) == 0);
@@ -727,6 +815,7 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 	//    quarantined, login is refused and the snapshot is kept on disk.
 	{
 		std::cout << "[wal-blocking] deferred WAL write fails\n";
+		setWorkerLockWait(LOCK_WAIT_TIMEOUT_SECONDS);
 		auto online = makeOnlinePlayer(PLAYER_WAL_FAIL);
 		const PersistedState before = loadAsNewSession(PLAYER_WAL_FAIL);
 		const auto emergency = std::filesystem::path("data/save-quarantine") / fmt::format("{}.sql", PLAYER_WAL_FAIL);
@@ -735,18 +824,88 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		BarrierProbe relogin;
 		const double saveMs = timedDispatch([&] {
 			mutate(*online, 10);
-			CHECK(g_saveManager.savePlayer(online.get()));
+			CHECK(orderedSave(*online));
 			relogin.attach(PLAYER_WAL_FAIL);
 		});
 		CHECK(saveMs < DISPATCHER_BUDGET.count());
+		// A newer save waits behind it in RAM (no WAL yet). When the worker's WAL
+		// write fails, that successor must not be dispatched past the failure, and
+		// it is the snapshot kept on disk: it is the newest state.
+		std::string newestBankBalance;
+		dispatch([&] {
+			mutate(*online, 11);
+			newestBankBalance = std::to_string(online->getBankBalance());
+			CHECK(orderedSave(*online));
+		});
 		const auto retries = milliseconds(1000 * (LOCK_WAIT_TIMEOUT_SECONDS * DBTransaction::TRANSACTION_MAX_ATTEMPTS + 10));
 		CHECK(pumpUntil([&] { return relogin.fired.load(); }, retries));
 		CHECK(!relogin.drained.load());
 		CHECK(g_saveManager.hasFailedRecovery(PLAYER_WAL_FAIL));
+		CHECK(!g_saveManager.hasPendingPlayerSave(PLAYER_WAL_FAIL));
 		CHECK(std::filesystem::exists(emergency));
+		{
+			std::ifstream file(emergency, std::ios::binary);
+			const std::string sql{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+			CHECK(sql.find(newestBankBalance) != std::string::npos); // 60011, the older one has 60010
+		}
 		lock->release();
 		CHECK(walRows(PLAYER_WAL_FAIL) == 0);
 		CHECK(sameState(before, loadAsNewSession(PLAYER_WAL_FAIL)));
+		std::error_code ignored;
+		std::filesystem::remove(emergency, ignored);
+		std::filesystem::remove(emergency.parent_path(), ignored); // only if empty
+	}
+
+	// 8. Another client holds a gap lock on the WAL table (a REPEATABLE READ range
+	//    read). No NOWAIT probe can see it: the WAL insert's wait is capped at the
+	//    server's 1 s minimum, then the write moves to a worker.
+	{
+		std::cout << "[wal-blocking] gap lock on the WAL table\n";
+		setWorkerLockWait(WORKER_LOCK_WAIT_SECONDS);
+		auto online = makeOnlinePlayer(PLAYER_GAP);
+		PersistedState expected;
+		auto gap = std::make_unique<RowLockHolder>(fmt::format(
+		    "SELECT * FROM `player_save_async_pending` WHERE `guid` BETWEEN {} AND {} FOR UPDATE", PLAYER_GAP, PLAYER_GAP));
+		bool queued = false;
+		const double saveMs = timedDispatch([&] {
+			expected = mutate(*online, 14);
+			queued = orderedSave(*online);
+		});
+		report("save cycle save, WAL gap locked by another client", saveMs);
+		CHECK(queued);
+		CHECK(saveMs < 1500.0); // the capped wait (1 s), never the session's lock wait timeout
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_GAP));
+		gap->release();
+		CHECK(pumpUntil([] { return flushed(PLAYER_GAP); }, milliseconds(10000)));
+		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_GAP));
+		CHECK(sameState(expected, loadAsNewSession(PLAYER_GAP)));
+	}
+
+	// 9. Shutdown gives up (drain timeout): an accepted save still waiting in RAM
+	//    behind the active flush is written to disk, never silently lost.
+	{
+		std::cout << "[wal-blocking] shutdown timeout keeps RAM-only saves\n";
+		auto online = makeOnlinePlayer(PLAYER_VOLATILE);
+		const auto emergency = std::filesystem::path("data/save-quarantine") / fmt::format("{}.sql", PLAYER_VOLATILE);
+		std::filesystem::remove(emergency);
+		{
+			WorkerGate workers; // the active flush cannot finish before the "timeout"
+			dispatch([&] {
+				mutate(*online, 15);
+				CHECK(orderedSave(*online));
+				mutate(*online, 16);
+				CHECK(orderedSave(*online)); // waits in RAM behind the active flush
+				SaveManagerTestAccess::preserveVolatile("test-shutdown-timeout");
+			});
+			CHECK(g_saveManager.hasFailedRecovery(PLAYER_VOLATILE));
+			CHECK(std::filesystem::exists(emergency));
+			std::ifstream file(emergency, std::ios::binary);
+			const std::string sql{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+			CHECK(sql.find(std::to_string(online->getBankBalance())) != std::string::npos);
+		}
+		// The active flush completes later: the same snapshot is not reported as lost.
+		CHECK(pumpUntil([] { return flushed(PLAYER_VOLATILE); }, milliseconds(10000)));
+		CHECK(std::filesystem::exists(emergency));
 		std::error_code ignored;
 		std::filesystem::remove(emergency, ignored);
 		std::filesystem::remove(emergency.parent_path(), ignored); // only if empty
@@ -760,5 +919,6 @@ int main()
 		std::cout << "[SKIP] TFS_TEST_DB_NAME is required for the real MySQL dispatcher blocking tests\n";
 		return 77;
 	}
-	return tfs::tests::run();
+	const int result = tfs::tests::run();
+	return noWaitUnsupported && result == 0 ? 77 : result;
 }
