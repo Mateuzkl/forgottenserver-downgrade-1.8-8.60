@@ -118,6 +118,17 @@ O tempo do drain no cenário 5 (≈1,1 s além da liberação) não foi investig
 - Apenas MySQL 8.0 foi usado nesta rodada; MariaDB (onde NOWAIT retorna 1205) não foi executado.
 - Benchmarks de CPU/RSS do servidor completo, p50/p95/p99 do Dispatcher em produção e throughput de saves com clientes reais **não foram medidos**. Medir exige carga representativa, que não existe nesta infraestrutura.
 
+### 5.2 Revalidação após rebase sobre `main` `e12b5461` (#360)
+
+- **O problema ainda existe na `main` atual.** O mesmo teste, compilado sobre `e12b5461` sem a correção, falhou no primeiro cenário: `savePlayer` com a linha travada ficou **2003 ms** no Dispatcher (lock wait de 2 s do teste) e o save foi recusado.
+- Com a correção: suíte sem banco 79/79 (6 testes de DB pulados, não contados), e os 6 testes de DB passaram contra MySQL 8.0.46 descartável.
+- **O teste era instável, e foi corrigido.** Em 10 repetições ele falhou 2 vezes: (a) a comparação do total de 40 saves com lock × sem lock, e (b) um save de outro jogador que levou 418 ms, contra um limite de 250 ms. Para separar lock de disco, o teste foi repetido 20 vezes com `innodb_flush_log_at_trx_commit=2` e sem binlog: 20/20 passaram, com o save de outro jogador em p50 1,5 ms / máx 2,2 ms e o save mais lento dos 40 em máx 10 ms. Uma espera de lock não depende de fsync, então os picos eram latência de commit do disco virtual do WSL2. Mudanças no teste: o limite passou a ser metade do lock wait (uma espera de lock sempre o excede), e o cenário 4 agora mede cada save individualmente em vez de comparar totais.
+- Depois disso, os 6 testes de DB rodaram **10 vezes seguidas com fsync ligado**: 60/60 passaram. Medido no Dispatcher: save com a linha travada p50 1,03 ms / máx 1,17 ms; save de outro jogador p50 6,4 ms / máx 11,4 ms; save mais lento dos 40 com lock, máx 57,6 ms.
+
+### 5.3 Achado: o commit do WAL faz fsync no Dispatcher, um por jogador
+
+Isso já existia na `main` e a correção não altera. Cada `schedulePlayerFlush` abre e confirma a sua própria transação do WAL no Dispatcher, então `saveAll` executa um fsync por jogador online. Medido neste ambiente (WSL2, MySQL 8 padrão), para 40 saves sem lock: **~300 ms** de Dispatcher com fsync, contra **p50 54 ms** sem fsync. Isso dá cerca de 6 ms de fsync por jogador, com picos de centenas de ms. A escala para centenas de jogadores é **extrapolação, não medição**; em disco NVMe de produção o custo por fsync é menor e precisa ser medido lá. Proposta, num PR separado: agrupar o WAL do ciclo numa única transação, com `SAVEPOINT` por jogador para manter o NOWAIT individual.
+
 ## 6. Outros caminhos síncronos de banco na game thread (inventário)
 
 No InnoDB, um `SELECT` comum (leitura consistente) **não espera lock de linha**. Esses caminhos dependem só da latência do banco. Quem pode congelar o Dispatcher por lock são escritas e leituras com lock (`FOR UPDATE`).
