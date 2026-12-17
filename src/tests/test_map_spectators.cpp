@@ -8,6 +8,9 @@
 #include "protocolgame_audit_support.h"
 #include "test_support.h"
 
+#include <random>
+#include <set>
+
 namespace {
 
 class TestCreature : public Creature
@@ -223,6 +226,94 @@ TEST_CASE(surface_event_queries_preserve_instance_filter_and_live_removal)
 	map.getSpectators(spectators, event, true, true);
 	CHECK(!contains(spectators, viewer.get()));
 	removeCreature(map, otherInstance);
+}
+
+// A move asks for the spectators of both ends. getMoveSpectators answers an
+// adjacent same-floor step with one scan; it must return exactly the union of
+// getSpectators(oldPos, true) and getSpectators(newPos, true): every creature
+// once, partitioned by type. Creatures of every type are scattered on every
+// floor around centers on the surface, at the 5/6/7/8 floor edges and deep
+// underground, next to leaf boundaries (FLOOR_SIZE) and in both leaf halves.
+TEST_CASE(move_spectators_equal_the_union_of_both_end_queries)
+{
+	Map map;
+	std::mt19937 rng(20261217);
+	std::vector<std::shared_ptr<Creature>> creatures;
+	const std::vector<Position> centers = {{1000, 1000, 7}, {1000, 1000, 6}, {1000, 1000, 5}, {1000, 1000, 0},
+	                                       {1000, 1000, 8}, {1000, 1000, 9}, {1000, 1000, 15}, {1007, 1007, 7},
+	                                       {1008, 1008, 7}, {1003, 1012, 10}};
+	std::uniform_int_distribution<int> offset(-20, 20);
+	std::uniform_int_distribution<int> floor(0, MAP_MAX_LAYERS - 1);
+	std::uniform_int_distribution<int> kind(0, 2);
+	for (int i = 0; i < 2500; ++i) {
+		std::shared_ptr<Creature> creature;
+		switch (kind(rng)) {
+			case 0:
+				creature = std::make_shared<TestPlayer>();
+				break;
+			case 1:
+				creature = std::make_shared<TestMonster>();
+				break;
+			default:
+				creature = std::make_shared<TestNpc>();
+				break;
+		}
+		addCreature(map,
+		            Position{static_cast<uint16_t>(1004 + offset(rng)), static_cast<uint16_t>(1004 + offset(rng)),
+		                     static_cast<uint8_t>(floor(rng))},
+		            creature);
+		creatures.push_back(std::move(creature));
+	}
+
+	const auto asSet = [](const SpectatorVec& spectators) {
+		std::set<const Creature*> set;
+		for (const auto& spectator : spectators) {
+			set.insert(spectator.get());
+		}
+		return set;
+	};
+
+	size_t checkedMoves = 0;
+	for (const Position& oldPos : centers) {
+		for (int dz : {0, -1, 1}) {
+			for (int dy = -1; dy <= 1; ++dy) {
+				for (int dx = -1; dx <= 1; ++dx) {
+					const int z = oldPos.z + dz;
+					if (z < 0 || z >= MAP_MAX_LAYERS) {
+						continue;
+					}
+					for (int far : {1, 4}) { // far: a teleport, which takes the two-query path
+						const Position newPos{static_cast<uint16_t>(oldPos.x + dx * far),
+						                      static_cast<uint16_t>(oldPos.y + dy * far), static_cast<uint8_t>(z)};
+						SpectatorVec expected, newPosSpectators;
+						map.getSpectators(expected, oldPos, true);
+						map.getSpectators(newPosSpectators, newPos, true);
+						expected.addSpectators(newPosSpectators);
+
+						SpectatorVec actual;
+						map.getMoveSpectators(actual, oldPos, newPos);
+						const auto actualSet = asSet(actual);
+						CHECK(actualSet == asSet(expected));
+						CHECK(actualSet.size() == actual.size());
+						CHECK(actual.players().size() + actual.monsters().size() + actual.npcs().size() ==
+						      actual.size());
+						for (const auto& player : actual.players()) {
+							CHECK(player->getPlayer() != nullptr);
+						}
+						for (const auto& monster : actual.monsters()) {
+							CHECK(monster->getMonster() != nullptr);
+						}
+						++checkedMoves;
+					}
+				}
+			}
+		}
+	}
+	CHECK(checkedMoves > 400);
+
+	for (const auto& creature : creatures) {
+		removeCreature(map, creature);
+	}
 }
 
 TFS_TEST_MAIN()
