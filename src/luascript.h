@@ -204,6 +204,13 @@ struct LuaTimerEventDesc
 	int32_t scriptId = -1;
 	int32_t function = -1;
 	std::vector<int32_t> parameters;
+	// Parallel to `parameters`: the creature ID a creature argument had when
+	// addEvent ran (unsafe-script conversion), nullopt when none was captured.
+	// A captured 0 (a creature not yet placed, e.g. in Monster:onSpawn) is kept
+	// as 0 and resolves to nil, as before. Owned by the timer, so no Lua code
+	// can change which creature the callback receives; the argument's userdata
+	// may be shared with other holders.
+	std::vector<std::optional<uint32_t>> creatureIds;
 	uint32_t eventId = 0;
 	uint32_t effectSourceId = 0;
 	std::string origin;
@@ -795,6 +802,41 @@ CreatureLifetimeToken* getCreatureLifetimeToken(lua_State* L, int32_t arg);
 // happened to share an address.
 bool isSameCreatureIdentity(lua_State* L, int32_t argA, int32_t argB);
 
+// Experimental creature userdata cache (per lua_State).
+//
+// A registry table with weak values maps creature ID -> the creature's
+// userdata, so pushing the same live creature again reuses its userdata
+// instead of allocating a new one (and its lifetime token). A cached entry is
+// reused only if its lifetime token is unexpired AND names the object being
+// pushed (same live address), so neither address reuse nor an ID collision can
+// hand out another creature's userdata. Entries are added only once the
+// userdata carries its creature's canonical metatable, and a reused userdata's
+// metatable is never changed afterwards. Weak values: the cache never keeps a
+// userdata (or creature) alive; an entry disappears when its userdata is
+// collected, before its finalizer runs.
+#define TFS_HAS_CREATURE_USERDATA_CACHE 1
+
+struct CreatureUserdataCacheStats
+{
+	uint64_t hits = 0;
+	uint64_t misses = 0;
+	uint64_t stale = 0;   // an entry existed but was dead or invalidated
+	uint64_t inserts = 0;
+};
+
+CreatureUserdataCacheStats getCreatureUserdataCacheStats();
+void resetCreatureUserdataCacheStats();
+void setCreatureUserdataCacheEnabled(bool enabled);
+bool isCreatureUserdataCacheEnabled();
+// Counters are only updated while enabled (default off).
+void setCreatureUserdataCacheStatsEnabled(bool enabled);
+bool isCreatureUserdataCacheStatsEnabled();
+// Pushes the cached userdata for this creature and returns true, or pushes
+// nothing and returns false.
+bool pushCachedCreatureUserdata(lua_State* L, const Creature* creature);
+// Diagnostics/tests: pushes this state's cache table (creating it if needed).
+void pushCreatureUserdataCacheTable(lua_State* L);
+
 // Get
 LuaVariant getVariant(lua_State* L, int32_t arg);
 
@@ -967,6 +1009,16 @@ inline std::unique_ptr<T> releaseOwnedUserdataPtr(lua_State* L, int32_t arg)
 }
 
 Creature* getValidatedCreatureUserdata(lua_State* L, int32_t arg);
+// Replaces the creature argument at the top of the stack before a timer
+// callback runs: by the creature now holding scheduledCreatureId when one was
+// captured (nil if none, ID 0 included), else by the argument itself if it is
+// still valid; nil otherwise.
+void resolveTimerCreatureArgument(lua_State* L, std::optional<uint32_t> scheduledCreatureId);
+// Replaces any timer argument at the top of the stack before the callback
+// runs. With a recorded creature ID it resolves the creature from that ID
+// only, without looking at the argument's metatable; otherwise it validates
+// creature and item arguments by their metatable type.
+void resolveTimerArgument(lua_State* L, std::optional<uint32_t> scheduledCreatureId);
 Tile* getValidatedTileUserdata(lua_State* L, int32_t arg);
 
 template <class T>
@@ -1175,6 +1227,12 @@ inline void pushUserdata(lua_State* L, T* value, int nuvalue = 1)
 	if constexpr (std::is_base_of_v<Creature, RawT> || std::is_base_of_v<Tile, RawT>) {
 		if (uservalueCount < 2) {
 			uservalueCount = 2;
+		}
+	}
+
+	if constexpr (std::is_base_of_v<Creature, RawT>) {
+		if (pushCachedCreatureUserdata(L, value)) {
+			return;
 		}
 	}
 

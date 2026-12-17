@@ -520,6 +520,12 @@ staminaTrainerGain = 1
 -- Scripts
 -- warnUnsafeScripts and convertUnsafeScripts have been removed.
 -- The server always enforces safe Lua behavior (hardcoded).
+-- EXPERIMENTAL: luaCreatureUserdataCache reuses one Lua userdata per live
+-- creature instead of allocating one per callback. Read at startup only.
+-- luaCreatureUserdataCacheStats counts hits/misses/stale/inserts and logs
+-- one summary line at shutdown. Both default to false.
+luaCreatureUserdataCache = false
+luaCreatureUserdataCacheStats = false
 
 -- Startup
 -- NOTE: defaultPriority only works on Windows and sets process

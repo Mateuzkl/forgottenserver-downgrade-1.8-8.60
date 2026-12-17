@@ -955,6 +955,11 @@ int luaCreatureRemove(lua_State* L)
 		g_game.removeCreature(creature);
 	}
 
+	// Always invalidate, as before the cache: a removal can be deferred (e.g.
+	// kickPlayer while the player's persistence is quarantined), and the
+	// handle must not keep working meanwhile. With the userdata cache this
+	// handle may be shared; a nulled entry is stale, so the next push of a
+	// creature that did not leave gets a fresh handle.
 	*creaturePtr = nullptr;
 	pushBoolean(L, true);
 	return 1;

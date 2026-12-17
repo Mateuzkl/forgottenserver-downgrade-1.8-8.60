@@ -9224,6 +9224,17 @@ void shutdownWatchdogBeat() noexcept { g_shutdownHeartbeatMs.store(shutdownWatch
 void Game::shutdown()
 {
 	LOG_INFO(">> Shutting down...");
+	if (Lua::isCreatureUserdataCacheStatsEnabled()) {
+		const auto stats = Lua::getCreatureUserdataCacheStats();
+		const std::string summary =
+		    fmt::format(">> Lua creature userdata cache: enabled={} hits={} misses={} stale={} inserts={}",
+		                Lua::isCreatureUserdataCacheEnabled(), stats.hits, stats.misses, stats.stale, stats.inserts);
+		// Explicitly requested counters: written to the console once, past its
+		// level, because a SIGINT/SIGTERM shutdown raises it to CRITICAL first.
+		if (isLoggerInitialized()) {
+			g_logger().writeConsoleBlock([&summary]() { fmt::print("{}\n", summary); });
+		}
+	}
 
 	{
 		auto toRemove = getPlayers();
