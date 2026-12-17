@@ -1014,6 +1014,11 @@ Creature* getValidatedCreatureUserdata(lua_State* L, int32_t arg);
 // captured (nil if none, ID 0 included), else by the argument itself if it is
 // still valid; nil otherwise.
 void resolveTimerCreatureArgument(lua_State* L, std::optional<uint32_t> scheduledCreatureId);
+// Replaces any timer argument at the top of the stack before the callback
+// runs. With a recorded creature ID it resolves the creature from that ID
+// only, without looking at the argument's metatable; otherwise it validates
+// creature and item arguments by their metatable type.
+void resolveTimerArgument(lua_State* L, std::optional<uint32_t> scheduledCreatureId);
 Tile* getValidatedTileUserdata(lua_State* L, int32_t arg);
 
 template <class T>

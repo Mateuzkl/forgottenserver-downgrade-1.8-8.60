@@ -188,6 +188,8 @@ Inspirado no Atlas #406, mas sem as suas propriedades perigosas:
 - Inserção só quando o userdata recebeu a metatable **canônica** da criatura (`Player`/`Monster`/`Npc`). Um userdata compartilhado nunca tem a metatable trocada (`setMetatable`/`setCreatureMetatable` não retipam um userdata que já tem metatable).
 - User values preservados: o token (uv 1) é o mesmo para todos os detentores.
 - `addEvent` **não escreve** no userdata: o ID da criatura agendada (conversão de `convertUnsafeScripts`) fica em `LuaTimerEventDesc::creatureIds`, do próprio timer. Antes ele ia para o uv 2 do argumento; com o cache esse userdata é compartilhado, e outro callback (com a biblioteca `debug`) podia trocar qual criatura o timer receberia. Na execução, `Lua::resolveTimerCreatureArgument` usa só o ID gravado pelo timer (ou, sem ID, o próprio handle validado pelo token) e ignora user values. Testes: `add_event_does_not_write_into_a_shared_creature_userdata` e `timer_argument_is_resolved_from_the_recorded_id_only`.
+- Todo argumento de criatura de `addEvent` recebe um ID gravado (0 se não nomeia criatura viva), e `Lua::resolveTimerArgument` resolve esse argumento **antes** de olhar a metatable. Antes, o `executeTimerEvent` lia a metatable primeiro: com `debug.setmetatable` aplicado antes do disparo, um handle sem metatable passava sem resolução, e um com a metatable de `Item` era lido por `getSharedPtr<Item>` (confusão de tipo). Testes: `timer_argument_with_a_replaced_metatable_is_resolved_from_the_recorded_id` e `timer_argument_without_a_recorded_id_keeps_its_metatable_path`.
+- Uma entrada do cache só tem o ponteiro lido depois que `getCreatureLifetimeToken` prova que é um handle de criatura inteiro (tamanho, serial e token). `debug.getregistry()` alcança a tabela do cache; antes, um userdata menor que um ponteiro colocado ali era lido fora dos limites (ASan: `heap-buffer-overflow`, READ de 8 bytes em `pushCachedCreatureUserdata`). Teste: `foreign_userdata_in_the_cache_table_is_never_read`.
 - Finalizadores inalterados (§2.3), idempotentes.
 - **Desligado por padrão** (ver §5.6). Contadores de hits/misses/stale/inserts opcionais, também desligados por padrão.
 
@@ -376,6 +378,8 @@ Findings dos bots (Sourcery, Greptile, Vortex, CodeRabbit) foram corrigidos com 
 | `b4ea0d81` (ID 0 capturado, log em WARNING): `test_lua_creature_userdata_cache`, `test_lua_creature_identity`, `test_lua_timer_rejection`, `test_lua_item_userdata_lifetime`, `test_market_delivery` | 17/17, 22/22, 6/6, 5/5, 12/12 |
 | `b4ea0d81`, ASan + UBSan + LSan nos testes de cache, identidade e timer | 3/3, **0 relatórios** |
 | `b4ea0d81`, build `full-performance` (LTO) | OK (usado nas execuções B da §5.4) |
+| Ordem de leitura do cache e resolução do timer antes da metatable: suíte completa, `balanced` | **84/84** (testes de DB pulados sem banco); `test_lua_creature_userdata_cache` 20/20 |
+| Idem, **ASan + UBSan + LSan** (`low-memory`): cache, identidade, item, stats gate, timer, market delivery | 6/6, **0 relatórios**. Com a ordem de leitura antiga, o teste novo do cache gera `heap-buffer-overflow` no ASan |
 | Benchmark e teste de carga | §5.3 e §5.4 |
 
 Erros vistos no log do servidor durante o teste de carga, **não relacionados ao #360**: `talkactions/gm/condition.lua:71` usa a variável `promote` (vem do #323, `0ccc642d`, já está na `main`); e um arquivo de quarentena (`data/save-quarantine/920011.sql`) deixado pelos testes de DB na árvore usada para o teste.

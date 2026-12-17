@@ -15,6 +15,7 @@
 #include "../scriptmanager.h"
 #include "test_support.h"
 
+#include <cstring>
 #include <memory>
 #include <new>
 
@@ -479,6 +480,106 @@ TEST_CASE(timer_argument_is_resolved_from_the_recorded_id_only)
 	CHECK(lua_isnil(L, -1));
 	CHECK(lua_gettop(L) == top + 2);
 	lua_settop(L, top);
+}
+
+// debug.setmetatable can remove a pending creature argument's metatable, or
+// give it Item's, before the timer fires. The recorded ID decides alone: the
+// argument is never left unresolved and never read as an item.
+TEST_CASE(timer_argument_with_a_replaced_metatable_is_resolved_from_the_recorded_id)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto scheduled = makeCreature(0x40001023, "Scheduled");
+	RegisteredCreatures registered;
+	registered.add(scheduled);
+
+	pushCreature(L, scheduled.get());
+	luaL_getmetatable(L, "Item");
+	CHECK(lua_istable(L, -1));
+	lua_setmetatable(L, top + 1);
+
+	lua_pushvalue(L, top + 1);
+	Lua::resolveTimerArgument(L, scheduled->getID());
+	CHECK(lua_gettop(L) == top + 2);
+	CHECK(!lua_rawequal(L, top + 1, top + 2));
+	CHECK(Lua::getUserdata<Creature>(L, -1) == scheduled.get());
+	CHECK(metatableName(L, -1) == "Monster");
+	lua_pop(L, 1);
+
+	// Recorded as 0 (no live creature when addEvent ran): nil, item or not.
+	lua_pushvalue(L, top + 1);
+	Lua::resolveTimerArgument(L, 0u);
+	CHECK(lua_gettop(L) == top + 2);
+	CHECK(lua_isnil(L, -1));
+	lua_pop(L, 1);
+
+	// Metatable removed: still resolved, not passed through untouched.
+	lua_pushnil(L);
+	lua_setmetatable(L, top + 1);
+	lua_pushvalue(L, top + 1);
+	Lua::resolveTimerArgument(L, scheduled->getID());
+	CHECK(lua_gettop(L) == top + 2);
+	CHECK(Lua::getUserdata<Creature>(L, -1) == scheduled.get());
+	CHECK(metatableName(L, -1) == "Monster");
+	lua_settop(L, top);
+}
+
+// A non-creature argument still goes by its metatable, and leaves the stack
+// as it found it.
+TEST_CASE(timer_argument_without_a_recorded_id_keeps_its_metatable_path)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	lua_pushinteger(L, 7);
+	Lua::resolveTimerArgument(L, std::nullopt);
+	CHECK(lua_gettop(L) == top + 1);
+	CHECK(lua_tointeger(L, -1) == 7);
+	lua_pop(L, 1);
+
+	auto creature = makeCreature(0x40001024, "Unrecorded");
+	pushCreature(L, creature.get());
+	Lua::resolveTimerArgument(L, std::nullopt);
+	CHECK(lua_gettop(L) == top + 1);
+	CHECK(Lua::getUserdata<Creature>(L, -1) == creature.get());
+	lua_settop(L, top);
+}
+
+// debug.getregistry() reaches the cache table, so a script can store any
+// userdata under a creature's ID. Such an entry is rejected before its
+// contents are read (ASan flags the read of a block smaller than a pointer).
+TEST_CASE(foreign_userdata_in_the_cache_table_is_never_read)
+{
+	LuaFixture f;
+	lua_State* L = f.L();
+	const int top = lua_gettop(L);
+
+	auto creature = makeCreature(0x40001025, "Planted");
+	for (size_t size : {size_t{0}, size_t{1}, sizeof(void*) * 2}) {
+		Lua::pushCreatureUserdataCacheTable(L);
+		void* planted = lua_newuserdatauv(L, size, 0);
+		if (size >= sizeof(void*)) {
+			// Same size as a handle and pointing at the creature, but no token.
+			std::memset(planted, 0, size);
+			*static_cast<Creature**>(planted) = creature.get();
+			luaL_getmetatable(L, "Monster");
+			lua_setmetatable(L, -2);
+		}
+		lua_rawseti(L, -2, creature->getID());
+		lua_pop(L, 1);
+
+		Lua::resetCreatureUserdataCacheStats();
+		pushCreature(L, creature.get());
+		CHECK(Lua::getCreatureUserdataCacheStats().hits == 0);
+		CHECK(Lua::getCreatureUserdataCacheStats().stale == 1);
+		CHECK(Lua::getCreatureLifetimeToken(L, -1) != nullptr);
+		CHECK(Lua::getUserdata<Creature>(L, -1) == creature.get());
+		CHECK(metatableName(L, -1) == "Monster");
+		lua_settop(L, top);
+	}
 }
 
 // Weak values: entries vanish with their userdata; the cache does not grow

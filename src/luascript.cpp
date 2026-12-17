@@ -1160,12 +1160,14 @@ const char* canonicalCreatureMetatable(const Creature& creature)
 // The live creature a creature userdata at `index` was bound to, or nullptr.
 const Creature* boundCreature(lua_State* L, int index)
 {
-	auto** raw = static_cast<Creature**>(lua_touserdata(L, index));
-	if (!raw || !*raw) {
-		return nullptr;
-	}
+	// The token first: it proves the userdata is a whole creature handle
+	// before its pointer is read.
 	Lua::CreatureLifetimeToken* token = Lua::getCreatureLifetimeToken(L, index);
 	if (!token) {
+		return nullptr;
+	}
+	auto** raw = static_cast<Creature**>(lua_touserdata(L, index));
+	if (!raw || !*raw) {
 		return nullptr;
 	}
 	auto creature = token->ref.lock();
@@ -1234,15 +1236,18 @@ bool Lua::pushCachedCreatureUserdata(lua_State* L, const Creature* creature)
 	pushCreatureCacheTable(L);
 	if (lua_rawgeti(L, -1, creature->getID()) == LUA_TUSERDATA) {
 		const int entry = lua_gettop(L);
-		auto** raw = static_cast<Creature**>(lua_touserdata(L, entry));
 		// Same object: the handle points at the (live) creature being pushed,
 		// and its token is alive and names that very object; two live objects
 		// never share an address. A dead token, a token moved in from another
 		// handle, an invalidated handle (remove()), a different address or a
 		// metatable changed under the holders is a stale entry, never a hit.
+		// The token is checked before the pointer is read: it proves the entry
+		// is a whole creature handle (debug.getregistry() can put any userdata
+		// in this table).
 		bool hit = false;
-		if (raw && *raw && static_cast<const void*>(*raw) == static_cast<const void*>(creature)) {
-			if (CreatureLifetimeToken* token = getCreatureLifetimeToken(L, entry)) {
+		if (CreatureLifetimeToken* token = getCreatureLifetimeToken(L, entry)) {
+			auto** raw = static_cast<Creature**>(lua_touserdata(L, entry));
+			if (*raw && static_cast<const void*>(*raw) == static_cast<const void*>(creature)) {
 				const auto bound = token->ref.lock();
 				hit = bound && bound.get() == *raw && hasCanonicalMetatable(L, entry, *creature);
 			}
@@ -1488,6 +1493,49 @@ void Lua::resolveTimerCreatureArgument(lua_State* L, std::optional<uint32_t> sch
 	if (!getValidatedCreatureUserdata(L, -1)) {
 		lua_pushnil(L);
 		lua_replace(L, -2);
+	}
+}
+
+void Lua::resolveTimerArgument(lua_State* L, std::optional<uint32_t> scheduledCreatureId)
+{
+	// A creature argument is resolved from the ID addEvent recorded, before
+	// its metatable is looked at: debug.setmetatable can remove or replace
+	// that metatable (e.g. with Item's) while the timer is pending.
+	if (scheduledCreatureId) {
+		resolveTimerCreatureArgument(L, scheduledCreatureId);
+		return;
+	}
+
+	const int top = lua_gettop(L);
+	if (lua_getmetatable(L, -1) == 0) {
+		return;
+	}
+	lua_rawgeti(L, -1, 't');
+	const auto type = getInteger<LuaDataType>(L, -1);
+	lua_settop(L, top);
+
+	switch (type) {
+		case LuaData_Player:
+		case LuaData_Monster:
+		case LuaData_Npc: {
+			resolveTimerCreatureArgument(L, std::nullopt);
+			break;
+		}
+
+		case LuaData_Item:
+		case LuaData_Container:
+		case LuaData_Teleport: {
+			auto& itemPtr = getSharedPtr<Item>(L, -1);
+			if (!itemPtr || itemPtr->isRemoved()) {
+				lua_pushnil(L);
+				lua_replace(L, -2);
+			}
+			break;
+		}
+
+		default: {
+			break;
+		}
 	}
 }
 
@@ -4880,9 +4928,11 @@ int LuaScriptInterface::luaAddEvent(lua_State* L)
 				case LuaData_Player:
 				case LuaData_Monster:
 				case LuaData_Npc: {
-					if (auto creature = Lua::getCreature(L, i)) {
-						argumentCreatureIds[i] = creature->getID();
-					}
+					// Every creature argument gets a recorded ID, 0 when it names no
+					// live creature: the timer then resolves it from that ID alone,
+					// never from a metatable that can be changed before it fires.
+					const auto creature = Lua::getCreature(L, i);
+					argumentCreatureIds[i] = creature ? creature->getID() : 0;
 
 					break;
 				}
@@ -5780,39 +5830,7 @@ void LuaEnvironment::executeTimerEvent(uint32_t eventIndex)
 		                                                        ? timerEventDesc.creatureIds[parameterIndex]
 		                                                        : std::nullopt;
 		lua_rawgeti(luaState, LUA_REGISTRYINDEX, parameter);
-		const int parameterStackTop = lua_gettop(luaState);
-		if (lua_getmetatable(luaState, -1) == 0) {
-			continue;
-		}
-
-		lua_rawgeti(luaState, -1, 't');
-		auto type = Lua::getInteger<LuaDataType>(luaState, -1);
-		lua_pop(luaState, 2);
-
-		switch (type) {
-			case LuaData_Player:
-			case LuaData_Monster:
-			case LuaData_Npc: {
-				Lua::resolveTimerCreatureArgument(luaState, scheduledCreatureId);
-				break;
-			}
-
-			case LuaData_Item:
-			case LuaData_Container:
-			case LuaData_Teleport: {
-				auto& itemPtr = Lua::getSharedPtr<Item>(luaState, -1);
-				if (!itemPtr || itemPtr->isRemoved()) {
-					lua_pushnil(luaState);
-					lua_replace(luaState, -2);
-				}
-				break;
-			}
-
-			default: {
-				break;
-			}
-		}
-		lua_settop(luaState, parameterStackTop);
+		Lua::resolveTimerArgument(luaState, scheduledCreatureId);
 	}
 
 	// call the function
