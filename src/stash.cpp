@@ -87,22 +87,28 @@ void Stash::acknowledgeSaved(Player& player, uint64_t revision)
 	}
 }
 
-bool Stash::save(Player& player)
+Stash::SaveResult Stash::save(Player& player)
 {
 	++player.supplyStashRevision;
-	// savePlayer returns success only after recording this snapshot in the WAL.
-	if (g_saveManager.savePlayer(&player)) {
-		return true;
+	// Durable only after recording this snapshot in the WAL.
+	switch (g_saveManager.savePlayerDurable(&player)) {
+		case SaveManager::DurableSaveResult::Durable:
+			return SaveResult::Durable;
+		case SaveManager::DurableSaveResult::Busy:
+			// Nothing was written: the caller restores the previous state.
+			return SaveResult::Busy;
+		case SaveManager::DurableSaveResult::Failed:
+			break;
 	}
 	if (!g_saveManager.hasFailedRecovery(player.getGUID())) {
 		g_saveManager.quarantinePlayer(player.getGUID(), "supply-stash-wal", false);
 	}
-	return false;
+	return SaveResult::Failed;
 }
 
 ReturnValue Stash::stow(Player& player, const std::vector<Item*>& items)
 {
-	if (items.empty() || !canMutate(player) || !load(player)) {
+	if (items.empty() || !canMutate(player) || !load(player) || !g_saveManager.canSaveDurableNow(player.getGUID())) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
@@ -148,19 +154,30 @@ ReturnValue Stash::stow(Player& player, const std::vector<Item*>& items)
 	}
 	player.supplyStash->swap(amounts);
 	player.supplyStashMutating = false;
-	if (!save(player)) {
-		// A WAL write with a lost acknowledgement may already be durable.
-		// Keep the in-memory state aligned with the retained snapshot.
-		moves.discard();
-		return RETURNVALUE_NOTPOSSIBLE;
+	switch (save(player)) {
+		case SaveResult::Durable:
+			moves.commit();
+			return RETURNVALUE_NOERROR;
+		case SaveResult::Busy:
+			// Nothing was written: restore the amounts; `moves` puts the items back.
+			player.supplyStash->swap(amounts);
+			return RETURNVALUE_NOTPOSSIBLE;
+		case SaveResult::Failed:
+			break;
 	}
-	moves.commit();
-	return RETURNVALUE_NOERROR;
+	// A WAL write with a lost acknowledgement may already be durable.
+	// Keep the in-memory state aligned with the retained snapshot.
+	moves.discard();
+	return RETURNVALUE_NOTPOSSIBLE;
 }
 
 ReturnValue Stash::withdraw(Player& player, uint16_t itemId, uint32_t amount, uint8_t tier)
 {
-	if (itemId == 0 || amount == 0 || !canMutate(player) || !load(player)) {
+	// The added items cannot be taken back safely, so a locked row refuses the withdraw
+	// before anything changes. Should the rows get locked between this probe and the
+	// save, the save is Busy and the player is quarantined, as for any failed save.
+	if (itemId == 0 || amount == 0 || !canMutate(player) || !load(player) ||
+	    !g_saveManager.canSaveDurableNow(player.getGUID())) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 	const auto entry = player.supplyStash->find({itemId, normalizeTier(tier)});
@@ -179,7 +196,18 @@ ReturnValue Stash::withdraw(Player& player, uint16_t itemId, uint32_t amount, ui
 			player.supplyStash->erase(entry);
 		}
 	}
-	return save(player) ? RETURNVALUE_NOERROR : RETURNVALUE_NOTPOSSIBLE;
+	switch (save(player)) {
+		case SaveResult::Durable:
+			return RETURNVALUE_NOERROR;
+		case SaveResult::Busy:
+			if (!g_saveManager.hasFailedRecovery(player.getGUID())) {
+				g_saveManager.quarantinePlayer(player.getGUID(), "supply-stash-busy", false);
+			}
+			return RETURNVALUE_NOTPOSSIBLE;
+		case SaveResult::Failed:
+			break;
+	}
+	return RETURNVALUE_NOTPOSSIBLE;
 }
 
 bool Stash::captureSave(const Player& player)

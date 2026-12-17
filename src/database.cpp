@@ -32,6 +32,7 @@
 #include "logger.h"
 #include <fmt/format.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 
 static constexpr int MAX_RECONNECT_ATTEMPTS = 3;
@@ -564,7 +565,30 @@ void Database::shutdown()
 	}
 }
 
-bool Database::beginTransaction()
+namespace {
+// 0 = not probed yet, 1 = allowed, 2 = not allowed. Server-wide, so shared by every connection.
+std::atomic<uint8_t> readCommittedState{0};
+} // namespace
+
+bool Database::readCommittedAllowed()
+{
+	if (const uint8_t state = readCommittedState.load(std::memory_order_acquire); state != 0) {
+		return state == 1;
+	}
+	// With the binary log in STATEMENT format, InnoDB refuses writes made at READ COMMITTED.
+	auto result = storeQuery("SELECT @@GLOBAL.log_bin AS `log_bin`, @@SESSION.binlog_format AS `format`");
+	if (!result) {
+		return false; // undecided: keep the default isolation, probe again later
+	}
+	const bool allowed = result->getNumber<uint32_t>("log_bin") == 0 || result->getString("format") != "STATEMENT";
+	readCommittedState.store(allowed ? 1 : 2, std::memory_order_release);
+	if (!allowed) {
+		LOG_WARN(">> Database: binlog_format=STATEMENT; save transactions keep REPEATABLE READ (gap locks possible).");
+	}
+	return allowed;
+}
+
+bool Database::beginTransaction(bool readCommitted)
 {
 	ConnectionContext& ctx = getContext();
 	if (ctx.inTransaction || tlsQueryCapture) {
@@ -573,6 +597,11 @@ bool Database::beginTransaction()
 	}
 	ctx.lastErrno = 0;
 	ctx.lastIndeterminate = false;
+	// Applies to the next transaction only; the session default is untouched.
+	if (readCommitted && readCommittedAllowed() &&
+	    !executeQuery("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")) {
+		return false;
+	}
 	const bool result = executeQuery("START TRANSACTION");
 	if (result) {
 		ctx.inTransaction = true;

@@ -34,13 +34,31 @@ public:
 	// Accessed by the dispatcher, including the periodic Lua save event.
 	uint64_t getPeriodicSaveCycle() const noexcept { return periodicSaveCycle; }
 	std::optional<bool> getPeriodicSaveOutcome(uint64_t cycle) const noexcept;
-	bool savePlayer(Player* player);
+	// Durable: the snapshot is in the WAL (written now, or an identical one already is);
+	//          a worker applies it, in order. Callers may treat the state as persisted.
+	// Busy:    nothing was written and nothing queued, because the player's rows are locked
+	//          right now (another transaction, or this player's own flush executing) or a
+	//          save cannot start at this moment. The caller may undo the change, or retry later.
+	// Failed:  persistence failed; the player is quarantined.
+	// The dispatcher never waits for another transaction's lock.
+	enum class DurableSaveResult { Durable, Busy, Failed };
+	DurableSaveResult savePlayerDurable(Player* player);
+	// true only when Durable. Callers rely on it (Supply Stash, Forge via player:saveAsync(),
+	// Daily Reward): a true result always has the snapshot in the WAL.
+	bool savePlayer(Player* player) { return savePlayerDurable(player) == DurableSaveResult::Durable; }
+	// Dispatcher. False when a durable save of this player could not be written right now,
+	// so a caller that cannot undo its change can refuse it before changing anything.
+	[[nodiscard]] bool canSaveDurableNow(uint32_t guid);
 	void saveMapAsync();
 	enum class SyncSaveResult { Failed, Committed, Queued };
-	// Queued: online player's latest state durably queued in the WAL; a worker will apply it, in order.
-	// The dispatcher never waits for another transaction's row lock here: when the player's rows
-	// are locked, the result is Failed (nothing written), or with orderedFallback (logout) Queued
-	// in the per-player ordered queue, whose worker writes the WAL before applying the snapshot.
+	// Committed: applied (offline players only).
+	// Queued:    online player's latest state is in the WAL; a worker applies it, in order.
+	//            Exception: with orderedFallback (logout) and the rows locked, Queued means
+	//            accepted in the per-player ordered queue but NOT yet durable: the worker writes
+	//            the WAL before applying it, and relogin waits for it. A crash in that window
+	//            restores the previous durable generation.
+	// Failed:    nothing durable (rows locked without orderedFallback, or a real failure).
+	// The dispatcher never waits for another transaction's row lock here.
 	SyncSaveResult savePlayerSyncResult(Player* player, bool orderedFallback = false);
 	// true only when Committed.
 	bool savePlayerSync(Player* player) { return savePlayerSyncResult(player) == SyncSaveResult::Committed; }
@@ -146,7 +164,17 @@ private:
 	WalWrite writeWalNoWait(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
 	// Inside an open transaction: locks the player's row and WAL rows without waiting.
 	static bool lockPlayerRowsNoWait(uint32_t guid, bool& busy);
-	bool noWaitSupported();
+	// Unknown: the probe failed transiently; callers must not take the waiting path then.
+	enum class NoWait { Supported, Unsupported, Unknown };
+	NoWait noWaitSupport();
+	bool noWaitSupported() { return noWaitSupport() == NoWait::Supported; }
+	// Dispatcher WAL transaction: READ COMMITTED when the server allows it (no gap locks, so a
+	// concurrent save's WAL delete never stalls this insert) and a 1 s lock wait cap for any
+	// lock a probe cannot see (gap locks of other clients on the WAL table). Restores the
+	// session's lock wait timeout when destroyed.
+	class DispatcherWalTransaction;
+	// Dispatcher shutdown: keeps on disk every accepted snapshot that has no WAL yet.
+	void preserveVolatileSnapshots(std::string_view reason);
 	// Dispatcher: assigns the next WAL generation (header and clear query) to the snapshot.
 	void prepareWal(uint32_t guid, IOLoginData::PlayerSaveSnapshot& save);
 	// Any thread with its own connection, inside a transaction.
@@ -170,6 +198,8 @@ private:
 	// WAL writes the dispatcher handed to a worker because the rows were locked.
 	uint32_t cycleWalDeferred = 0;
 	std::optional<bool> noWaitAvailable;
+	// The dispatcher connection's own innodb_lock_wait_timeout, restored after each capped WAL write.
+	std::optional<uint32_t> dispatcherLockWaitSeconds;
 	uint32_t cycleFailures = 0;
 	uint64_t nextWalGeneration = 0;
 	std::unordered_set<uint32_t> flushInFlight;

@@ -35,7 +35,10 @@ public:
 private:
 	static bool load(Player& player);
 	static bool canMutate(const Player& player);
-	static bool save(Player& player);
+	// Durable: in the WAL. Busy: nothing written (rows locked); the caller undoes its change.
+	// Failed: the player is quarantined.
+	enum class SaveResult { Durable, Busy, Failed };
+	static SaveResult save(Player& player);
 };
 
 #endif // FS_STASH_H

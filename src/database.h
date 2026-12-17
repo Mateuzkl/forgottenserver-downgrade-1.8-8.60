@@ -163,10 +163,15 @@ public:
 	 */
 	static void shutdown();
 
-	bool beginTransaction();
+	// readCommitted: start this transaction in READ COMMITTED when the server allows it
+	// (see readCommittedAllowed), so its locking reads and deletes take no gap locks.
+	bool beginTransaction(bool readCommitted = false);
 	bool rollback();
 	bool commit();
 	[[nodiscard]] bool isInTransaction() const;
+	// READ COMMITTED transactions are only safe for writes when the binary log is off or
+	// not in STATEMENT format (MySQL refuses those writes otherwise). Probed once.
+	[[nodiscard]] bool readCommittedAllowed();
 
 	struct ConnectionParams
 	{
@@ -344,9 +349,9 @@ public:
 	DBTransaction(const DBTransaction&) = delete;
 	DBTransaction& operator=(const DBTransaction&) = delete;
 
-	bool begin()
+	bool begin(bool readCommitted = false)
 	{
-		if (!Database::getInstance().beginTransaction()) {
+		if (!Database::getInstance().beginTransaction(readCommitted)) {
 			state = STATE_NO_START;
 			return false;
 		}

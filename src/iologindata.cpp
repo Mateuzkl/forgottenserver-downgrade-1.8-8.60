@@ -1239,7 +1239,9 @@ IOLoginData::FlushResult IOLoginData::flushPlayerSaveChecked(const PlayerSaveSna
 	Database& db = Database::getInstance();
 	for (uint8_t attempt = 0; attempt < DBTransaction::TRANSACTION_MAX_ATTEMPTS; ++attempt) {
 		DBTransaction transaction;
-		if (!transaction.begin()) {
+		// READ COMMITTED: the snapshot's deletes (and the WAL clear) take no gap locks,
+		// so this transaction cannot stall a WAL insert of another player.
+		if (!transaction.begin(true)) {
 			return FlushResult::Failed;
 		}
 		if (noWaitGuid != 0) {
