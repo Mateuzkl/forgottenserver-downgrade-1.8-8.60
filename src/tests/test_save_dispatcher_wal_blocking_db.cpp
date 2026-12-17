@@ -1049,9 +1049,11 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		CHECK(pumpUntil([] { return flushed(PLAYER_SELF); }, milliseconds(10000)));
 	}
 
-	// 12. Escaping without a connection (a snapshot captured during an outage) gives the
-	//     same literal mysql_real_escape_string gives on this utf8mb4 connection: every
-	//     byte value, and random binary and UTF-8 strings.
+	// 12. Escaping without a connection (a snapshot captured during an outage) makes the
+	//     server read back exactly the original bytes, like mysql_real_escape_string on
+	//     this utf8mb4 connection: every byte value, and random binary and UTF-8 strings.
+	//     (The literals may differ: the client library also escapes lead bytes of invalid
+	//     UTF-8, which the server reads as the byte itself.)
 	{
 		std::cout << "[wal-blocking] offline escaping matches the server's escaping\n";
 		std::vector<std::string> samples;
@@ -1071,15 +1073,29 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 			}
 			samples.push_back(std::move(value));
 		}
+		const auto toHex = [](std::string_view bytes) {
+			std::string hex;
+			for (const char c : bytes) {
+				hex += fmt::format("{:02X}", static_cast<unsigned char>(c));
+			}
+			return hex;
+		};
 		size_t mismatches = 0;
+		size_t literalDifferences = 0;
 		dispatch([&] {
 			Database& db = Database::getInstance();
 			for (const std::string& value : samples) {
-				if (db.escapeBlob(value.data(), static_cast<uint32_t>(value.size())) != Database::escapeOffline(value)) {
+				const std::string offline = Database::escapeOffline(value);
+				literalDifferences += offline != db.escapeBlob(value.data(), static_cast<uint32_t>(value.size())) ? 1 : 0;
+				// _binary: the bytes as sent, never converted or validated as utf8mb4.
+				auto result = db.storeQuery(fmt::format("SELECT HEX(_binary {}) AS `h`", offline));
+				if (!result || std::string(result->getString("h")) != toHex(value)) {
 					++mismatches;
 				}
 			}
 		});
+		std::cout << "[wal-blocking] offline escaping: samples=" << samples.size() << " read_back_mismatches="
+		          << mismatches << " literal_differences=" << literalDifferences << "\n";
 		CHECK(mismatches == 0);
 	}
 

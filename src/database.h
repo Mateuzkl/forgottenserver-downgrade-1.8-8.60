@@ -113,8 +113,11 @@ public:
 	 * @return quoted string
 	 */
 	std::string escapeBlob(const char* s, uint32_t length) const;
-	// The quoted literal mysql_real_escape_string produces for a single-byte-safe connection
-	// charset (utf8mb4, utf8mb3, latin1, ascii, binary): \\, ', ", NUL, \n, \r and ^Z escaped.
+	// A quoted literal the server reads back as exactly these bytes, for a connection charset
+	// where no multibyte character contains an ASCII byte (utf8mb4, utf8mb3, latin1, ascii,
+	// binary) and backslash escapes on: \\, ', ", NUL, \n, \r and ^Z escaped. Not always the
+	// same text as mysql_real_escape_string (which also escapes lead bytes of invalid UTF-8),
+	// always the same stored value.
 	// escapeBlob uses it while this thread has no connection, so a snapshot captured during
 	// an outage keeps its values instead of turning them into ''.
 	static std::string escapeOffline(std::string_view s);

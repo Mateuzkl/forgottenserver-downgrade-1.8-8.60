@@ -441,13 +441,17 @@ bool Database::establishConnection(ConnectionContext& ctx, const bool retryIfErr
 	}
 	setLastConnectionError({});
 	ctx.lastErrno = 0;
-	// In these charsets no multibyte sequence contains an ASCII byte, so escaping byte by byte
-	// gives exactly what mysql_real_escape_string gives (escapeOffline).
-	if (const char* charset = mysql_character_set_name(ctx.handle.get())) {
-		const std::string_view name{charset};
-		offlineEscapeSafe.store(name == "utf8mb4" || name == "utf8mb3" || name == "utf8" || name == "latin1" ||
-		                            name == "ascii" || name == "binary",
-		                        std::memory_order_release);
+	// In these charsets no multibyte sequence contains an ASCII byte, so a backslash escape
+	// inserted byte by byte can never merge into a character: the server reads back exactly
+	// the original bytes (escapeOffline). Under NO_BACKSLASH_ESCAPES backslashes are literal
+	// (the client library doubles quotes instead), so offline escaping is refused there.
+	{
+		const char* charset = mysql_character_set_name(ctx.handle.get());
+		const std::string_view name{charset ? charset : ""};
+		const bool byteSafe = name == "utf8mb4" || name == "utf8mb3" || name == "utf8" || name == "latin1" ||
+		                      name == "ascii" || name == "binary";
+		const bool backslashEscapes = (ctx.handle->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0;
+		offlineEscapeSafe.store(byteSafe && backslashEscapes, std::memory_order_release);
 	}
 	// A new session: every session setting cached against the previous one is gone.
 	static std::atomic<uint64_t> nextConnectionGeneration{0};
