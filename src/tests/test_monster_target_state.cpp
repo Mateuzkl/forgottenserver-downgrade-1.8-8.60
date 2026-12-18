@@ -41,6 +41,7 @@ struct MonsterTestAccess
 {
 	// The stored set, without the validation getFriendList() does on read.
 	static size_t storedFriends(const Monster& monster) { return monster.friendList.size(); }
+	static bool selectBlocker(Monster& monster) { return monster.selectBlockerTarget(); }
 };
 
 namespace {
@@ -879,6 +880,55 @@ TEST_CASE(crowd_100_monsters_does_not_request_500_redundant_paths)
 	}
 	std::cout << "CROWD_FOLLOW monsters=100 moves=500 redundant_path_requests=" << redundant << '\n';
 	CHECK(redundant == 0);
+}
+
+
+// A melee monster whose path to its target is blocked attacks the creature in the way
+// only if that creature is an opponent; it never switches to an ally or to the target
+// it already follows.
+TEST_CASE(monster_attacks_an_opponent_blocking_its_way_but_never_an_ally)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto followed = makeMonster(true);
+	auto ally = makeMonster();
+	auto enemy = makeMonster(true);
+	const Position start{960, 500, 7};
+	const Position between{961, 500, 7};
+	world.place(monster, start);
+	world.place(followed, Position{962, 500, 7});
+	selectTarget(monster, followed);
+
+	// Nothing in the way: no switch.
+	ensureTile(between);
+	CHECK(!MonsterTestAccess::selectBlocker(*monster));
+	CHECK(monster->getAttackedCreatureShared() == followed);
+
+	// An ally in the way is never attacked.
+	world.place(ally, between);
+	monster->addTarget(ally.get()); // even if listed, an ally is no opponent
+	CHECK(!MonsterTestAccess::selectBlocker(*monster));
+	CHECK(monster->getAttackedCreatureShared() == followed);
+	g_game.removeCreature(ally.get(), false);
+
+	// An opponent in the way becomes the target.
+	world.place(enemy, between);
+	monster->addTarget(enemy.get()); // a known target, as after discovery
+	CHECK(hasTarget(monster, enemy.get()));
+	CHECK(MonsterTestAccess::selectBlocker(*monster));
+	CHECK(monster->getAttackedCreatureShared() == enemy);
+}
+
+TEST_CASE(monster_does_not_treat_its_followed_target_as_a_blocker)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto followed = makeMonster(true);
+	world.place(monster, Position{970, 500, 7});
+	world.place(followed, Position{971, 500, 7}); // the target itself is the next tile
+	selectTarget(monster, followed);
+	CHECK(!MonsterTestAccess::selectBlocker(*monster));
+	CHECK(monster->getAttackedCreatureShared() == followed);
 }
 
 TFS_TEST_MAIN()

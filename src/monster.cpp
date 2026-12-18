@@ -1603,12 +1603,17 @@ bool Monster::selectBlockerTarget()
 		return false;
 	}
 
-	auto blocker = g_game.getCreatureSharedRef(tile->getTopCreature());
-	if (blocker && blocker != fc && isOpponent(blocker.get())) {
-		return selectTarget(blocker.get());
+	// This runs for every creature move a following monster sees. The creature in the
+	// way is usually another monster, which is no opponent: decide on the tile's raw
+	// pointer (alive for this call, on the dispatcher) and take the registry lock for a
+	// shared reference only for a real opponent.
+	Creature* topCreature = tile->getTopCreature();
+	if (!topCreature || topCreature == fc.get() || !isOpponent(topCreature)) {
+		return false;
 	}
 
-	return false;
+	auto blocker = g_game.getCreatureSharedRef(topCreature);
+	return blocker && selectTarget(blocker.get());
 }
 
 void Monster::onFollowCreatureComplete(const Creature* creature)
