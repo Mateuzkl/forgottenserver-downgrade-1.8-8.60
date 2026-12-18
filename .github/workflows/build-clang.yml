@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-      - 'fix/**'
-      - 'feat/**'
     paths:
       - build.sh
       - 'src/**'
@@ -53,6 +51,8 @@ jobs:
       TFS_TEST_DB_USER: root
       TFS_TEST_DB_PASS: market_ci_only
       TFS_TEST_DB_PORT: 3306
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     permissions:
       contents: read
@@ -63,16 +63,33 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set compiler cache directory
+        run: echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+
       - name: Install apt dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
-            patch clang \
+            patch clang ccache \
             libssl-dev zlib1g-dev libfmt-dev libspdlog-dev \
             libpugixml-dev libabsl-dev \
             libasio-dev \
             default-libmysqlclient-dev default-mysql-client
+
+      - name: Identify compiler cache namespace
+        id: compiler
+        run: echo "version=$(clang++ -dumpversion)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiler objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-clang-${{ steps.compiler.outputs.version }}-nolto-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'tools/patches/**') }}
+          restore-keys: ccache-linux-clang-${{ steps.compiler.outputs.version }}-nolto-
+
+      - name: Reset compiler cache statistics
+        run: ccache --zero-stats
 
       - name: Cache Lua 5.5 source
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -127,6 +144,8 @@ jobs:
           sudo cmake --install build
           cd .. && rm -rf mio
 
+      # LTO is off in this job only. Without it the tests link the same tfslib as tfs, so the
+      # engine is compiled once. The GCC, Windows and Docker jobs still build tfs with LTO.
       - name: Configure CMake
         env:
           CC: clang
@@ -138,7 +157,8 @@ jobs:
           -DENABLE_SLOW_TASK_DETECTION=OFF
           -DUSE_MIMALLOC=OFF
           -DBUILD_TESTING=ON
-          -DENABLE_TEST_LTO=OFF
+          -DENABLE_LTO=OFF
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DSKIP_GIT=OFF
           -DLUA_INCLUDE_DIR=/usr/local/include
           -DLUA_LIBRARY=/usr/local/lib/liblua.a
@@ -154,4 +174,16 @@ jobs:
         run: mysql --protocol=TCP -h 127.0.0.1 -u root tfs_market_test_ci < schema.sql
 
       - name: Run tests (Market DB credentials required)
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error --timeout 300 | tee ctest.log
+          # This is the only job with a database, so a skipped test here is lost coverage.
+          if grep -F '***Skipped' ctest.log; then
+            echo "::error::Tests were skipped in the job that must run all of them."
+            exit 1
+          fi
+
+      - name: Record compiler cache statistics
+        if: always()
+        continue-on-error: true
+        run: ccache --show-stats

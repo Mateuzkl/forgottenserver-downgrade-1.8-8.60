@@ -22,17 +22,17 @@ on:
   pull_request:
     branches:
       - main
+    # Source-only changes are already compiled by the GCC, Clang and Windows jobs; the image
+    # is rebuilt for them on main. Pull requests build it when its own inputs change.
     paths:
       - Dockerfile
       - .dockerignore
       - ".github/workflows/docker-image.yml"
       - ".github/scripts/native-changes.sh"
       - ".github/tests/native_changes.sh"
-      - "src/**"
       - "cmake/**"
-      - "data/**"
-      - "vc18/**"
       - CMakeLists.txt
+      - src/CMakeLists.txt
       - vcpkg.json
       - vcpkg-configuration.json
       - "vcpkg-overlays/**"
