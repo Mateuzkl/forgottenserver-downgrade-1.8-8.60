@@ -202,14 +202,28 @@ TEST_CASE(lua_callbacks_emit_stats_and_timer_origins_when_monitor_is_active)
 {
 	Fixture fixture(true, true);
 	fixture.verifyBehavior();
-	fixture.invoke(fixture.voidEvent, false, true, "data/events/timer_origin.lua:42");
 	const auto stats = fixture.statsText();
 #ifdef STATS_ENABLED
 	CHECK(stats.find("gate_return_true") != std::string::npos);
 	CHECK(stats.find("gate_void") != std::string::npos);
-	CHECK(stats.find("data/events/timer_origin.lua:42") != std::string::npos);
 #else
 	CHECK(stats.find("gate_return_true") == std::string::npos);
+#endif
+}
+
+// lua.log lists only entries above 0.1% of the interval's total Lua time. One microsecond
+// callback next to about twenty others (the error path among them) fell under that cut by
+// timing noise alone, about 1 run in 8. Here the timer-origin call is the only Lua call of
+// the interval: 100% of it, never under the cut.
+TEST_CASE(lua_timer_callbacks_report_their_origin_when_monitor_is_active)
+{
+	Fixture fixture(true, true);
+	fixture.invoke(fixture.voidEvent, false, true, "data/events/timer_origin.lua:42");
+	const auto stats = fixture.statsText();
+#ifdef STATS_ENABLED
+	CHECK(stats.find("data/events/timer_origin.lua:42") != std::string::npos);
+#else
+	CHECK(stats.find("data/events/timer_origin.lua:42") == std::string::npos);
 #endif
 }
 
