@@ -248,6 +248,7 @@ private:
 		House* house;
 		uint32_t ownerId;
 		Player* previousPlayer;
+		bool directPurchase = false;
 	};
 	static bool changeOwners(const std::vector<OwnerChange>& changes, std::vector<Player*> players,
 	                         HouseItemMoves* tradeMoves = nullptr, const std::function<bool()>& extraQueries = {});

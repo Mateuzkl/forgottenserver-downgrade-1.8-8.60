@@ -62,6 +62,22 @@ function HousePurchase.isOccupied(house, guildhall)
     return ownerId > 0
 end
 
+-- Include expired auctions until startup settlement clears them. The native
+-- purchase transaction rechecks the locked row before changing ownership.
+function HousePurchase.pendingAuctions(houseId)
+    local query = "SELECT `id` FROM `houses` WHERE (`bid_end` <> 0 OR `highest_bidder` <> 0 OR `bid` <> 0 OR `last_bid` <> 0)"
+    if houseId then query = query .. " AND `id` = " .. houseId end
+    local auctions = {}
+    local rows = db.storeQuery(query)
+    if rows then
+        repeat
+            auctions[result.getDataInt(rows, "id")] = true
+        until not result.next(rows)
+        result.free(rows)
+    end
+    return auctions
+end
+
 function HousePurchase.buy(player, house, guildhall, expectedPrice)
     if not house or house:getType() ~= (guildhall and HOUSE_TYPE_GUILDHALL or HOUSE_TYPE_NORMAL) then
         return false, "Invalid property. Refresh the house list."
@@ -79,6 +95,10 @@ function HousePurchase.buy(player, house, guildhall, expectedPrice)
 
     if HousePurchase.isOccupied(house, guildhall) then
         return false, guildhall and "This guildhall already has an owner." or "This house already has an owner."
+    end
+    local id = house:getId()
+    if HousePurchase.pendingAuctions(id)[id] then
+        return false, "This property is reserved for auction.", true
     end
 
     local result

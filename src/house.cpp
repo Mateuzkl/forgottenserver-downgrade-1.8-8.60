@@ -161,10 +161,13 @@ OwnerLookup findOwnerPlayer(uint32_t guid, std::shared_ptr<Player>& player)
 	return missing ? OwnerLookup::Missing : OwnerLookup::Failed;
 }
 
-bool lockHouseOwner(Database& db, uint32_t houseId, uint32_t owner)
+bool lockHouseOwner(Database& db, uint32_t houseId, uint32_t owner, bool directPurchase)
 {
-	auto row = db.storeQuery(fmt::format("SELECT `owner` FROM `houses` WHERE `id` = {} FOR UPDATE", houseId));
-	return row && row->getNumber<uint32_t>("owner") == owner;
+	// An expired auction still belongs to settlement. Check under the same row
+	// lock as the owner update so a bid cannot slip in after the Lua checks.
+	const auto auctionGuard = directPurchase ? " AND `bid_end` = 0 AND `highest_bidder` = 0 AND `bid` = 0 AND `last_bid` = 0" : "";
+	return db.storeQuery(fmt::format("SELECT `id` FROM `houses` WHERE `id` = {} AND `owner` = {}{} FOR UPDATE",
+	                                 houseId, owner, auctionGuard)) != nullptr;
 }
 
 time_t initialPaidUntil()
@@ -408,7 +411,7 @@ bool House::changeOwners(const std::vector<OwnerChange>& changes, std::vector<Pl
 		}
 		for (const auto& transition : transitions) {
 			House* house = transition->change.house;
-			if (!lockHouseOwner(db, house->id, house->owner) ||
+			if (!lockHouseOwner(db, house->id, house->owner, transition->change.directPurchase) ||
 			    !house->updateOwnerInDatabase(transition->change.ownerId, true) ||
 			    !db.executeQuery(fmt::format("UPDATE `houses` SET `paid` = {}, `warnings` = 0 WHERE `id` = {}",
 			                                 transition->paidUntil, house->id)) ||
@@ -523,7 +526,7 @@ House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price,
 	}
 
 	if (fromGuild) {
-		const bool purchased = changeOwners({{this, guildId, nullptr}}, {buyer}, &purchaseMoves, [&] {
+		const bool purchased = changeOwners({{this, guildId, nullptr, true}}, {buyer}, &purchaseMoves, [&] {
 			return verifyGuild() &&
 			       (!price || (db.executeQuery(fmt::format("UPDATE `guilds` SET `balance` = `balance` - {} WHERE `id` = {}",
 			                                              price, guildId)) && db.getAffectedRows() == 1)) &&
@@ -551,7 +554,7 @@ House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price,
 			return Purchase::Failed;
 		}
 		buyer->setBankBalance(balance - debit + change);
-		if (changeOwners({{this, guildId, nullptr}}, {buyer}, &purchaseMoves, verifyGuild)) {
+		if (changeOwners({{this, guildId, nullptr, true}}, {buyer}, &purchaseMoves, verifyGuild)) {
 			return Purchase::PersonalFunds;
 		}
 		if (!persistenceBlocked) {
@@ -593,7 +596,7 @@ House::HousePurchase House::purchaseHouse(Player* buyer, uint64_t price)
 		return Purchase::Failed;
 	}
 	buyer->setBankBalance(balance - debit + change);
-	if (changeOwners({{this, buyer->getGUID(), nullptr}}, {buyer}, &cashMoves, verifyBuyer)) {
+	if (changeOwners({{this, buyer->getGUID(), nullptr, true}}, {buyer}, &cashMoves, verifyBuyer)) {
 		return Purchase::Purchased;
 	}
 	if (persistenceBlocked) {
