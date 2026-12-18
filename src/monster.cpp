@@ -741,20 +741,61 @@ void Monster::onCreatureSay(Creature* creature, SpeakClasses type, std::string_v
 	}
 }
 
+bool Monster::isKnownFriend(const std::shared_ptr<Creature>& creature) const
+{
+	if (!friendOverrides.empty()) {
+		if (const auto it = friendOverrides.find(creature); it != friendOverrides.end()) {
+			return it->second;
+		}
+	}
+	return !isIdle && creature.get() != this && isValidKnownFriend(creature);
+}
+
+void Monster::setFriendOverride(const std::shared_ptr<Creature>& creature, bool known)
+{
+	// Only scripts get here. Drop what a read would ignore, so the map stays bounded
+	// and does not keep the storage of dead make_shared creatures allocated.
+	std::erase_if(friendOverrides, [&](const auto& entry) {
+		const auto other = entry.first.lock();
+		return other == creature || !isValidKnownFriend(other);
+	});
+	if (isKnownFriend(creature) != known) {
+		friendOverrides.emplace(creature, known);
+	}
+}
+
+std::vector<std::shared_ptr<Creature>> Monster::getFriendList() const
+{
+	std::vector<std::shared_ptr<Creature>> friends;
+	// An idle monster tracks nobody.
+	if (!isIdle) {
+		SpectatorVec spectators;
+		g_game.map.getSpectators(spectators, position);
+		for (const auto& spectator : spectators) {
+			if (isKnownFriend(spectator) && isValidKnownFriend(spectator)) {
+				friends.push_back(spectator);
+			}
+		}
+	}
+
+	for (const auto& [weakRef, known] : friendOverrides) {
+		auto creature = weakRef.lock();
+		if (known && isValidKnownFriend(creature) && std::ranges::find(friends, creature) == friends.end()) {
+			friends.push_back(std::move(creature));
+		}
+	}
+	return friends;
+}
+
 bool Monster::addFriend(Creature* creature)
 {
 	assert(creature != this);
-	auto weakRef = g_game.getCreatureWeakRef(creature);
-	if (weakRef.expired()) {
+	const auto ref = g_game.getCreatureWeakRef(creature).lock();
+	if (!ref || isKnownFriend(ref)) {
 		return false;
 	}
-
-	const bool inserted = friendList.insert(std::move(weakRef)).second;
-	// Friends are not revalidated on moves (see pruneInvalidTargetState). Prune
-	// here once the set has doubled since the last pass, so stale entries stay
-	// bounded however the monster moves or stands still.
-	pruneFriendsIfGrown();
-	return inserted;
+	setFriendOverride(ref, true);
+	return true;
 }
 
 bool Monster::setType(const std::shared_ptr<MonsterType>& newType, bool restoreHealth)
@@ -813,21 +854,12 @@ bool Monster::setType(const std::shared_ptr<MonsterType>& newType, bool restoreH
 
 bool Monster::removeFriend(Creature* creature)
 {
-	if (!creature) {
+	const auto ref = g_game.getCreatureWeakRef(creature).lock();
+	if (!ref || !isKnownFriend(ref)) {
 		return false;
 	}
-	// The set is ordered by owner: find the creature's own entry in O(log n)
-	// instead of locking every friend (this runs for each creature leaving view).
-	if (const auto weakRef = g_game.getCreatureWeakRef(creature); !weakRef.expired()) {
-		return friendList.erase(weakRef) != 0;
-	}
-	// No longer registered (being destroyed): match by identity.
-	const size_t oldSize = friendList.size();
-	std::erase_if(friendList, [creature](const auto& weakRef) {
-		auto friendCreature = weakRef.lock();
-		return !friendCreature || friendCreature.get() == creature;
-	});
-	return friendList.size() != oldSize;
+	setFriendOverride(ref, false);
+	return true;
 }
 
 bool Monster::addTarget(Creature* creature, bool pushFront /* = false*/)
@@ -891,32 +923,14 @@ bool Monster::isValidKnownTarget(const std::shared_ptr<Creature>& creature) cons
 	return isOpponent(creature.get());
 }
 
-bool Monster::pruneInvalidFriends()
-{
-	const size_t oldFriendCount = friendList.size();
-	std::erase_if(friendList,
-	              [this](const auto& weakRef) { return !isValidKnownFriend(weakRef.lock()); });
-	friendPruneThreshold = std::max(MIN_FRIEND_PRUNE_THRESHOLD, friendList.size() * 2);
-	if (g_performanceMetrics.isEnabled()) {
-		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::FriendsPruned,
-		                                       oldFriendCount - friendList.size());
-	}
-	return friendList.size() != oldFriendCount;
-}
-
-bool Monster::pruneFriendsIfGrown()
-{
-	return friendList.size() >= friendPruneThreshold && pruneInvalidFriends();
-}
-
 bool Monster::pruneInvalidTargetState()
 {
-	// Friends are not revalidated here. Nothing in the engine reads them: they are
-	// only exposed to Lua (getFriendList validates on read), and idle status
-	// depends on targets and conditions only. The per-move paths used to revalidate
-	// every friend (every non-summon monster in view) on every move in view, the top
-	// dispatcher hotspot with crowded spawns. An amortized pass in addFriend keeps
-	// the set bounded (at most twice its valid size).
+	// The monster's own step can take a creature out of view without a leave callback.
+	if (!friendOverrides.empty()) {
+		std::erase_if(friendOverrides,
+		              [this](const auto& entry) { return !isValidKnownFriend(entry.first.lock()); });
+	}
+
 	const bool metricsEnabled = g_performanceMetrics.isEnabled();
 	if (metricsEnabled) {
 		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::PruneCalls);
@@ -987,7 +1001,6 @@ void Monster::updateTargetListAfterMovement(const Position& oldPosition, const P
 {
 	bool changed = pruneInvalidTargetState();
 	const size_t targetCount = targetList.size();
-	const size_t friendCount = friendList.size();
 	SpectatorVec spectators;
 
 	constexpr int32_t viewRangeX = Map::maxClientViewportX + 1;
@@ -1022,9 +1035,9 @@ void Monster::updateTargetListAfterMovement(const Position& oldPosition, const P
 		onCreatureFound(spectator.get(), false, false);
 	}
 
-	changed = changed || targetList.size() != targetCount || friendList.size() != friendCount;
+	changed = changed || targetList.size() != targetCount;
 	changed = clearFactionTargetIfNotAllowed() || changed;
-	if (changed) {
+	if (changed || isIdle != shouldBeIdle()) {
 		updateIdleStatus();
 		if (isIdle) {
 			clearFriendList();
@@ -1039,8 +1052,7 @@ void Monster::clearTargetList()
 
 void Monster::clearFriendList()
 {
-	friendList.clear();
-	friendPruneThreshold = MIN_FRIEND_PRUNE_THRESHOLD;
+	friendOverrides.clear();
 }
 
 void Monster::onCreatureFound(Creature* creature, bool pushFront /* = false*/, bool refreshIdle /* = true*/)
@@ -1057,16 +1069,16 @@ void Monster::onCreatureFound(Creature* creature, bool pushFront /* = false*/, b
 		return;
 	}
 
-	bool changed = false;
-	if (isFriend(creature)) {
-		changed = addFriend(creature);
+	// Friends are computed on read (getFriendList). Seeing one again only undoes a
+	// script's removeFriend.
+	if (!friendOverrides.empty() && isFriend(creature)) {
+		std::erase_if(friendOverrides, [creature](const auto& entry) {
+			return !entry.second && entry.first.lock().get() == creature;
+		});
 	}
 
-	if (isOpponent(creature)) {
-		changed = addTarget(creature, pushFront) || changed;
-	}
-
-	if (refreshIdle && changed) {
+	const bool changed = isOpponent(creature) && addTarget(creature, pushFront);
+	if (refreshIdle && (changed || isIdle != shouldBeIdle())) {
 		updateIdleStatus();
 		if (isIdle) {
 			clearFriendList();
@@ -1308,8 +1320,11 @@ void Monster::onCreatureLeave(Creature* creature)
 	const bool wasKnownTarget = std::any_of(targetList.begin(), targetList.end(), [creature](const auto& weakRef) {
 		return weakRef.lock().get() == creature;
 	});
-	bool changed = removeFriend(creature);
-	changed = removeTarget(creature) || changed;
+	if (!friendOverrides.empty()) {
+		std::erase_if(friendOverrides,
+		              [creature](const auto& entry) { return entry.first.lock().get() == creature; });
+	}
+	bool changed = removeTarget(creature);
 
 	if (auto attacked = attackedCreature.lock(); attacked.get() == creature) {
 		setAttackedCreature(nullptr);
@@ -1330,7 +1345,7 @@ void Monster::onCreatureLeave(Creature* creature)
 	} else {
 		changed = pruneInvalidTargetState() || changed;
 		changed = clearFactionTargetIfNotAllowed() || changed;
-		if (changed) {
+		if (changed || isIdle != shouldBeIdle()) {
 			updateIdleStatus();
 		}
 	}

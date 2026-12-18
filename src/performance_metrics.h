@@ -57,7 +57,6 @@ enum class MonsterIdleMetric : uint8_t
 	SameStateCalls,
 	PruneCalls,
 	TargetsPruned,
-	FriendsPruned,
 	AttackedCleared,
 	FollowCleared,
 	BlockedByTarget,

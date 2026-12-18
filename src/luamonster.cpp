@@ -270,13 +270,11 @@ int luaMonsterGetFriendList(lua_State* L)
 		return 1;
 	}
 
-	const auto& friendList = monster->getFriendList();
+	const auto friendList = monster->getFriendList();
 	lua_createtable(L, friendList.size(), 0);
 
 	int index = 0;
-	for (const auto& weakRef : friendList) {
-		auto creature = weakRef.lock();
-		if (!creature) continue;
+	for (const auto& creature : friendList) {
 		pushUserdata<Creature>(L, creature.get());
 		setCreatureMetatable(L, -1, creature.get());
 		lua_rawseti(L, -2, ++index);
