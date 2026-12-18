@@ -20,8 +20,12 @@
 #include "../zones.h"
 
 #include "test_support.h"
+#include <atomic>
+#include <barrier>
 #include <cstddef>
 #include <memory>
+#include <thread>
+#include <vector>
 
 extern bool isValidItemPointer(Item* item);
 extern LuaEnvironment g_luaEnvironment;
@@ -3203,6 +3207,44 @@ TEST_CASE(house_depot_transfer_survives_removal_of_a_queued_subcontainer)
 	CHECK(weakQueued.expired());
 	CHECK(trigger->getParent() == fixture.player->getInbox(1));
 	CHECK(root->getParent() == fixture.player->getInbox(1));
+}
+
+TEST_CASE(items_are_created_and_destroyed_on_several_threads)
+{
+	// A login builds the player's items on a ThreadPool worker while the dispatcher
+	// creates and destroys its own. Under ThreadSanitizer this reports any unguarded
+	// access to the global item registry; without it, the hash table gets corrupted.
+	ensureItemTypes();
+	constexpr int THREADS = 4;
+	constexpr int ROUNDS = 200;
+	constexpr int ITEMS = 64;
+	std::atomic<int> failures{0};
+	std::barrier start(THREADS);
+	{
+		std::vector<std::jthread> threads;
+		for (int t = 0; t < THREADS; ++t) {
+			threads.emplace_back([&] {
+				start.arrive_and_wait();
+				for (int round = 0; round < ROUNDS; ++round) {
+					std::vector<std::shared_ptr<Item>> batch;
+					for (int i = 0; i < ITEMS; ++i) {
+						batch.push_back(std::make_shared<Item>(ITEM_GOLD_COIN, uint16_t{1}));
+					}
+					for (const auto& item : batch) {
+						if (!isValidItemPointer(item.get())) {
+							++failures;
+						}
+					}
+				}
+			});
+		}
+	}
+	CHECK(failures == 0);
+	auto item = std::make_shared<Item>(ITEM_GOLD_COIN, uint16_t{1});
+	Item* raw = item.get();
+	CHECK(isValidItemPointer(raw));
+	item.reset();
+	CHECK(!isValidItemPointer(raw));
 }
 
 TFS_TEST_MAIN()

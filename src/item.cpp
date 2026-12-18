@@ -114,9 +114,46 @@ void Item::setTier(uint8_t tier)
 // to reset() the pointer, after which nothing registered again and every pointer
 // read as invalid. Clearing an immortal container alone would not do that, since
 // any Item built afterwards would register itself anew.
+//
+// Every access takes `mutex`: a login builds the player's items on a ThreadPool worker
+// (IOLoginData::loadPlayerById with deferWorldData) while the dispatcher creates and
+// destroys items of its own, and two logins can load at the same time. An unguarded
+// insert or erase there corrupts the hash table.
 namespace {
-struct ItemRegistry
+class ItemRegistry
 {
+public:
+	void insert(Item* item)
+	{
+		std::scoped_lock lock(mutex);
+		if (enabled) {
+			items.insert(item);
+		}
+	}
+
+	void erase(Item* item)
+	{
+		std::scoped_lock lock(mutex);
+		if (enabled) {
+			items.erase(item);
+		}
+	}
+
+	bool contains(Item* item)
+	{
+		std::scoped_lock lock(mutex);
+		return enabled && items.contains(item);
+	}
+
+	void retire()
+	{
+		std::scoped_lock lock(mutex);
+		items.clear();
+		enabled = false;
+	}
+
+private:
+	std::mutex mutex;
 	std::unordered_set<Item*> items;
 	bool enabled = true;
 };
@@ -269,9 +306,7 @@ std::shared_ptr<Item> Item::CreateItem(PropStream& propStream)
 
 Item::Item(const uint16_t type, uint16_t count /*= 0*/) : id(type)
 {
-	if (auto& registry = getItemRegistry(); registry.enabled) {
-		registry.items.insert(this);
-	}
+	getItemRegistry().insert(this);
 	const ItemType& it = items[id];
 
 	if (it.isFluidContainer() || it.isSplash()) {
@@ -299,9 +334,7 @@ Item::Item(const uint16_t type, uint16_t count /*= 0*/) : id(type)
 
 Item::Item(const Item& i) : Thing(), std::enable_shared_from_this<Item>(), id(i.id), count(i.count), loadedFromMap(i.loadedFromMap)
 {
-	if (auto& registry = getItemRegistry(); registry.enabled) {
-		registry.items.insert(this);
-	}
+	getItemRegistry().insert(this);
 	if (i.attributes) {
 		attributes = std::make_unique<ItemAttributes>(*i.attributes);
 	}
@@ -309,15 +342,12 @@ Item::Item(const Item& i) : Thing(), std::enable_shared_from_this<Item>(), id(i.
 
 Item::~Item()
 {
-	if (auto& registry = getItemRegistry(); registry.enabled) {
-		registry.items.erase(this);
-	}
+	getItemRegistry().erase(this);
 }
 
 bool isValidItemPointer(Item* item)
 {
-	const auto& registry = getItemRegistry();
-	return item && registry.enabled && registry.items.count(item) > 0;
+	return item && getItemRegistry().contains(item);
 }
 
 void Item::clearGlobalRegistry()
@@ -326,9 +356,7 @@ void Item::clearGlobalRegistry()
 	// g_validItems.reset() did: nothing registers again and every pointer reads as
 	// invalid from here on. The container itself stays alive, so ~Item() calls that
 	// happen after shutdown are still safe.
-	auto& registry = getItemRegistry();
-	registry.items.clear();
-	registry.enabled = false;
+	getItemRegistry().retire();
 }
 
 uint64_t Item::generateItemUID() noexcept
