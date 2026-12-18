@@ -851,16 +851,7 @@ bool Events::eventPlayerOnStepTile(Player* player, const Position& fromPosition,
 	Lua::pushPosition(L, fromPosition, 0, player->getInstanceID());
 	Lua::pushPosition(L, toPosition, 0, player->getInstanceID());
 
-	bool result = scriptInterface.callFunction(3);
-
-	// Incremental GC to reduce memory pressure from frequent step events
-	static uint32_t stepCounter = 0;
-	if (++stepCounter >= 100) {
-		stepCounter = 0;
-		lua_gc(L, LUA_GCSTEP, 50);
-	}
-
-	return result;
+	return scriptInterface.callFunction(3);
 }
 
 void Events::eventPlayerOnReportRuleViolation(Player* player, std::string_view targetName, uint8_t reportType,
