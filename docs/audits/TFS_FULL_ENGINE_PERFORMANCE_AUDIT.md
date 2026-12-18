@@ -235,12 +235,12 @@ Source read on 2026-12-17 from `opentibiabr/canary` (main) and `otland/forgotten
 | 5 Smart pointers | no separate audit. The repository checks (`check_shared_get_escapes`, `check_manual_delete`) stay green; no raw owning pointers were added. #371 uses a raw non-owning tile pointer only within one dispatcher call |
 | 6 Reactor / threads | TSan done, clean (§5.5). No separate reactor redesign |
 | 7 Network | #366 merged |
-| 8 Lua / GC | **not done.** Only read: the server runs a `LUA_GCSTEP` of 50 every 100 `onStepTile` events and full collections on reload and shutdown. Lua userdata lifetime was covered earlier by #357/#358/#360 |
+| 8 Lua / GC | Measured in §10, no tuning needed; the step below was removed by #373. Originally only read: the server runs a `LUA_GCSTEP` of 50 every 100 `onStepTile` events and full collections on reload and shutdown. Lua userdata lifetime was covered earlier by #357/#358/#360 |
 | 9 Map cache | **not done** |
 | 10 Leaks | LeakSanitizer through the ASan run: no leaks reported. RSS stable over 90 s runs. **No long soak test** |
 | 11 Load tests | tool merged (#364). Two sizes measured (200/2000 and 50/1000). A full bot × monster matrix **not done** |
 | 12 Build / PGO | mimalloc measured (§5.3). **PGO not done** |
-| 13 Sanitizers / soak | TSan, ASan, UBSan, LSan done and clean. **MSan not done** (it needs every dependency built with MSan). **Long soak not done** |
+| 13 Sanitizers / soak | TSan, ASan, UBSan, LSan done and clean. **MSan not done** (it needs every dependency built with MSan). A 40-minute soak was clean (§10); **a soak of many hours is not done** |
 
 ## 8. Known issues found along the way
 
@@ -258,8 +258,24 @@ Source read on 2026-12-17 from `opentibiabr/canary` (main) and `otland/forgotten
 
 **Not proven (hypotheses or untested):**
 - Gains on production hardware: everything was measured on WSL2. A production NVMe makes each fsync cheaper, so #363's absolute gain will be smaller there.
-- Behaviour under much heavier load than 200 bots / 2000 monsters, and over hours (no soak test).
-- PGO, MSan, Lua GC tuning and map cache: not done.
+- Behaviour under much heavier load than 200 bots / 2000 monsters, and over many hours (only a 40-minute soak, §10).
+- PGO, MSan and map cache: not done.
 - The remaining save limit: a durable save is refused (Busy) while that player's own flush holds the row. Removing the foreign key alone would **not** lift it (the NOWAIT probe and the `walOnWorker` guard would still refuse); it needs a different WAL design.
 
 **GO / NO-GO:** the merged PRs met the criteria (green CI on all platforms, review findings handled, full suite and database tests, sanitizers clean, measured gain). Before claiming production readiness under heavier load, a long soak test on production-like hardware is still needed. Nothing was deployed to the production VPS.
+
+## 10. Second round (2026-12-18)
+
+After the report above was merged, `main` was profiled again at 200 bots / 2000 monsters (mimalloc), and the phases still open were continued.
+
+| PR | Change | Measured effect |
+| --- | --- | --- |
+| [#372](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/372) | A monster's friends are computed when a script asks, not tracked on every move | Dispatcher 15.7% → 15.0%, process CPU 24.8% → 24.0%, RSS 240.8 → 231.3 MB (medians, 3 alternating pairs, ranges do not overlap) |
+| [#373](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/373) | Removed the manual `LUA_GCSTEP` of 50 in `onStepTile` | None claimed. In Lua 5.5 the argument is a `size_t` in bytes, so the call did practically nothing, and passing an `int` was undefined behaviour |
+| [#374](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/374) | The load-run scripts are executable | Tooling only |
+| [#375](https://github.com/Mateuzkl/forgottenserver-downgrade-1.8-8.60/pull/375) | A creature step no longer runs two spectator queries for notifications nobody uses | `Map::getSpectators` calls per move 9.0 → 7.2. CPU was lower in all 4 pairs but the ranges overlap: no CPU gain claimed |
+
+- **Lua GC:** the collector took 2.3% of the samples in one profile, so its pacing was left at the defaults.
+- **Soak, 40 minutes** (200 bots, 2000 monsters, #372, #373 and #375 together, before #372's last test-only commit): 200/200 logins, 0 disconnects, RSS between 242 and 252 MB after warm-up with no upward trend, a constant 217 open files, no deferred or dropped reactor task. This does not replace a run of many hours on production-like hardware.
+- **Profile now:** no single function dominates. The largest self time is `Map::moveCreature` at 7.8%; everything else is below 3%.
+- **Still not done:** PGO, MSan, map cache, ranged-monster path searches, the full load matrix.
