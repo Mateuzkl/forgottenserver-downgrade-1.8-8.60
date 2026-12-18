@@ -31,7 +31,7 @@ constexpr std::array<std::string_view, static_cast<size_t>(PerformanceMetric::Co
 
 constexpr std::array<std::string_view, static_cast<size_t>(MonsterIdleMetric::Count)> MONSTER_IDLE_METRIC_NAMES = {
 	"refresh_calls", "decision_true", "decision_false", "transition_to_idle", "transition_to_active",
-	"same_state_calls", "prune_calls", "targets_pruned", "friends_pruned", "attacked_cleared",
+	"same_state_calls", "prune_calls", "targets_pruned", "attacked_cleared",
 	"follow_cleared", "blocked_by_target", "blocked_by_condition", "blocked_by_summon", "blocked_by_faction",
 	"active_without_reason", "on_idle_status_calls", "damage_map_clears", "creature_check_adds",
 	"creature_check_removes",

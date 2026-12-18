@@ -39,8 +39,8 @@ struct CreatureWalkTestAccess
 
 struct MonsterTestAccess
 {
-	// The stored set, without the validation getFriendList() does on read.
-	static size_t storedFriends(const Monster& monster) { return monster.friendList.size(); }
+	// Script overrides only: friends in view are never stored.
+	static size_t friendOverrides(const Monster& monster) { return monster.friendOverrides.size(); }
 	static bool selectBlocker(Monster& monster) { return monster.selectBlockerTarget(); }
 };
 
@@ -453,11 +453,10 @@ TEST_CASE(monster_friend_list_is_validated_on_read)
 	world.place(friendMonster, Position{690, 530, 7});
 	CHECK(monster->addFriend(friendMonster.get()));
 
-	// Added while out of view, so no leave callback ever reaches the monster:
-	// the entry stays stored until the read validates it.
-	CHECK(MonsterTestAccess::storedFriends(*monster) == 1);
+	// Added while out of view, so no leave callback ever reaches the monster: the
+	// entry stays stored and the read leaves it out.
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 1);
 	CHECK(monster->getFriendList().empty());
-	CHECK(MonsterTestAccess::storedFriends(*monster) == 0);
 }
 
 TEST_CASE(monster_removes_friend_that_leaves_view)
@@ -473,12 +472,12 @@ TEST_CASE(monster_removes_friend_that_leaves_view)
 	CHECK(monster->addFriend(otherFriend.get()));
 
 	moveCreatureForMonster(friendMonster, Position{690, 500, 7});
-	// Removed by the leave itself, before any read could validate the set.
-	CHECK(MonsterTestAccess::storedFriends(*monster) == 1);
+	// Dropped by the leave itself, not by a read.
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 1);
 
-	const auto& friends = monster->getFriendList();
+	const auto friends = monster->getFriendList();
 	CHECK(friends.size() == 1);
-	CHECK(friends.begin()->lock() == otherFriend);
+	CHECK(friends.front() == otherFriend);
 }
 
 TEST_CASE(monster_friend_set_stays_bounded_without_moving)
@@ -494,7 +493,7 @@ TEST_CASE(monster_friend_set_stays_bounded_without_moving)
 		auto creature = makeMonster();
 		world.place(creature, Position{static_cast<uint16_t>(700 + i), 530, 7});
 		CHECK(monster->addFriend(creature.get()));
-		maxStored = std::max(maxStored, MonsterTestAccess::storedFriends(*monster));
+		maxStored = std::max(maxStored, MonsterTestAccess::friendOverrides(*monster));
 		farAway.push_back(std::move(creature));
 	}
 	CHECK(maxStored < 40);
@@ -502,7 +501,7 @@ TEST_CASE(monster_friend_set_stays_bounded_without_moving)
 	CHECK(monster->getFriendList().empty());
 }
 
-TEST_CASE(monster_self_move_below_threshold_keeps_friend_set)
+TEST_CASE(monster_self_move_keeps_script_friends_and_read_validates)
 {
 	WorldFixture world;
 	auto monster = makeMonster();
@@ -514,9 +513,78 @@ TEST_CASE(monster_self_move_below_threshold_keeps_friend_set)
 	selectTarget(monster, target);
 	CHECK(monster->addFriend(farAway.get()));
 	moveCreatureByDirection(monster, DIRECTION_SOUTH, Position{670, 501, 7});
-	// Below the threshold the step does not revalidate friends; the read does.
-	CHECK(MonsterTestAccess::storedFriends(*monster) == 1);
+	// The step does not revalidate friends; the read does.
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 1);
 	CHECK(monster->getFriendList().empty());
+}
+
+TEST_CASE(active_monster_lists_friends_in_view_without_storing_them)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	auto nearFriend = makeMonster();
+	auto farFriend = makeMonster();
+	auto otherInstance = makeMonster();
+	world.place(monster, Position{680, 500, 7});
+	world.place(target, Position{682, 500, 7});
+	world.place(nearFriend, Position{681, 501, 7});
+	world.place(farFriend, Position{720, 530, 7});
+	world.place(otherInstance, Position{681, 499, 7});
+	otherInstance->setInstanceID(7);
+
+	// Idle monsters track nobody.
+	CHECK(monster->getIdleStatus());
+	CHECK(monster->getFriendList().empty());
+
+	selectTarget(monster, target);
+	monster->setIdle(false);
+	const auto has = [&](const std::shared_ptr<Monster>& creature) {
+		const auto friends = monster->getFriendList();
+		return std::ranges::count(friends, std::static_pointer_cast<Creature>(creature)) == 1;
+	};
+	CHECK(has(nearFriend));
+	CHECK(!has(farFriend));
+	CHECK(!has(otherInstance));
+	CHECK(!has(monster));
+
+	// Walking in and out of view changes the result with nothing stored.
+	moveCreatureForMonster(farFriend, Position{683, 501, 7});
+	CHECK(has(farFriend));
+	moveCreatureForMonster(nearFriend, Position{720, 531, 7});
+	CHECK(!has(nearFriend));
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 0);
+}
+
+TEST_CASE(script_friend_removal_lasts_until_friend_is_noticed_again)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	auto friendMonster = makeMonster();
+	world.place(monster, Position{690, 500, 7});
+	world.place(target, Position{692, 500, 7});
+	world.place(friendMonster, Position{691, 501, 7});
+	selectTarget(monster, target);
+	monster->setIdle(false);
+	const auto listed = [&] {
+		const auto friends = monster->getFriendList();
+		return std::ranges::count(friends, std::static_pointer_cast<Creature>(friendMonster)) == 1;
+	};
+
+	CHECK(listed());
+	CHECK(!monster->addFriend(friendMonster.get())); // already known
+	CHECK(monster->removeFriend(friendMonster.get()));
+	CHECK(!monster->removeFriend(friendMonster.get()));
+	CHECK(!listed());
+	CHECK(monster->addFriend(friendMonster.get()));
+	CHECK(listed());
+
+	CHECK(monster->removeFriend(friendMonster.get()));
+	moveCreatureForMonster(friendMonster, Position{740, 530, 7});
+	moveCreatureForMonster(friendMonster, Position{691, 501, 7});
+	CHECK(listed());
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 0);
 }
 
 TEST_CASE(familiar_preserves_master_follow_across_floor_change)

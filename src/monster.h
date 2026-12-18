@@ -8,6 +8,9 @@
 #include "tile.h"
 
 #include <array>
+#include <map>
+#include <memory>
+#include <vector>
 
 class Creature;
 class Game;
@@ -24,7 +27,6 @@ namespace boss_difficulty {
 	[[nodiscard]] double lootMultiplier(uint16_t difficulty);
 }
 
-using CreatureWeakHashSet = std::set<std::weak_ptr<Creature>, std::owner_less<std::weak_ptr<Creature>>>;
 using CreatureWeakList = std::vector<std::weak_ptr<Creature>>;
 
 enum TargetSearchType_t
@@ -188,12 +190,9 @@ public:
 	bool selectTarget(Creature* creature);
 
 	const CreatureWeakList& getTargetList() const { return targetList; }
-	// Validated on read: the incremental (per-move) paths do not revalidate every friend.
-	const CreatureWeakHashSet& getFriendList()
-	{
-		pruneInvalidFriends();
-		return friendList;
-	}
+	// Friends in view, computed on each call: only scripts read them, so nothing is
+	// tracked while creatures move. Empty while idle, apart from addFriend entries.
+	std::vector<std::shared_ptr<Creature>> getFriendList() const;
 
 	bool isTarget(const Creature* creature) const;
 	bool isFleeing() const
@@ -237,12 +236,10 @@ public:
 	void callPlayerAttackEvent(Player* player);
 
 private:
-	CreatureWeakHashSet friendList;
-	// friendList size that triggers the next amortized friend revalidation in addFriend.
-	// Stale entries are weak_ptrs to make_shared monsters: each keeps the dead monster's
-	// storage allocated until pruned, so this bound is also a memory bound per monster.
-	size_t friendPruneThreshold = MIN_FRIEND_PRUNE_THRESHOLD;
-	static constexpr size_t MIN_FRIEND_PRUNE_THRESHOLD = 16;
+	// What scripts changed with addFriend (true) / removeFriend (false). An entry lasts
+	// until the creature leaves the view or the monster goes idle; a removal also ends
+	// when the creature is noticed again.
+	std::map<std::weak_ptr<Creature>, bool, std::owner_less<>> friendOverrides;
 	CreatureWeakList targetList;
 
 	std::string name;
@@ -310,10 +307,8 @@ private:
 	bool isValidKnownFriend(const std::shared_ptr<Creature>& creature) const;
 	bool isValidKnownTarget(const std::shared_ptr<Creature>& creature) const;
 	bool pruneInvalidTargetState();
-	// Drops friends that expired, left the view or are no longer friends. Returns whether any was dropped.
-	bool pruneInvalidFriends();
-	// addFriend: revalidates friends only once the list doubled since the last pass (amortized).
-	bool pruneFriendsIfGrown();
+	bool isKnownFriend(const std::shared_ptr<Creature>& creature) const;
+	void setFriendOverride(const std::shared_ptr<Creature>& creature, bool known);
 	void clearTargetList();
 	void clearFriendList();
 
