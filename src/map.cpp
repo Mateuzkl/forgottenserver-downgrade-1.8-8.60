@@ -411,11 +411,8 @@ void Map::moveCreature(Creature& creature, Tile& newTile, bool forceTeleport /* 
 
 	bool teleport = forceTeleport || !newTile.getGround() || !oldPos.isInRange(newPos, 1, 1, 0);
 
-	SpectatorVec spectators, newPosSpectators;
-	getSpectators(spectators, oldPos, true);
-	getSpectators(newPosSpectators, newPos, true);
-	spectators.addSpectators(newPosSpectators);
-	spectators.partitionByType();
+	SpectatorVec spectators;
+	getMoveSpectators(spectators, oldPos, newPos);
 
 	std::vector<int32_t> oldStackPosVector;
 	oldStackPosVector.reserve(spectators.size());
@@ -484,12 +481,27 @@ void Map::moveCreature(Creature& creature, Tile& newTile, bool forceTeleport /* 
 
 void Map::getSpectatorsInternal(SpectatorVec& spectators, const Position& centerPos, int32_t minRangeX,
                                 int32_t maxRangeX, int32_t minRangeY, int32_t maxRangeY, int32_t minRangeZ,
-                                int32_t maxRangeZ, bool onlyPlayers, bool onlyMonsters, bool onlyNpcs) const
+                                int32_t maxRangeZ, bool onlyPlayers, bool onlyMonsters, bool onlyNpcs,
+                                const Position* secondCenter /*= nullptr*/) const
 {
-	auto min_y = centerPos.y + minRangeY;
-	auto min_x = centerPos.x + minRangeX;
-	auto max_y = centerPos.y + maxRangeY;
-	auto max_x = centerPos.x + maxRangeX;
+	assert(!secondCenter || secondCenter->z == centerPos.z);
+
+	// The leaves to scan cover both centers; each creature is then tested against each.
+	const int32_t lowX = secondCenter ? std::min(centerPos.x, secondCenter->x) : centerPos.x;
+	const int32_t lowY = secondCenter ? std::min(centerPos.y, secondCenter->y) : centerPos.y;
+	const int32_t highX = secondCenter ? std::max(centerPos.x, secondCenter->x) : centerPos.x;
+	const int32_t highY = secondCenter ? std::max(centerPos.y, secondCenter->y) : centerPos.y;
+	const int32_t min_y = lowY + minRangeY;
+	const int32_t min_x = lowX + minRangeX;
+	const int32_t max_y = highY + maxRangeY;
+	const int32_t max_x = highX + maxRangeX;
+
+	const auto inRangeOf = [=](const Position& center, const Position& cpos, int32_t offsetZ) {
+		const int32_t x = cpos.x;
+		const int32_t y = cpos.y;
+		return center.y + minRangeY + offsetZ <= y && y <= center.y + maxRangeY + offsetZ &&
+		       center.x + minRangeX + offsetZ <= x && x <= center.x + maxRangeX + offsetZ;
+	};
 
 	const bool surfaceCenter = centerPos.z <= 7 && minRangeZ != maxRangeZ;
 
@@ -543,9 +555,9 @@ void Map::getSpectatorsInternal(SpectatorVec& spectators, const Position& center
 						continue;
 					}
 
-					int16_t offsetZ = centerPos.getOffsetZ(cpos);
-					if ((min_y + offsetZ) > cpos.y || (max_y + offsetZ) < cpos.y || (min_x + offsetZ) > cpos.x ||
-					    (max_x + offsetZ) < cpos.x) {
+					const int32_t offsetZ = centerPos.getOffsetZ(cpos);
+					if (!inRangeOf(centerPos, cpos, offsetZ) &&
+					    (!secondCenter || !inRangeOf(*secondCenter, cpos, offsetZ))) {
 						continue;
 					}
 
@@ -565,6 +577,32 @@ void Map::getSpectatorsInternal(SpectatorVec& spectators, const Position& center
 	}
 }
 
+namespace {
+
+// The floors a spectator query centered on centerPos scans.
+std::pair<int32_t, int32_t> spectatorFloorRange(const Position& centerPos, bool multifloor, bool onlyMonsters,
+                                                bool onlyNpcs)
+{
+	if (!multifloor) {
+		return {centerPos.z, centerPos.z};
+	}
+
+	if (centerPos.z > 7) {
+		// underground (8->15) — ±2 floors
+		return {std::max(centerPos.getZ() - 2, 0), std::min(centerPos.getZ() + 2, MAP_MAX_LAYERS - 1)};
+	}
+
+	// This is centered on the event, not on the viewer. Surface clients
+	// see all floors 0..7; viewers on 8/9 can also see events on 6/7.
+	if (onlyMonsters || onlyNpcs) {
+		// No client is involved: keep the cheaper +/-2 surface scan.
+		return {std::max(centerPos.getZ() - 2, 0), std::min(centerPos.getZ() + 2, 7)};
+	}
+	return {0, centerPos.z < 6 ? 7 : centerPos.getZ() + 2};
+}
+
+} // namespace
+
 void Map::getSpectators(SpectatorVec& spectators, const Position& centerPos, bool multifloor /*= false*/,
                         bool onlyPlayers /*= false*/, int32_t minRangeX /*= 0*/, int32_t maxRangeX /*= 0*/,
                         int32_t minRangeY /*= 0*/, int32_t maxRangeY /*= 0*/, bool onlyMonsters /*= false*/, bool onlyNpcs /*= false*/)
@@ -579,34 +617,30 @@ void Map::getSpectators(SpectatorVec& spectators, const Position& centerPos, boo
 	minRangeY = (minRangeY == 0 ? -maxViewportY : -minRangeY);
 	maxRangeY = (maxRangeY == 0 ? maxViewportY : maxRangeY);
 
-	int32_t minRangeZ;
-	int32_t maxRangeZ;
-
-	if (multifloor) {
-		if (centerPos.z > 7) {
-			// underground (8->15) — ±2 floors
-			minRangeZ = std::max(centerPos.getZ() - 2, 0);
-			maxRangeZ = std::min(centerPos.getZ() + 2, MAP_MAX_LAYERS - 1);
-		} else {
-			// This is centered on the event, not on the viewer. Surface clients
-			// see all floors 0..7; viewers on 8/9 can also see events on 6/7.
-			if (onlyMonsters || onlyNpcs) {
-				// No client is involved: keep the cheaper +/-2 surface scan.
-				minRangeZ = std::max(centerPos.getZ() - 2, 0);
-				maxRangeZ = std::min(centerPos.getZ() + 2, 7);
-			} else {
-				minRangeZ = 0;
-				maxRangeZ = centerPos.z < 6 ? 7 : centerPos.getZ() + 2;
-			}
-		}
-	} else {
-		minRangeZ = centerPos.z;
-		maxRangeZ = centerPos.z;
-	}
-
+	const auto [minRangeZ, maxRangeZ] = spectatorFloorRange(centerPos, multifloor, onlyMonsters, onlyNpcs);
 	getSpectatorsInternal(spectators, centerPos, minRangeX, maxRangeX, minRangeY, maxRangeY, minRangeZ, maxRangeZ,
 	                      onlyPlayers, onlyMonsters, onlyNpcs);
 
+	spectators.partitionByType();
+}
+
+void Map::getMoveSpectators(SpectatorVec& spectators, const Position& oldPos, const Position& newPos)
+{
+	if (oldPos.z != newPos.z || oldPos.z >= MAP_MAX_LAYERS || !oldPos.isInRange(newPos, 1, 1, 0)) {
+		// Floor changes and teleports: the two areas can be far apart.
+		SpectatorVec newPosSpectators;
+		getSpectators(spectators, oldPos, true);
+		getSpectators(newPosSpectators, newPos, true);
+		spectators.addSpectators(newPosSpectators);
+		spectators.partitionByType();
+		return;
+	}
+
+	PerformanceScope performanceScope(PerformanceMetric::MapGetSpectators);
+	// Same ranges as getSpectators(pos, true): viewport on x/y, multifloor on z.
+	const auto [minRangeZ, maxRangeZ] = spectatorFloorRange(oldPos, true, false, false);
+	getSpectatorsInternal(spectators, oldPos, -maxViewportX, maxViewportX, -maxViewportY, maxViewportY, minRangeZ,
+	                      maxRangeZ, false, false, false, &newPos);
 	spectators.partitionByType();
 }
 

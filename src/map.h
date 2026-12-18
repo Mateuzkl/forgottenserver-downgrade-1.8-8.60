@@ -257,6 +257,11 @@ public:
 	                   bool onlyPlayers = false, int32_t minRangeX = 0, int32_t maxRangeX = 0, int32_t minRangeY = 0,
 	                   int32_t maxRangeY = 0, bool onlyMonsters = false, bool onlyNpcs = false);
 
+	// The spectators of a move: every creature that getSpectators(oldPos, true) or
+	// getSpectators(newPos, true) returns, each once, partitioned by type. A step to
+	// an adjacent tile on the same floor is answered by one scan instead of two.
+	void getMoveSpectators(SpectatorVec& spectators, const Position& oldPos, const Position& newPos);
+
 	/**
 	 * Checks if you can throw an object to that position
 	 * \param fromPos from Source point
@@ -332,9 +337,12 @@ private:
 	uint32_t width = 0;
 	uint32_t height = 0;
 
+	// secondCenter, on the same floor as centerPos: also return every creature in range
+	// of it (the union of both queries, each creature once, in a single scan).
 	void getSpectatorsInternal(SpectatorVec& spectators, const Position& centerPos, int32_t minRangeX,
 	                           int32_t maxRangeX, int32_t minRangeY, int32_t maxRangeY, int32_t minRangeZ,
-	                           int32_t maxRangeZ, bool onlyPlayers, bool onlyMonsters, bool onlyNpcs) const;
+	                           int32_t maxRangeZ, bool onlyPlayers, bool onlyMonsters, bool onlyNpcs,
+	                           const Position* secondCenter = nullptr) const;
 
 	QTreeLeafNode* getOrCreateLeaf(uint16_t x, uint16_t y);
 	void forEachBasicFloorBlock(
