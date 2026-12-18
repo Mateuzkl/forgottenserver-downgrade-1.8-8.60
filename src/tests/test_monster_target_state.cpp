@@ -501,7 +501,7 @@ TEST_CASE(monster_friend_set_stays_bounded_without_moving)
 	CHECK(monster->getFriendList().empty());
 }
 
-TEST_CASE(monster_self_move_keeps_script_friends_and_read_validates)
+TEST_CASE(monster_self_move_drops_script_friends_out_of_view)
 {
 	WorldFixture world;
 	auto monster = makeMonster();
@@ -511,9 +511,14 @@ TEST_CASE(monster_self_move_keeps_script_friends_and_read_validates)
 	world.place(target, Position{672, 500, 7});
 	world.place(farAway, Position{720, 530, 7});
 	selectTarget(monster, target);
+	auto nearby = makeMonster();
+	world.place(nearby, Position{671, 502, 7});
+	CHECK(monster->removeFriend(nearby.get()));
 	CHECK(monster->addFriend(farAway.get()));
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 2);
 	moveCreatureByDirection(monster, DIRECTION_SOUTH, Position{670, 501, 7});
-	// The step does not revalidate friends; the read does.
+	// No leave callback for what the monster itself walked away from: its own step
+	// drops that entry and keeps the one for the creature still in view.
 	CHECK(MonsterTestAccess::friendOverrides(*monster) == 1);
 	CHECK(monster->getFriendList().empty());
 }

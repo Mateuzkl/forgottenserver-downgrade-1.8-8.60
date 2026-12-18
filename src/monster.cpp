@@ -925,6 +925,12 @@ bool Monster::isValidKnownTarget(const std::shared_ptr<Creature>& creature) cons
 
 bool Monster::pruneInvalidTargetState()
 {
+	// The monster's own step can take a creature out of view without a leave callback.
+	if (!friendOverrides.empty()) {
+		std::erase_if(friendOverrides,
+		              [this](const auto& entry) { return !isValidKnownFriend(entry.first.lock()); });
+	}
+
 	const bool metricsEnabled = g_performanceMetrics.isEnabled();
 	if (metricsEnabled) {
 		g_performanceMetrics.recordMonsterIdle(MonsterIdleMetric::PruneCalls);
