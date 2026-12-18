@@ -435,3 +435,41 @@ TEST_CASE(cipsoft_single_message_limit_enforced_by_protocol_and_protocolgame)
 }
 
 TFS_TEST_MAIN()
+
+// OutputMessage no longer zero-fills its 64 KB buffer (a pooled block holds the
+// bytes of earlier frames). Every byte that goes on the wire must still be one
+// the frame wrote: a frame built in a buffer full of stale bytes must equal,
+// byte for byte, the same frame built in a zero-filled buffer.
+TEST_CASE(output_frame_never_contains_stale_buffer_bytes)
+{
+	const auto buildFrame = [](uint8_t fill, uint16_t payloadLength, bool encrypted, bool checksum) {
+		WireProtocol protocol(encrypted, checksum);
+		auto output = OutputMessagePool::getOutputMessage();
+		std::memset(output->getBuffer(), fill, NETWORKMESSAGE_MAXSIZE);
+		std::vector<uint8_t> payload(payloadLength);
+		for (size_t i = 0; i < payload.size(); ++i) {
+			payload[i] = static_cast<uint8_t>((i * 13u + 5u) & 0xFFu);
+		}
+		CHECK(output->append(std::span<const uint8_t>{payload}));
+		protocol.onSendMessage(output);
+		CHECK(output->getLength() > 0);
+		const uint8_t* wire = output->getOutputBuffer();
+		return std::vector<uint8_t>(wire, wire + output->getLength());
+	};
+
+	std::vector<uint16_t> lengths;
+	for (uint16_t length = 1; length <= 64; ++length) {
+		lengths.push_back(length);
+	}
+	lengths.push_back(1000);
+	lengths.push_back(NetworkMessage::CIPSOFT_MAX_PAYLOAD_LENGTH - 7);
+	for (const bool encrypted : {true, false}) {
+		for (const bool checksum : {true, false}) {
+			for (const uint16_t length : lengths) {
+				const auto zeroed = buildFrame(0x00, length, encrypted, checksum);
+				const auto stale = buildFrame(0xA5, length, encrypted, checksum);
+				CHECK(zeroed == stale);
+			}
+		}
+	}
+}

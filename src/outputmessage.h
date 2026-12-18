@@ -13,16 +13,19 @@
 class OutputMessage : public NetworkMessage
 {
 public:
-	OutputMessage() = default;
+	// The 64 KB buffer is not zero-filled: see NetworkMessage::UninitializedBufferTag.
+	OutputMessage() noexcept : NetworkMessage(UninitializedBufferTag{}) {}
 	~OutputMessage() = default;
 
 	// non-copyable
 	OutputMessage(const OutputMessage&) = delete;
 	OutputMessage& operator=(const OutputMessage&) = delete;
 
-	// movable (allows efficient ownership transfer)
-	OutputMessage(OutputMessage&&) noexcept = default;
-	OutputMessage& operator=(OutputMessage&&) noexcept = default;
+	// Not movable either: a move would copy the whole 64 KB buffer, including its
+	// unwritten (indeterminate) tail. Messages are only ever shared through
+	// OutputMessage_ptr, so ownership moves with the pointer.
+	OutputMessage(OutputMessage&&) = delete;
+	OutputMessage& operator=(OutputMessage&&) = delete;
 
 	static constexpr MsgSize_t MAX_PAYLOAD_LENGTH = MAX_ENCRYPTED_PAYLOAD_LENGTH;
 
