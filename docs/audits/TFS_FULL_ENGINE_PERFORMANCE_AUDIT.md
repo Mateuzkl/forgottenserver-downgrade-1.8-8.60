@@ -86,9 +86,11 @@ Process CPU 39.7%, dispatcher thread 29.7%. RSS 262 MB. 200/200 logins, 0 discon
 
 `player_save_async_pending` has a foreign key to `players`. An insert takes a shared lock on the player row. When a worker transaction held that row, a save on the dispatcher waited up to `innodb_lock_wait_timeout`, freezing the game loop.
 
-#362 fixes it this way:
+#362 fixes it this way, on servers that support `FOR UPDATE NOWAIT` (MySQL 8.0.1+, MariaDB 10.3+):
 - WAL writes run under READ COMMITTED (when the binlog format allows it) with the lock wait capped at 1 s.
 - A `FOR UPDATE NOWAIT` probe answers "Busy" instead of waiting.
+
+On servers without NOWAIT neither applies: the save keeps the previous waiting behaviour, up to `innodb_lock_wait_timeout`, and a warning is logged. In both cases:
 - An ordered per-player queue keeps saves in order.
 - Unsaved snapshots go to `data/save-quarantine` instead of being lost on shutdown timeout.
 
