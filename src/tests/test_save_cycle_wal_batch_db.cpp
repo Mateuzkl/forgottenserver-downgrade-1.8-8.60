@@ -75,6 +75,9 @@ struct SaveManagerTestAccess
 
 namespace {
 
+// Set when the server lacks FOR UPDATE NOWAIT: the NOWAIT-only scenario did not run.
+bool noWaitUnsupported = false;
+
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
@@ -430,6 +433,22 @@ TEST_CASE(save_cycle_writes_every_wal_in_one_commit)
 
 	// 3. One player's row is locked by another transaction: the others are
 	//    batched and saved meanwhile; the locked one is saved after release.
+	//    NOWAIT only: without it the locked player's WAL write waits on the dispatcher.
+	bool noWait = false;
+	unsigned probeError = 0;
+	dispatch([&] {
+		noWait = Database::getInstance().executeQuery("SELECT `id` FROM `players` WHERE 1=0 FOR UPDATE NOWAIT");
+		probeError = Database::getInstance().getLastErrno();
+	});
+	if (!noWait) {
+		// Only the missing syntax is a skip; any other probe error is a failure.
+		CHECK(probeError == 1064 /* ER_PARSE_ERROR */);
+		if (probeError == 1064) {
+			std::cout << "[SKIP] the database server does not support FOR UPDATE NOWAIT: locked-row scenario not run\n";
+			noWaitUnsupported = true;
+		}
+		return;
+	}
 	{
 		const uint32_t lockedIndex = PLAYER_COUNT / 2;
 		const uint32_t lockedGuid = FIRST_GUID + lockedIndex;
@@ -462,5 +481,6 @@ int main()
 		std::cout << "[SKIP] TFS_TEST_DB_NAME is required for the real MySQL save cycle batching tests\n";
 		return 77;
 	}
-	return tfs::tests::run();
+	const int result = tfs::tests::run();
+	return noWaitUnsupported && result == 0 ? 77 : result; // a skipped scenario is never a pass
 }

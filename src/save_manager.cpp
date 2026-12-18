@@ -728,12 +728,19 @@ bool SaveManager::schedulePlayerFlush(Player* player, bool trackSaveAll /* = fal
 	}
 	if (walBatch && durability == Durability::Ordered) {
 		// Dispatched by schedulePlayerFlushes once the batched WAL commit is done.
-		// The entry is stored before the player is marked in flight: if storing it
-		// throws, nothing was marked and nothing is left stranded.
-		walBatch->push_back({guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, false}});
+		// Every stored entry is dispatched (the collecting guard), so it must already be
+		// marked in flight and counted: mark first, and take the mark back if storing
+		// the entry throws (nothing stored, nothing dispatched, the exception propagates
+		// as on the unbatched path).
 		flushInFlight.insert(guid);
+		try {
+			walBatch->push_back({guid, PendingPlayerFlush{player->getName(), std::move(*save), trackSaveAll, false}});
+		} catch (...) {
+			flushInFlight.erase(guid);
+			throw;
+		}
 		if (trackSaveAll) {
-			beginTrackedFlush();
+			beginTrackedFlush(); // noexcept: a stored entry is always counted
 		}
 		return true;
 	}
