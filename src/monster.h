@@ -188,7 +188,12 @@ public:
 	bool selectTarget(Creature* creature);
 
 	const CreatureWeakList& getTargetList() const { return targetList; }
-	const CreatureWeakHashSet& getFriendList() const { return friendList; }
+	// Validated on read: the incremental (per-move) paths do not revalidate every friend.
+	const CreatureWeakHashSet& getFriendList()
+	{
+		pruneInvalidFriends();
+		return friendList;
+	}
 
 	bool isTarget(const Creature* creature) const;
 	bool isFleeing() const
@@ -233,6 +238,11 @@ public:
 
 private:
 	CreatureWeakHashSet friendList;
+	// friendList size that triggers the next amortized friend revalidation in addFriend.
+	// Stale entries are weak_ptrs to make_shared monsters: each keeps the dead monster's
+	// storage allocated until pruned, so this bound is also a memory bound per monster.
+	size_t friendPruneThreshold = MIN_FRIEND_PRUNE_THRESHOLD;
+	static constexpr size_t MIN_FRIEND_PRUNE_THRESHOLD = 16;
 	CreatureWeakList targetList;
 
 	std::string name;
@@ -300,6 +310,10 @@ private:
 	bool isValidKnownFriend(const std::shared_ptr<Creature>& creature) const;
 	bool isValidKnownTarget(const std::shared_ptr<Creature>& creature) const;
 	bool pruneInvalidTargetState();
+	// Drops friends that expired, left the view or are no longer friends. Returns whether any was dropped.
+	bool pruneInvalidFriends();
+	// addFriend: revalidates friends only once the list doubled since the last pass (amortized).
+	bool pruneFriendsIfGrown();
 	void clearTargetList();
 	void clearFriendList();
 
@@ -344,6 +358,7 @@ private:
 	void getPathSearchParams(const Creature* creature, FindPathParams& fpp) const override;
 
 	friend class LuaScriptInterface;
+	friend struct MonsterTestAccess;
 };
 
 namespace monster_level {
