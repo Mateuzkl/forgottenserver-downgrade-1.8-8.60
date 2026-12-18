@@ -4,9 +4,12 @@
 #include "../map.h"
 #include "../performance_metrics.h"
 #include "../tile.h"
+#include "../tools.h"
 #include "test_support.h"
 
 #include <limits>
+#include <random>
+#include <set>
 
 namespace {
 
@@ -291,6 +294,209 @@ TEST_CASE(pathfinding_map_walk_cost_keeps_generic_semantics)
 	CHECK(AStarNodes::GetMapWalkCost(node, Position{802, 802, 7}) == MAP_DIAGONALWALKCOST);
 	CHECK(AStarNodes::GetMapWalkCost(node, Position{802, 801, 7}) == MAP_NORMALWALKCOST);
 	CHECK(AStarNodes::GetMapWalkCost(node, Position{800, 802, 7}) == MAP_NORMALWALKCOST);
+}
+
+namespace {
+
+FindPathParams meleePathParams(bool fullPathSearch, bool allowDiagonal)
+{
+	FindPathParams params;
+	params.fullPathSearch = fullPathSearch;
+	params.allowDiagonal = allowDiagonal;
+	params.clearSight = false;
+	params.maxSearchDist = 12;
+	params.minTargetDist = 1;
+	params.maxTargetDist = 1;
+	return params;
+}
+
+BlockedPositions ringAround(const Position& center)
+{
+	BlockedPositions ring;
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			if (dx != 0 || dy != 0) {
+				ring.emplace(center.x + dx, center.y + dy);
+			}
+		}
+	}
+	return ring;
+}
+
+} // namespace
+
+// Every tile around the target is taken (the target is surrounded): no melee
+// search can succeed, and it fails without opening a single A* node.
+TEST_CASE(pathfinding_fails_without_searching_when_every_melee_goal_is_blocked)
+{
+	PathMetricsFixture metrics;
+	const Position target{905, 900, 7};
+	Map map;
+	addGrid(map, 890, 920, 890, 910, ringAround(target));
+
+	for (const bool fullPathSearch : {true, false}) {
+		for (const bool allowDiagonal : {true, false}) {
+			const uint64_t nodesBefore = g_performanceMetrics.getPathNodesVisited();
+			const uint64_t tilesBefore = g_performanceMetrics.getPathTilesRead();
+			std::vector<Direction> directions;
+			CHECK(!findPath(map, Position{898, 900, 7}, target, meleePathParams(fullPathSearch, allowDiagonal),
+			                directions));
+			CHECK(directions.empty());
+			CHECK(g_performanceMetrics.getPathNodesVisited() == nodesBefore);
+			CHECK(g_performanceMetrics.getPathTilesRead() - tilesBefore <= 8);
+		}
+	}
+}
+
+// One free tile around the target, in each of the 8 places: the search still
+// finds it and the path ends on it.
+TEST_CASE(pathfinding_reaches_the_only_free_melee_goal)
+{
+	const Position target{905, 900, 7};
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			if (dx == 0 && dy == 0) {
+				continue;
+			}
+			const Position freeGoal{static_cast<uint16_t>(target.x + dx), static_cast<uint16_t>(target.y + dy), 7};
+			BlockedPositions blocked = ringAround(target);
+			blocked.erase({freeGoal.x, freeGoal.y});
+			Map map;
+			addGrid(map, 890, 920, 890, 910, blocked);
+
+			for (const bool allowDiagonal : {true, false}) {
+				const Position start{898, 900, 7};
+				std::vector<Direction> directions;
+				CHECK(findPath(map, start, target, meleePathParams(true, allowDiagonal), directions));
+				Position end = start;
+				for (auto it = directions.rbegin(); it != directions.rend(); ++it) {
+					end = getNextPosition(*it, end);
+				}
+				CHECK(end == freeGoal);
+			}
+		}
+	}
+}
+
+// Already next to a surrounded target: the only goal is the start tile, which
+// is reported as reached with an empty path.
+TEST_CASE(pathfinding_succeeds_in_place_next_to_a_surrounded_target)
+{
+	const Position target{905, 900, 7};
+	const Position start{904, 900, 7};
+	BlockedPositions blocked = ringAround(target);
+	blocked.erase({start.x, start.y});
+	Map map;
+	addGrid(map, 890, 920, 890, 910, blocked);
+
+	for (const bool fullPathSearch : {true, false}) {
+		std::vector<Direction> directions;
+		CHECK(findPath(map, start, target, meleePathParams(fullPathSearch, true), directions));
+		CHECK(directions.empty());
+	}
+}
+
+// Differential check of the fast-fail on random layouts. Whenever the search fails
+// without opening a single node (the fast-fail fired), an independent breadth-first
+// search over the same tiles, with the same goal condition, must find no reachable
+// goal either: the fast-fail never drops a valid path. Also covers goals that are
+// free but unreachable, start tiles next to a goal, and non-melee ranges as control.
+TEST_CASE(pathfinding_fast_fail_never_drops_a_reachable_goal)
+{
+	PathMetricsFixture metrics;
+	std::mt19937 rng(368);
+	const Position target{900, 900, 7};
+	const uint16_t minX = 890, maxX = 910, minY = 890, maxY = 910;
+	uint32_t fastFails = 0, reachable = 0, checked = 0;
+
+	for (int layout = 0; layout < 1500; ++layout) {
+		const int densityPercent = 15 + static_cast<int>(rng() % 60);
+		BlockedPositions blocked;
+		for (uint16_t y = minY; y <= maxY; ++y) {
+			for (uint16_t x = minX; x <= maxX; ++x) {
+				if (static_cast<int>(rng() % 100) < densityPercent) {
+					blocked.emplace(x, y);
+				}
+			}
+		}
+		Position start;
+		do {
+			start = Position{static_cast<uint16_t>(minX + rng() % (maxX - minX + 1)),
+			                 static_cast<uint16_t>(minY + rng() % (maxY - minY + 1)), 7};
+		} while (start == target);
+		blocked.erase({start.x, start.y}); // the creature stands there
+		Map map;
+		addGrid(map, minX, maxX, minY, maxY, blocked);
+
+		for (const auto& [minDist, maxDist] : {std::pair{1, 1}, std::pair{0, 1}, std::pair{0, 0}, std::pair{1, 2}}) {
+			for (const bool fullPathSearch : {true, false}) {
+				for (const bool allowDiagonal : {true, false}) {
+					FindPathParams params = meleePathParams(fullPathSearch, allowDiagonal);
+					params.minTargetDist = minDist;
+					params.maxTargetDist = maxDist;
+					const FrozenPathingConditionCall condition(target);
+
+					// Reference: every tile reachable from the start through walkable tiles,
+					// inside the same search box, checked with the same goal condition.
+					bool goalReachable = false;
+					std::set<std::pair<uint16_t, uint16_t>> seen{{start.x, start.y}};
+					std::vector<Position> frontier{start};
+					while (!frontier.empty() && !goalReachable) {
+						const Position current = frontier.back();
+						frontier.pop_back();
+						int32_t bestMatch = 0;
+						if (condition(start, current, params, bestMatch)) {
+							goalReachable = true;
+							break;
+						}
+						for (int dy = -1; dy <= 1; ++dy) {
+							for (int dx = -1; dx <= 1; ++dx) {
+								if ((dx == 0 && dy == 0) || (!allowDiagonal && dx != 0 && dy != 0)) {
+									continue;
+								}
+								const int nx = current.x + dx, ny = current.y + dy;
+								if (nx < minX || nx > maxX || ny < minY || ny > maxY ||
+								    std::abs(nx - start.x) > params.maxSearchDist ||
+								    std::abs(ny - start.y) > params.maxSearchDist ||
+								    blocked.contains({static_cast<uint16_t>(nx), static_cast<uint16_t>(ny)})) {
+									continue;
+								}
+								if (seen.emplace(static_cast<uint16_t>(nx), static_cast<uint16_t>(ny)).second) {
+									frontier.push_back(Position{static_cast<uint16_t>(nx), static_cast<uint16_t>(ny), 7});
+								}
+							}
+						}
+					}
+
+					const uint64_t nodesBefore = g_performanceMetrics.getPathNodesVisited();
+					std::vector<Direction> directions;
+					const bool found = findPath(map, start, target, params, directions);
+					const bool fastFailed = !found && g_performanceMetrics.getPathNodesVisited() == nodesBefore;
+					++checked;
+					reachable += goalReachable ? 1 : 0;
+					if (fastFailed) {
+						++fastFails;
+						CHECK(!goalReachable);
+						if (goalReachable) {
+							std::cout << "[pathfinding] dropped a reachable goal: layout=" << layout
+							          << " start=" << start.x << "," << start.y << " min=" << minDist
+							          << " max=" << maxDist << " full=" << fullPathSearch
+							          << " diagonal=" << allowDiagonal << "\n";
+							return;
+						}
+					}
+					// A non-melee range never takes the fast-fail.
+					if (maxDist > 1) {
+						CHECK(!fastFailed);
+					}
+				}
+			}
+		}
+	}
+	std::cout << "[pathfinding] differential: searches=" << checked << " fast_fails=" << fastFails
+	          << " reference_reachable=" << reachable << "\n";
+	CHECK(fastFails > 1000); // the property was really exercised
+	CHECK(reachable > 1000);
 }
 
 TFS_TEST_MAIN()
