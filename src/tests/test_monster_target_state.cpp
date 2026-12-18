@@ -524,6 +524,34 @@ TEST_CASE(monster_self_move_drops_script_friends_out_of_view)
 	CHECK(monster->getFriendList().empty());
 }
 
+TEST_CASE(monster_walking_away_and_back_forgets_script_friend_changes)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	auto friendMonster = makeMonster();
+	const Position start{800, 500, 7};
+	const Position away{801, 500, 7};
+	world.place(monster, start);
+	world.place(target, Position{803, 500, 7});
+	// On the last column the monster sees: one step east takes it out of view.
+	world.place(friendMonster, Position{static_cast<uint16_t>(start.x - Map::maxClientViewportX - 1), 500, 7});
+	selectTarget(monster, target);
+	CHECK(monster->getFriendList().size() == 1);
+	CHECK(monster->removeFriend(friendMonster.get()));
+	CHECK(monster->getFriendList().empty());
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 1);
+
+	moveCreatureByDirection(monster, DIRECTION_EAST, away);
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 0);
+	CHECK(monster->getFriendList().empty());
+
+	moveCreatureByDirection(monster, DIRECTION_WEST, start);
+	CHECK(monster->getFriendList().size() == 1);
+	CHECK(monster->getFriendList().front() == friendMonster);
+	CHECK(MonsterTestAccess::friendOverrides(*monster) == 0);
+}
+
 TEST_CASE(active_monster_lists_friends_in_view_without_storing_them)
 {
 	WorldFixture world;
