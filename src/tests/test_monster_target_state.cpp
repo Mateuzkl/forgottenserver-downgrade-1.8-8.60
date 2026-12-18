@@ -9,6 +9,7 @@
 #include "../item.h"
 #include "../monster.h"
 #include "../npc.h"
+#include "../performance_metrics.h"
 #include "../movement.h"
 #include "../player.h"
 #include "../scriptmanager.h"
@@ -929,6 +930,70 @@ TEST_CASE(monster_does_not_treat_its_followed_target_as_a_blocker)
 	selectTarget(monster, followed);
 	CHECK(!MonsterTestAccess::selectBlocker(*monster));
 	CHECK(monster->getAttackedCreatureShared() == followed);
+}
+
+TEST_CASE(creature_step_queries_spectators_only_for_what_they_need)
+{
+	WorldFixture world;
+	auto npc = std::make_shared<TestCreature>();
+	const Position from{760, 500, 7};
+	const Position to{761, 500, 7};
+	world.place(npc, from);
+	ensureTile(to);
+
+	struct MetricsScope
+	{
+		bool previous = g_performanceMetrics.isEnabled();
+		MetricsScope() { g_performanceMetrics.setEnabled(true); }
+		~MetricsScope() { g_performanceMetrics.setEnabled(previous); }
+	} metricsScope;
+	const auto queriesOf = [](const auto& step) {
+		const auto before = g_performanceMetrics.getMetricCalls(PerformanceMetric::MapGetSpectators);
+		step();
+		return g_performanceMetrics.getMetricCalls(PerformanceMetric::MapGetSpectators) - before;
+	};
+
+	// One query: the spectators of the step itself.
+	CHECK(queriesOf([&] { moveCreatureForMonster(npc, to); }) == 1);
+
+	// A source tile over the update threshold still refreshes its viewers.
+	Tile* crowded = g_game.map.getTile(to);
+	for (size_t i = 0; i <= TILE_UPDATE_THRESHOLD; ++i) {
+		crowded->internalAddThing(std::make_shared<Item>(0).get());
+	}
+	CHECK(queriesOf([&] { moveCreatureForMonster(npc, from); }) == 2);
+}
+
+TEST_CASE(player_step_closes_containers_out_of_reach)
+{
+	WorldFixture world;
+	static const uint16_t containerId = [] {
+		for (size_t id = 1; id < Item::items.size(); ++id) {
+			if (Item::items[id].id != 0 && Item::items[id].isContainer()) {
+				return static_cast<uint16_t>(id);
+			}
+		}
+		return uint16_t{0};
+	}();
+	CHECK(containerId != 0);
+
+	auto player = makePlayer();
+	auto bystander = makePlayer();
+	world.place(player, Position{770, 500, 7});
+	world.place(bystander, Position{771, 500, 7});
+	auto container = Item::CreateItemAsContainer(containerId, 1);
+	CHECK(container);
+	g_game.map.getTile(Position{770, 500, 7})->internalAddThing(container.get());
+	player->addContainer(0, container.get());
+	bystander->addContainer(0, container.get());
+	CHECK(player->getOpenContainers().size() == 1);
+
+	moveCreatureForMonster(player, Position{770, 501, 7});
+	CHECK(player->getOpenContainers().size() == 1);
+	moveCreatureForMonster(player, Position{770, 502, 7});
+	CHECK(player->getOpenContainers().empty());
+	// Somebody else's step does not touch a player who stayed in reach.
+	CHECK(bystander->getOpenContainers().size() == 1);
 }
 
 TFS_TEST_MAIN()
