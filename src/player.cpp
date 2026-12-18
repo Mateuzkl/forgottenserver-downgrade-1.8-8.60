@@ -3223,8 +3223,15 @@ void Player::onRemoveCreature(Creature* creature, bool isLogout)
 		bool saved = false;
 		bool queued = false;
 		for (uint32_t tries = 0; tries < 3; ++tries) {
-			if (g_saveManager.savePlayerSync(this)) {
+			// orderedFallback: if the rows are locked, queue the latest state in
+			// order instead of stalling the dispatcher (relogin waits for it).
+			const auto result = g_saveManager.savePlayerSyncResult(this, true);
+			if (result == SaveManager::SyncSaveResult::Committed) {
 				saved = true;
+				break;
+			}
+			if (result == SaveManager::SyncSaveResult::Queued) {
+				queued = true;
 				break;
 			}
 			if (g_saveManager.hasFailedRecovery(guid)) { break; }
@@ -3232,7 +3239,7 @@ void Player::onRemoveCreature(Creature* creature, bool isLogout)
 		}
 
 		if (queued) {
-			LOG_INFO(fmt::format("[SaveManager] guid={} stage=logout latest_state=wal flush=pending", guid));
+			LOG_INFO(fmt::format("[SaveManager] guid={} stage=logout latest_state=queued flush=pending", guid));
 		} else if (!saved) {
 			LOG_ERROR(fmt::format("Error while saving player: {}", getName()));
 		}

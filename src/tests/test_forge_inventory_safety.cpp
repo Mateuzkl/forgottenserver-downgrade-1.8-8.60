@@ -239,6 +239,56 @@ TEST_CASE(test_completely_full_inventory_and_multi_stack_partial_rejection)
 	CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == stackSize);
 }
 
+TEST_CASE(test_add_items_exact_commit_refusal_takes_every_added_item_back)
+{
+	// Supply Stash withdrawal: the items are staged, then the save decides. A Busy save
+	// (rows locked, nothing written) returns false from the hook and must leave the
+	// inventory exactly as before, including a stack the add topped up.
+	ensureItemsLoaded();
+	const uint16_t stackSize = Item::items[ITEM_SLIVER].stackSize;
+
+	PlacedPlayerFixture fx;
+	auto bag = equipFullEquipmentSlots(*fx.player);
+	Container* container = bag->getContainer();
+	auto existing = Item::CreateItem(ITEM_SLIVER, static_cast<uint16_t>(stackSize - 2));
+	CHECK(existing != nullptr);
+	container->internalAddThing(existing.get());
+	const uint32_t before = fx.player->getItemTypeCount(ITEM_SLIVER);
+	const uint32_t addCount = static_cast<uint32_t>(stackSize) + 5; // tops up the stack and adds new ones
+
+	uint32_t seenInHook = 0;
+	int calls = 0;
+	CHECK(g_game.internalPlayerAddItemsExact(fx.player.get(), ITEM_SLIVER, addCount, -1, 0, [&] {
+		++calls;
+		seenInHook = fx.player->getItemTypeCount(ITEM_SLIVER);
+		return false;
+	}) == RETURNVALUE_NOTPOSSIBLE);
+	CHECK(calls == 1);
+	CHECK(seenInHook == before + addCount); // the hook sees the staged items (they go into the snapshot)
+	CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == before);
+	CHECK(existing->getItemCount() == stackSize - 2);
+	CHECK(fx.tileItemCount(ITEM_SLIVER) == 0);
+	CHECK(!fx.player->isPersistenceQuarantined());
+
+	// Accepted: the items stay.
+	calls = 0;
+	CHECK(g_game.internalPlayerAddItemsExact(fx.player.get(), ITEM_SLIVER, addCount, -1, 0, [&] {
+		++calls;
+		return true;
+	}) == RETURNVALUE_NOERROR);
+	CHECK(calls == 1);
+	CHECK(fx.player->getItemTypeCount(ITEM_SLIVER) == before + addCount);
+
+	// A failed add never runs the hook.
+	fillRemainingSlots(*container, 0);
+	calls = 0;
+	CHECK(g_game.internalPlayerAddItemsExact(fx.player.get(), ITEM_SLIVER, 1000, -1, 0, [&] {
+		++calls;
+		return true;
+	}) != RETURNVALUE_NOERROR);
+	CHECK(calls == 0);
+}
+
 TEST_CASE(test_insufficient_capacity_rejected_without_partial_insert_or_floor_drop)
 {
 	ensureItemsLoaded();

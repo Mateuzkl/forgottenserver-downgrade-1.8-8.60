@@ -67,9 +67,13 @@ public:
 		// Executed in the same commit as the snapshot; matches this WAL generation.
 		std::string walClearQuery;
 		uint64_t supplyStashRevision = 0;
+		// Header row (query_index 0) of this snapshot's WAL generation (escaped SQL literal).
+		std::string walHeader;
 	};
-	enum class FlushResult { Failed, Committed, Indeterminate };
-	static FlushResult flushPlayerSaveChecked(const PlayerSaveSnapshot& snapshot);
+	// Busy: only with noWaitGuid, the `players` row was locked by another
+	// transaction; nothing was written (rolled back) and nothing waited.
+	enum class FlushResult { Failed, Committed, Indeterminate, Busy };
+	static FlushResult flushPlayerSaveChecked(const PlayerSaveSnapshot& snapshot, uint32_t noWaitGuid = 0);
 	static std::optional<PlayerSaveSnapshot> buildPlayerSave(Player* player);
 	static bool flushPlayerSave(const PlayerSaveSnapshot& snapshot);
 	static bool addRewardItems(uint32_t playerId, const ItemBlockList& itemList, DBInsert& query_insert, PropWriteStream& propWriteStream);
