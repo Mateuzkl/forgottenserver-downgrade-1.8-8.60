@@ -1,5 +1,6 @@
 -- OTC 8.60 Houses. Keep each list fragment below the network message limit.
-local OPCODE, LIST, BUY, ERROR = 0x4D, 1, 2, 3
+-- Actions 1 and 2 used U32 prices. Only reply to clients requesting the U64 format.
+local OPCODE, LIST, BUY, ERROR = 0x4D, 4, 5, 3
 local BATCH = 64
 local handler = PacketHandler(OPCODE)
 
@@ -29,7 +30,8 @@ local function writeHouse(out, house)
     out:addString(house:getOwnerName() or "")
     out:addU16(size)
     out:addU16(house:getBedCount())
-    out:addU32(price and math.min(price, 0xFFFFFFFF) or 0xFFFFFFFF)
+    out:addByte(price ~= nil and 1 or 0)
+    if price ~= nil then out:addU64(price) end
     out:addPosition(house:getExitPosition())
 end
 
@@ -48,7 +50,7 @@ local function sendList(player)
 end
 
 function handler.onReceive(player, msg)
-    if player:isAccountManager() then return end
+    if not player:isUsingOtClient() or player:isAccountManager() then return end
     local action = NetworkGuard.readByte(msg)
     if action == LIST then
         if not NetworkGuard.cooldown(player, "houseList", 1500) then
@@ -56,14 +58,15 @@ function handler.onReceive(player, msg)
         end
         return sendList(player)
     end
-    if action ~= BUY or not NetworkGuard.canRead(msg, 9) then return end
+    -- House ID (U32), property kind (U8), confirmed price (U64).
+    if action ~= BUY or not NetworkGuard.canRead(msg, 13) then return end
     if not NetworkGuard.cooldown(player, "housePurchase", 1000) then
         return reject(player, "Please wait before trying again.")
     end
     local house = House(msg:getU32())
     local kind = msg:getByte()
-    local expectedPrice = msg:getU32()
-    if not house or kind > 1 or expectedPrice == 0xFFFFFFFF then
+    local expectedPrice = msg:getU64()
+    if not house or kind > 1 then
         return reject(player, "Invalid property. Refresh the list.")
     end
     local success, message = HousePurchase.buy(player, house, kind == 1, expectedPrice)
