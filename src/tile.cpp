@@ -1782,19 +1782,27 @@ Thing* Tile::getThing(const Player* player, size_t index) const
 void Tile::postAddNotification(Thing* thing, const Cylinder* oldParent, int32_t index,
                                cylinderlink_t link /*= LINK_OWNER*/)
 {
-	SpectatorVec spectators;
-	g_game.map.getSpectators(spectators, getPosition(), true, true);
-	for (const auto& spectator : spectators.players()) {
-		Player* player = static_cast<Player*>(spectator.get());
-		if (!InstanceUtils::isPlayerInSameInstance(player, thing->getInstanceID())) {
-			continue;
-		}
-
-		player->postAddNotification(thing, oldParent, index, LINK_NEAR);
-	}
-
 	// add a reference to this item, it may be deleted after being added (mailbox for example)
 	Creature* creature = thing->getCreature();
+	if (creature) {
+		// The only player a LINK_NEAR creature notification concerns is that player
+		// (containers now out of reach), so a step needs no spectator query.
+		if (Player* player = creature->getPlayer(); player && !player->isRemoved()) {
+			player->postAddNotification(thing, oldParent, index, LINK_NEAR);
+		}
+	} else {
+		SpectatorVec spectators;
+		g_game.map.getSpectators(spectators, getPosition(), true, true);
+		for (const auto& spectator : spectators.players()) {
+			Player* player = static_cast<Player*>(spectator.get());
+			if (!InstanceUtils::isPlayerInSameInstance(player, thing->getInstanceID())) {
+				continue;
+			}
+
+			player->postAddNotification(thing, oldParent, index, LINK_NEAR);
+		}
+	}
+
 	Item* item;
 	if (creature) {
 		item = nullptr;
@@ -1843,9 +1851,13 @@ void Tile::postRemoveNotification(Thing* thing, const Cylinder* newParent, int32
 	const auto pendingCarpetTile = autoCarpetPending ? weak_from_this().lock() : nullptr;
 
 	SpectatorVec spectators;
-	g_game.map.getSpectators(spectators, tilePos, true, true);
+	// Players ignore a LINK_NEAR creature removal: without the tile refresh below,
+	// a creature leaving needs no spectator query.
+	if (thingCount > TILE_UPDATE_THRESHOLD || !thing->getCreature()) {
+		g_game.map.getSpectators(spectators, tilePos, true, true);
+	}
 
-	for (const auto& spectator : spectators.players()) {
+	for (const auto& spectator : spectators) {
 		Player* player = static_cast<Player*>(spectator.get());
 		if (!InstanceUtils::isPlayerInSameInstance(player, thing->getInstanceID())) {
 			continue;
