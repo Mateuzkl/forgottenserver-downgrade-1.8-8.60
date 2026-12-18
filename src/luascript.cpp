@@ -1993,16 +1993,19 @@ void Lua::pushReflect(lua_State* L, const Reflect& reflect)
 	setField(L, "chance", reflect.chance);
 }
 
+namespace {
+
+// "Scope::NAME" -> "NAME". The result is the tail of a literal, so it stays null-terminated.
+// Building a std::string per constant instead gives registerFunctions() enough basic blocks to
+// keep Clang busy for over ten minutes at -O3.
+consteval std::string_view unqualifiedName(std::string_view name) { return name.substr(name.find_last_of(':') + 1); }
+
+} // namespace
+
 #define registerEnum(value) \
-	{ \
-		std::string enumName = #value; \
-		registerGlobalVariable(enumName.substr(enumName.find_last_of(':') + 1), value); \
-	}
+	registerGlobalVariable(unqualifiedName(#value), value)
 #define registerEnumIn(tableName, value) \
-	{ \
-		std::string enumName = #value; \
-		registerVariable(tableName, enumName.substr(enumName.find_last_of(':') + 1), static_cast<int64_t>(value)); \
-	}
+	registerVariable(tableName, unqualifiedName(#value), static_cast<int64_t>(value))
 #define registerEnumClass(value) \
 	{ \
 		const std::string enumClassName = #value; \
