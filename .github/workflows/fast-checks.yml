@@ -1,0 +1,53 @@
+name: Fast checks
+
+# Checks that need no engine build, so a broken invariant shows up in about a minute.
+# The native jobs still run the same CTest checks.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: fast-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  invariants:
+    name: Source invariants and Lua contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Lua
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends lua5.4
+
+      - name: Check source invariants
+        run: |
+          status=0
+          for check in source-list-parity manual-delete shared-get-escapes protocolgame-handshake shop-podium-protocol; do
+            echo "== $check"
+            cmake -DPROJECT_SOURCE_DIR="$PWD" -P "tools/check-$check.cmake" || status=1
+          done
+          exit "$status"
+
+      - name: Test step tile callbacks
+        run: lua5.4 tools/test_step_tile_callbacks.lua data/events/scripts/player.lua
+
+      - name: Test sound port registration
+        run: lua5.4 src/tests/test_sound_port.lua
+
+      - name: Test native build selection
+        run: bash .github/tests/native_changes.sh
