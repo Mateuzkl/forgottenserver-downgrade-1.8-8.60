@@ -65,16 +65,21 @@ end
 -- Include expired auctions until startup settlement clears them. The native
 -- purchase transaction rechecks the locked row before changing ownership.
 function HousePurchase.pendingAuctions(houseId)
-    local query = "SELECT `id` FROM `houses` WHERE (`bid_end` <> 0 OR `highest_bidder` <> 0 OR `bid` <> 0 OR `last_bid` <> 0)"
+    -- storeQuery returns false for both errors and empty results. Include a
+    -- marker row so a successful query always returns a result set.
+    local query = "SELECT `id`, 1 AS `pending` FROM `houses` WHERE " ..
+        "(`bid_end` <> 0 OR `highest_bidder` <> 0 OR `bid` <> 0 OR `last_bid` <> 0)"
     if houseId then query = query .. " AND `id` = " .. houseId end
+    local rows = db.storeQuery(query .. " UNION ALL SELECT 0, 0")
+    if not rows then return nil end
+
     local auctions = {}
-    local rows = db.storeQuery(query)
-    if rows then
-        repeat
+    repeat
+        if result.getDataInt(rows, "pending") == 1 then
             auctions[result.getDataInt(rows, "id")] = true
-        until not result.next(rows)
-        result.free(rows)
-    end
+        end
+    until not result.next(rows)
+    result.free(rows)
     return auctions
 end
 
@@ -97,7 +102,11 @@ function HousePurchase.buy(player, house, guildhall, expectedPrice)
         return false, guildhall and "This guildhall already has an owner." or "This house already has an owner."
     end
     local id = house:getId()
-    if HousePurchase.pendingAuctions(id)[id] then
+    local auctions = HousePurchase.pendingAuctions(id)
+    if not auctions then
+        return false, "Could not verify auction status. Please try again later.", true
+    end
+    if auctions[id] then
         return false, "This property is reserved for auction.", true
     end
 

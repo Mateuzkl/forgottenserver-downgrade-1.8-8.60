@@ -17,11 +17,11 @@ local function reject(player, reason)
     out:sendToPlayer(player)
 end
 
-local function writeHouse(out, house, pendingAuction)
+local function writeHouse(out, house, purchaseBlocked)
     local town = house:getTown()
     local guildhall = house:getType() == HOUSE_TYPE_GUILDHALL
     local size = house:getTileCount()
-    local price = not pendingAuction and HousePurchase.price(size) or nil
+    local price = not purchaseBlocked and HousePurchase.price(size) or nil
     out:addU32(house:getId())
     out:addString(house:getName())
     out:addString(town and town:getName() or "Unknown")
@@ -45,7 +45,7 @@ local function sendList(player)
         out:addByte(last - first + 1)
         for i = first, last do
             local house = houses[i]
-            writeHouse(out, house, auctions[house:getId()])
+            writeHouse(out, house, not auctions or auctions[house:getId()])
         end
         out:sendToPlayer(player)
     end
@@ -71,11 +71,11 @@ function handler.onReceive(player, msg)
     if not house or kind > 1 then
         return reject(player, "Invalid property. Refresh the list.")
     end
-    local success, message, pendingAuction = HousePurchase.buy(player, house, kind == 1, expectedPrice)
+    local success, message, purchaseBlocked = HousePurchase.buy(player, house, kind == 1, expectedPrice)
     local out = response(player, BUY)
     out:addByte(success and 1 or 0)
     out:addString(message)
-    writeHouse(out, house, pendingAuction)
+    writeHouse(out, house, purchaseBlocked)
     out:sendToPlayer(player)
 end
 
