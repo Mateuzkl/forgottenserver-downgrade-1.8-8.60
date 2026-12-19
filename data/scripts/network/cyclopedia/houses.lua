@@ -3,6 +3,7 @@
 local OPCODE, LIST, BUY, ERROR = 0x4D, 4, 5, 3
 local BATCH = 64
 local handler = PacketHandler(OPCODE)
+local pendingLists = {}
 
 local function response(player, action)
     local out = NetworkMessage(player)
@@ -35,9 +36,8 @@ local function writeHouse(out, house, purchaseBlocked)
     out:addPosition(house:getExitPosition())
 end
 
-local function sendList(player)
+local function sendList(player, auctions)
     local houses = Game.getHouses()
-    local auctions = HousePurchase.pendingAuctions()
     for first = 1, math.max(1, #houses), BATCH do
         local last = math.min(first + BATCH - 1, #houses)
         local out = response(player, LIST)
@@ -51,6 +51,32 @@ local function sendList(player)
     end
 end
 
+local function requestList(player)
+    local id, guid = player:getId(), player:getGuid()
+    if pendingLists[id] then stopEvent(pendingLists[id]) end
+    pendingLists[id] = nil
+    if configManager.getNumber(configKeys.HOUSE_PRICE) < 0 then
+        return sendList(player, nil)
+    end
+
+    -- Only the latest request may reply. Never retain player userdata across
+    -- the database callback. Fall back to read-only before the client's 8s timeout.
+    local timeout
+    local function complete(auctions)
+        if pendingLists[id] ~= timeout then return end
+        pendingLists[id] = nil
+        stopEvent(timeout)
+        local current = Player(id)
+        if current and current:getGuid() == guid and current:isUsingOtClient() and not current:isAccountManager() then
+            sendList(current, auctions)
+        end
+    end
+    timeout = addEvent(complete, 5000)
+    if not timeout then return sendList(player, nil) end
+    pendingLists[id] = timeout
+    HousePurchase.loadPendingAuctions(complete)
+end
+
 function handler.onReceive(player, msg)
     if not player:isUsingOtClient() or player:isAccountManager() then return end
     local action = NetworkGuard.readByte(msg)
@@ -58,7 +84,7 @@ function handler.onReceive(player, msg)
         if not NetworkGuard.cooldown(player, "houseList", 1500) then
             return reject(player, "Please wait a moment before refreshing.")
         end
-        return sendList(player)
+        return requestList(player)
     end
     -- House ID (U32), property kind (U8), confirmed price (U64).
     if action ~= BUY or not NetworkGuard.canRead(msg, 13) then return end

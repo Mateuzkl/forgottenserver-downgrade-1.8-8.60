@@ -64,23 +64,30 @@ end
 
 -- Include expired auctions until startup settlement clears them. The native
 -- purchase transaction rechecks the locked row before changing ownership.
-function HousePurchase.pendingAuctions(houseId)
-    -- storeQuery returns false for both errors and empty results. Include a
-    -- marker row so a successful query always returns a result set.
-    local query = "SELECT `id`, 1 AS `pending` FROM `houses` WHERE " ..
-        "(`bid_end` <> 0 OR `highest_bidder` <> 0 OR `bid` <> 0 OR `last_bid` <> 0)"
-    if houseId then query = query .. " AND `id` = " .. houseId end
-    local rows = db.storeQuery(query .. " UNION ALL SELECT 0, 0")
-    if not rows then return nil end
+local auctionCondition = "(`bid_end` <> 0 OR `highest_bidder` <> 0 OR `bid` <> 0 OR `last_bid` <> 0)"
 
-    local auctions = {}
-    repeat
-        if result.getDataInt(rows, "pending") == 1 then
-            auctions[result.getDataInt(rows, "id")] = true
-        end
-    until not result.next(rows)
-    result.free(rows)
-    return auctions
+function HousePurchase.loadPendingAuctions(callback)
+    -- The marker distinguishes an empty set from a failed query.
+    local query = "SELECT `id`, 1 AS `pending` FROM `houses` WHERE " .. auctionCondition .. " UNION ALL SELECT 0, 0"
+    db.asyncStoreQuery(query, function(rows)
+        if not rows then return callback(nil) end
+        local auctions = {}
+        repeat
+            if result.getDataInt(rows, "pending") == 1 then
+                auctions[result.getDataInt(rows, "id")] = true
+            end
+        until not result.next(rows)
+        result.free(rows)
+        callback(auctions)
+    end)
+end
+
+local function hasPendingAuction(houseId)
+    local row = db.storeQuery("SELECT " .. auctionCondition .. " AS `pending` FROM `houses` WHERE `id` = " .. houseId)
+    if not row then return nil end
+    local pending = result.getDataInt(row, "pending") == 1
+    result.free(row)
+    return pending
 end
 
 function HousePurchase.buy(player, house, guildhall, expectedPrice)
@@ -90,7 +97,9 @@ function HousePurchase.buy(player, house, guildhall, expectedPrice)
     local price = HousePurchase.price(house:getTileCount())
     if not price then return false, "House purchases are disabled." end
     if expectedPrice and price ~= expectedPrice then
-        return false, "The price changed. Refresh the house list and confirm the new price."
+        -- The client replaces the listing even after a rejected purchase.
+        local blocked = hasPendingAuction(house:getId()) ~= false
+        return false, "The price changed. Refresh the house list and confirm the new price.", blocked
     end
     local level = configManager.getNumber(configKeys.HOUSE_LEVEL)
     if player:getLevel() < level then
@@ -101,12 +110,11 @@ function HousePurchase.buy(player, house, guildhall, expectedPrice)
     if HousePurchase.isOccupied(house, guildhall) then
         return false, guildhall and "This guildhall already has an owner." or "This house already has an owner."
     end
-    local id = house:getId()
-    local auctions = HousePurchase.pendingAuctions(id)
-    if not auctions then
+    local pending = hasPendingAuction(house:getId())
+    if pending == nil then
         return false, "Could not verify auction status. Please try again later.", true
     end
-    if auctions[id] then
+    if pending then
         return false, "This property is reserved for auction.", true
     end
 
