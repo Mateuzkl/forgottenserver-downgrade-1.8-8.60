@@ -1740,7 +1740,9 @@ bool Creature::isSuppress(ConditionType_t type) const
 
 int64_t Creature::getStepDuration(Direction dir) const
 {
-	int64_t stepDuration = getStepDuration();
+	// getStepDuration() already carries the cost of the last step; a step in dir costs
+	// only its own factor on top of the base duration.
+	int64_t stepDuration = getStepDuration() / std::max<uint32_t>(1, lastStepCost);
 	if ((dir & DIRECTION_DIAGONAL_MASK) != 0) {
 		stepDuration *= 3;
 	}

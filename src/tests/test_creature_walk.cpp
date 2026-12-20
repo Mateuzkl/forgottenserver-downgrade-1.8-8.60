@@ -475,6 +475,9 @@ TEST_CASE(player_diagonal_step_costs_three_steps_like_the_client_animation)
 	// The cooldown after the diagonal step must last as long as the client animates it.
 	CHECK(player.getStepDuration() == orthogonal * 3);
 	CHECK(player.getWalkDelay() > orthogonal * 2);
+	// The cost of the next step does not stack on the cost of the last one.
+	CHECK(player.getStepDuration(DIRECTION_NORTHEAST) == orthogonal * 3);
+	CHECK(player.getStepDuration(DIRECTION_NORTH) == orthogonal);
 }
 
 TFS_TEST_MAIN()

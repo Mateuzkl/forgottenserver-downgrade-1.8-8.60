@@ -37,6 +37,7 @@ DIRS = {  # opcode, dx, dy
     "NE": (0x6A, 1, -1), "SE": (0x6B, 1, 1), "SW": (0x6C, -1, 1), "NW": (0x6D, -1, -1),
 }
 OP_CANCEL_WALK = 0xB5
+OP_TEXT_MESSAGE = 0xB4
 
 
 def pos_bytes(p):
@@ -72,6 +73,18 @@ class Probe:
             body = await self.read_raw(reader)
             await self.packets.put((time.monotonic(), self.decrypt(body)))
 
+    @staticmethod
+    def is_cancel_walk(data):
+        """A refused step: 0xB5 + direction as the first message, or right after the
+        0xB4 text message (type, u16 length, text) that explains the refusal."""
+        def cancel_at(i):
+            return len(data) >= i + 2 and data[i] == OP_CANCEL_WALK and data[i + 1] < 8
+        if cancel_at(0):
+            return True
+        if len(data) >= 4 and data[0] == OP_TEXT_MESSAGE:
+            return cancel_at(4 + struct.unpack_from("<H", data, 2)[0])
+        return False
+
     async def wait_confirm(self, old, new, timeout):
         """Time of the packet holding 0x6D old ?? new, or None on cancel/timeout."""
         sig_a = b"\x6D" + pos_bytes(old)
@@ -90,8 +103,7 @@ class Probe:
                 if data[i + 7:i + 12] == sig_b:
                     return t, "ok"
                 i = data.find(sig_a, i + 1)
-            # sendCancelWalk is 0xB5 + direction, usually after a 0xB4 text message
-            if data[:1] == bytes([OP_CANCEL_WALK]) or (len(data) >= 2 and data[-2] == OP_CANCEL_WALK and data[-1] < 8):
+            if self.is_cancel_walk(data):
                 self.last_unmatched = data
                 return t, "cancel"
             self.last_unmatched = data
@@ -128,6 +140,15 @@ class Probe:
         login_ms = (time.monotonic() - t_login) * 1000
         print(f"start position {self.pos}", file=sys.stderr)
         rtask = asyncio.create_task(self.reader_task(reader))
+
+        async def keepalive():
+            # Only a client 0x1E refreshes the server's last pong; without it a long
+            # run is logged out after the vocation's noPongKickTime.
+            while True:
+                await asyncio.sleep(5)
+                await self.send(writer, b"\x1E")
+
+        ptask = asyncio.create_task(keepalive())
         await asyncio.sleep(a.settle)
         while not self.packets.empty():
             self.packets.get_nowait()
@@ -166,6 +187,7 @@ class Probe:
                           "stall_ms": stall * 1000})
             local_end = t_send + pred
             last_confirm = t_conf
+        ptask.cancel()
         await self.send(writer, b"\x14")
         # let the server finish the logout before the next run logs in on the same tile
         try:
@@ -194,8 +216,11 @@ def summarize(steps, a):
         "stall_ms": {"mean": statistics.mean(stall), "p50": q(stall, 50), "p95": q(stall, 95),
                      "steps_with_stall": sum(1 for s in stall if s > 0.5)},
         "send_interval_ms": {"p50": q(send_iv, 50), "mean": statistics.mean(send_iv)},
-        "confirm_interval_ms": {"p50": q(conf_iv, 50), "mean": statistics.mean(conf_iv),
-                                "stdev": statistics.pstdev(conf_iv), "min": min(conf_iv), "max": max(conf_iv)},
+        # intervals only between steps of the same kind; a pattern that alternates
+        # orthogonal and diagonal steps has none
+        "confirm_interval_ms": None if not conf_iv else {
+            "p50": q(conf_iv, 50), "mean": statistics.mean(conf_iv),
+            "stdev": statistics.pstdev(conf_iv), "min": min(conf_iv), "max": max(conf_iv)},
         "effective_speed_ratio": a.step_ms / statistics.mean(
             [(ok[i]["send"] - ok[i - 1]["send"]) * 1000 / (a.diagonal_factor if ok[i - 1]["diag"] else 1)
              for i in range(1, len(ok))]),

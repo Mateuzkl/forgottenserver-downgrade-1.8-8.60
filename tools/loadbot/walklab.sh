@@ -14,14 +14,26 @@ mkdir -p "$out"; out=$(realpath "$out")
 run=$(mktemp -d /tmp/walklab-run.XXXXXXXX)
 fixture=$(mktemp -d /tmp/walklab-mysql.XXXXXXXX)
 socket="$fixture/mysql.sock"; mpid=; spid=
+# The lab owns the root qdisc of lo only while it installed one; never touch a qdisc
+# that someone else set up (another run, or the operator).
+own_qdisc=0
+drop_qdisc() {
+    if (( own_qdisc )); then
+        tc qdisc del dev lo root 2>/dev/null || true
+        own_qdisc=0
+    fi
+}
 cleanup() {
-    tc qdisc del dev lo root 2>/dev/null || true
+    drop_qdisc
     [[ -n "$spid" ]] && kill -TERM "$spid" 2>/dev/null && wait "$spid" 2>/dev/null || true
     [[ -n "$mpid" ]] && kill "$mpid" 2>/dev/null && wait "$mpid" 2>/dev/null || true
     [[ "$fixture" =~ ^/tmp/walklab-mysql\.[[:alnum:]]{8}$ ]] && rm -rf -- "$fixture"
     [[ "$run" =~ ^/tmp/walklab-run\.[[:alnum:]]{8}$ ]] && rm -rf -- "$run"
 }
 trap cleanup EXIT
+if tc qdisc show dev lo | grep -q 'qdisc netem'; then
+    echo "lo already has a netem qdisc (another run?); remove it first" >&2; exit 2
+fi
 
 mysqld --no-defaults --initialize-insecure --user="$(id -un)" --datadir="$fixture/data" >/dev/null 2>&1
 mysqld --no-defaults --user="$(id -un)" --datadir="$fixture/data" --socket="$socket" --skip-networking \
@@ -71,22 +83,25 @@ for lv in $levels; do
     fi
     for d in $delays; do
         IFS=/ read -r dl jit loss <<<"$d"
-        tc qdisc del dev lo root 2>/dev/null || true
+        drop_qdisc
         if [[ "$dl" != 0 || -n "${jit:-}" ]]; then
             spec="delay ${dl}ms"; [[ -n "${jit:-}" ]] && spec+=" ${jit}ms distribution normal"
             [[ -n "${loss:-}" ]] && spec+=" loss ${loss}%"
             # jitter must not reorder TCP segments on lo
             tc qdisc add dev lo root netem $spec rate 10gbit
+            own_qdisc=1
         fi
         tag="lv${lv}_d${d//\//-}"
         # ground speed of the probe area comes from the calibration (GROUND env, default 150)
         # both sides never go below the 50 ms server beat
         step=$(python3 -c "print(max(50, 1000*${GROUND:-150}//$speed))")
         sleep 1
+        # a reused OUT_DIR must not report an earlier run's result for a failed probe
+        rm -f -- "$out/$tag.json"
         python3 "$here/walkprobe.py" --key "$run/key.pem" --account "walk$n" --password loadbot \
             --character "Walker$n" --step-ms "$step" --json "$out/$tag.json" "$@" > "$out/$tag.txt" 2>&1 \
             || echo "probe $tag exit $?" >> "$out/errors.txt"
-        echo "$tag step_ms=$step $(python3 -c "import json;s=json.load(open('$out/$tag.json'))['summary'];print('ack_p50=%.0f stall_mean=%.0f stalled=%s/%s conf_iv_p50=%.0f'%(s['ack_ms']['p50'],s['stall_ms']['mean'],s['stall_ms']['steps_with_stall'],s['steps_ok'],s['confirm_interval_ms']['p50']))" 2>/dev/null || echo failed)"
+        echo "$tag step_ms=$step $(python3 -c "import json;s=json.load(open('$out/$tag.json'))['summary'];c=s['confirm_interval_ms'];print('ack_p50=%.0f stall_mean=%.0f stalled=%s/%s conf_iv_p50=%s'%(s['ack_ms']['p50'],s['stall_ms']['mean'],s['stall_ms']['steps_with_stall'],s['steps_ok'],'%.0f'%c['p50'] if c else 'n/a'))" 2>/dev/null || echo failed)"
     done
     n=$((n + 1))
 done
