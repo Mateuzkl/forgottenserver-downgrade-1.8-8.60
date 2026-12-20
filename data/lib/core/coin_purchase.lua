@@ -6,8 +6,10 @@
 -- never repeated nor refunded here; the purchase is delivered (so the player is never
 -- charged twice) and the case is logged for the staff to reconcile.
 --
--- deliver(player) returns true on success, or false and a message. A refund is only made
--- when the payment is confirmed and the delivery is known to have failed.
+-- deliver(player) returns true on success, false and a message when the delivery is known
+-- to have failed, or false, a message and "indeterminate" when it may have been applied (its
+-- write lost the acknowledgement). A refund is only made when the payment is confirmed and the
+-- delivery is known to have failed; every uncertain case is logged instead.
 --
 -- Returns true, or false and a message for the player.
 CoinPurchase = {}
@@ -28,7 +30,7 @@ function CoinPurchase.pay(player, cost, deliver, label)
 		return false, "Not enough Tibia Coins."
 	end
 
-	local delivered, err = deliver(player)
+	local delivered, err, deliveryOutcome = deliver(player)
 	if delivered then
 		if indeterminate then
 			logCase(string.format("[Coins] %s delivered to %s although the payment of %d coins is unconfirmed; reconcile it.",
@@ -38,6 +40,11 @@ function CoinPurchase.pay(player, cost, deliver, label)
 	end
 
 	err = err or "The purchase could not be delivered."
+	if deliveryOutcome == "indeterminate" then
+		logCase(string.format("[Coins] %s delivery to %s is unconfirmed (payment of %d coins %s); reconcile it.",
+		                      label, player:getName(), cost, indeterminate and "unconfirmed" or "taken"))
+		return false, err .. " The delivery could not be confirmed. Contact the staff to check your purchase."
+	end
 	if indeterminate then
 		logCase(string.format("[Coins] %s not delivered to %s and the payment of %d coins is unconfirmed; reconcile it.",
 		                      label, player:getName(), cost))
@@ -51,4 +58,21 @@ function CoinPurchase.pay(player, cost, deliver, label)
 	logCase(string.format("[Coins] Refund of %d coins to %s for a failed %s failed (%s); reconcile it.", cost,
 	                      player:getName(), label, tostring(refundOutcome or "error")))
 	return false, err .. " The refund failed. Contact the staff to get your Tibia Coins back."
+end
+
+-- Runs an idempotent write and, when it reports a failure, checks whether it was applied
+-- anyway (the acknowledgement may have been lost). countQuery must return one row with a
+-- column `n`, greater than 0 when the write is in place.
+-- Returns true (applied), false (not applied) or false, "indeterminate" (unknown).
+function CoinPurchase.confirmedWrite(query, countQuery)
+	if db.query(query) then
+		return true
+	end
+	local resultId = db.storeQuery(countQuery)
+	if not resultId then
+		return false, "indeterminate"
+	end
+	local applied = result.getNumber(resultId, "n") > 0
+	result.free(resultId)
+	return applied
 end

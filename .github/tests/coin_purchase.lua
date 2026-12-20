@@ -89,6 +89,46 @@ ok, msg = CoinPurchase.pay(p, 30, delivers(false), "test")
 check("an unconfirmed payment with a failed delivery is never refunded", not ok and p.debits == 1 and p.credits == 0
 	and #logged == 1 and msg:find("could not be confirmed", 1, true) ~= nil)
 
+logged = {}
+p = newPlayer(true, true)
+ok, msg = CoinPurchase.pay(p, 30, function() return false, "Write failed.", "indeterminate" end, "test")
+check("a confirmed payment with an unconfirmed delivery is not refunded", not ok and p.credits == 0
+	and #logged == 1 and msg:find("delivery could not be confirmed", 1, true) ~= nil)
+
+-- confirmedWrite: the write reports a failure, the row tells what happened.
+local function stubDb(writeOk, count)
+	db = { query = function() return writeOk end, storeQuery = function()
+		if count == nil then return false end
+		return 1
+	end }
+	result = { getNumber = function() return count end, free = function() end }
+end
+
+stubDb(true, 0)
+check("a confirmed write is applied", CoinPurchase.confirmedWrite("w", "c") == true)
+stubDb(false, 1)
+check("a write that lost its acknowledgement but is in place counts as applied",
+	CoinPurchase.confirmedWrite("w", "c") == true)
+stubDb(false, 0)
+local applied, outcome = CoinPurchase.confirmedWrite("w", "c")
+check("a write that is not in place is a known failure", applied == false and outcome == nil)
+stubDb(false, nil)
+applied, outcome = CoinPurchase.confirmedWrite("w", "c")
+check("a write whose check fails too is indeterminate", applied == false and outcome == "indeterminate")
+
+-- The Prey slot delivery through both: a slot write that succeeds but loses its
+-- acknowledgement is delivered, and the payment is not refunded.
+stubDb(false, 1)
+logged = {}
+p = newPlayer(true, true)
+ok = CoinPurchase.pay(p, 30, function()
+	local saved, how = CoinPurchase.confirmedWrite("w", "c")
+	if not saved then return false, "Write failed.", how end
+	return true
+end, "test")
+check("a slot write that lost its acknowledgement is delivered without a refund", ok and p.credits == 0
+	and p.balance == 70)
+
 if failures > 0 then
 	print(failures .. " failure(s)")
 	os.exit(1)

@@ -1546,14 +1546,21 @@ function PreySystem.grantPermanentSlot(player)
 		return false, "This Prey slot is already unlocked."
 	end
 
-	local saved = db.query(string.format(
-		"INSERT INTO `player_storage` (`player_id`, `key`, `value`) VALUES (%d, %d, 1) "
-			.. "ON DUPLICATE KEY UPDATE `value` = 1",
-		player:getGuid(),
-		PREY_STORAGE_PERMANENT_SLOT
-	))
+	-- A write that reports a failure may still have been applied (lost acknowledgement):
+	-- the row tells, and an unknown outcome is never refunded.
+	local saved, outcome = CoinPurchase.confirmedWrite(
+		string.format(
+			"INSERT INTO `player_storage` (`player_id`, `key`, `value`) VALUES (%d, %d, 1) "
+				.. "ON DUPLICATE KEY UPDATE `value` = 1",
+			player:getGuid(), PREY_STORAGE_PERMANENT_SLOT
+		),
+		string.format(
+			"SELECT COUNT(*) AS `n` FROM `player_storage` WHERE `player_id` = %d AND `key` = %d AND `value` = 1",
+			player:getGuid(), PREY_STORAGE_PERMANENT_SLOT
+		)
+	)
 	if not saved then
-		return false, "The Prey slot could not be unlocked."
+		return false, "The Prey slot could not be unlocked.", outcome
 	end
 
 	player:setStorageValue(PREY_STORAGE_PERMANENT_SLOT, 1)

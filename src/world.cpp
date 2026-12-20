@@ -212,9 +212,10 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 	}
 
 	bool claimed = false;
+	bool written = false; // the write ran (and was then ignored or not matched)
 	if (!current) {
-		claimed = db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
-		                                      db.escapeString(key), db.escapeString(value))) &&
+		claimed = (written = db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
+		                                      db.escapeString(key), db.escapeString(value)))) &&
 		          db.getAffectedRows() == 1;
 	} else {
 		const std::string previous{current->getString("value")};
@@ -249,17 +250,27 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 			return false;
 		}
 		// Compare-and-swap: two processes starting together cannot both take it over.
-		claimed = db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` = {:s}",
-		                                      db.escapeString(value), db.escapeString(key), db.escapeString(previous))) &&
+		claimed = (written = db.executeQuery(fmt::format(
+		               "UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` = {:s}",
+		               db.escapeString(value), db.escapeString(key), db.escapeString(previous)))) &&
 		          db.getAffectedRows() == 1;
 	}
 
-	if (!claimed && db.lastFailureIndeterminate()) {
+	const bool indeterminate = !written && db.lastFailureIndeterminate();
+	if (!claimed && indeterminate) {
 		// The write may have been applied before the connection dropped: the row tells.
 		if (auto check = db.storeQuery(
 		        fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)))) {
 			claimed = std::string{check->getString("value")} == value;
 		}
+	}
+	if (!claimed && !written) {
+		error = indeterminate
+		            ? fmt::format("could not confirm the lock of world {:d}: the database connection was lost", currentWorldId)
+		            : fmt::format("could not write the lock of world {:d}: database error {:d}", currentWorldId,
+		                          db.getLastErrno());
+		claimNonce.clear();
+		return false;
 	}
 	if (!claimed) {
 		error = fmt::format("another process claimed world {:d} at the same time", currentWorldId);
