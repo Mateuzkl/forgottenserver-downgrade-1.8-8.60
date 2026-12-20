@@ -52,7 +52,8 @@ public:
 	static void removeOnlineStatus(uint32_t guid);
 	static bool preloadPlayer(Player* player);
 
-	static bool loadPlayerById(Player* player, uint32_t id, bool deferWorldData = false);
+	// requireActive: fail when the character is scheduled for deletion (game login).
+	static bool loadPlayerById(Player* player, uint32_t id, bool deferWorldData = false, bool requireActive = false);
 	static bool loadPlayerByName(Player* player, std::string_view name);
 	static bool loadPlayer(Player* player, DBResult_ptr result, bool deferWorldData = false);
 	static void loadPlayerWorldData(Player* player);
@@ -129,7 +130,10 @@ public:
 	static bool resetPasswordWithRecoveryKey(uint32_t accountId, std::string_view verifiedHash, std::string_view password);
 	static bool createPlayer(uint32_t accountId, const std::string& name, uint16_t vocationId, PlayerSex_t sex,
 	                         uint16_t worldId = 0);
-	static bool deletePlayer(uint32_t playerId, uint32_t accountId);
+	// expectedName: delete only while the character still has the name the owner confirmed.
+	static bool deletePlayer(uint32_t playerId, uint32_t accountId, std::string_view expectedName = {});
+	// Characters of the account in one world (0: every world), for the character limit.
+	static uint32_t countAccountCharacters(uint32_t accountId, uint16_t worldId);
 	static std::vector<std::string> getPlayersByAccountId(uint32_t accountId);
 	// worldId 0: the world of this process.
 	static bool playerNameExists(const std::string& name, uint16_t worldId = 0);

@@ -22,7 +22,8 @@ function onUpdateDatabase()
 			.. " WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = " .. db.escapeString(tableName)
 		)
 		if not resultId then
-			return false
+			logMigration("Failed to read schema metadata")
+			return nil
 		end
 		local exists = result.getNumber(resultId, "count") > 0
 		result.free(resultId)
@@ -37,7 +38,8 @@ function onUpdateDatabase()
 			.. " AND `COLUMN_NAME` = " .. db.escapeString(columnName)
 		)
 		if not resultId then
-			return false
+			logMigration("Failed to read schema metadata")
+			return nil
 		end
 		local exists = result.getNumber(resultId, "count") > 0
 		result.free(resultId)
@@ -52,7 +54,8 @@ function onUpdateDatabase()
 			.. " AND `INDEX_NAME` = " .. db.escapeString(indexName)
 		)
 		if not resultId then
-			return false
+			logMigration("Failed to read schema metadata")
+			return nil
 		end
 		local exists = result.getNumber(resultId, "count") > 0
 		result.free(resultId)
@@ -68,18 +71,27 @@ function onUpdateDatabase()
 			.. " AND `CONSTRAINT_TYPE` = 'FOREIGN KEY'"
 		)
 		if not resultId then
-			return false
+			logMigration("Failed to read schema metadata")
+			return nil
 		end
 		local exists = result.getNumber(resultId, "count") > 0
 		result.free(resultId)
 		return exists
 	end
 
+	-- The metadata helpers return nil when their query fails: treat that as a failed
+	-- step, never as an absent object, or a retry could skip a required change.
 	local function ensureColumn(tableName, columnName, definition)
-		if not tableExists(tableName) then
+		local hasTable = tableExists(tableName)
+		if hasTable == nil then
+			return false
+		elseif not hasTable then
 			return true
 		end
-		if columnExists(tableName, columnName) then
+		local hasColumn = columnExists(tableName, columnName)
+		if hasColumn == nil then
+			return false
+		elseif hasColumn then
 			return true
 		end
 		if not db.query("ALTER TABLE `" .. tableName .. "` ADD COLUMN `" .. columnName .. "` " .. definition) then
@@ -90,7 +102,16 @@ function onUpdateDatabase()
 	end
 
 	local function ensureIndex(tableName, indexName, definition)
-		if not tableExists(tableName) or indexExists(tableName, indexName) then
+		local hasTable = tableExists(tableName)
+		if hasTable == nil then
+			return false
+		elseif not hasTable then
+			return true
+		end
+		local hasIndex = indexExists(tableName, indexName)
+		if hasIndex == nil then
+			return false
+		elseif hasIndex then
 			return true
 		end
 		if not db.query("ALTER TABLE `" .. tableName .. "` ADD " .. definition) then
@@ -101,7 +122,16 @@ function onUpdateDatabase()
 	end
 
 	local function ensureWorldForeignKey(tableName, constraintName)
-		if not tableExists(tableName) or foreignKeyExists(tableName, constraintName) then
+		local hasTable = tableExists(tableName)
+		if hasTable == nil then
+			return false
+		elseif not hasTable then
+			return true
+		end
+		local hasKey = foreignKeyExists(tableName, constraintName)
+		if hasKey == nil then
+			return false
+		elseif hasKey then
 			return true
 		end
 		if not db.query("ALTER TABLE `" .. tableName .. "` ADD CONSTRAINT `" .. constraintName
@@ -119,11 +149,37 @@ function onUpdateDatabase()
 			.. " AND `INDEX_NAME` = 'PRIMARY' AND `COLUMN_NAME` IN ('id', 'world_id')"
 		)
 		if not resultId then
-			return false
+			logMigration("Failed to read schema metadata")
+			return nil
 		end
 		local isComposite = result.getNumber(resultId, "count") == 2
 		result.free(resultId)
 		return isComposite
+	end
+
+	local function hasForeignKeysReferencingHouses()
+		local resultId = db.storeQuery(
+			"SELECT COUNT(*) AS `count` FROM `information_schema`.`KEY_COLUMN_USAGE`"
+			.. " WHERE `TABLE_SCHEMA` = DATABASE() AND `REFERENCED_TABLE_NAME` = 'houses'"
+		)
+		if not resultId then
+			return nil
+		end
+		local count = result.getNumber(resultId, "count")
+		result.free(resultId)
+		return count
+	end
+
+	-- Runs step only when the metadata check says the object is missing. Returns false
+	-- when the check or the step fails.
+	local function whenMissing(isPresent, step)
+		if isPresent == nil then
+			return false
+		end
+		if isPresent then
+			return true
+		end
+		return step()
 	end
 
 	local function dropForeignKeysReferencingHouses()
@@ -132,7 +188,12 @@ function onUpdateDatabase()
 			.. " WHERE `TABLE_SCHEMA` = DATABASE() AND `REFERENCED_TABLE_NAME` = 'houses'"
 		)
 		if not resultId then
-			return true
+			-- nil is also an empty result: tell the two apart before trusting it
+			if hasForeignKeysReferencingHouses() == 0 then
+				return true
+			end
+			logMigration("Failed to list the foreign keys that reference houses")
+			return false
 		end
 
 		repeat
@@ -185,7 +246,17 @@ function onUpdateDatabase()
 
 	-- House ids come from the map and can repeat in another world. Replace the
 	-- legacy single-column key only after removing its dependent foreign keys.
-	if tableExists("houses") and not hasCompositeHousePrimaryKey() then
+	local hasHouses = tableExists("houses")
+	local hasHouseGuests = tableExists("house_guests")
+	local hasHouseLists = tableExists("house_lists")
+	local hasTileStore = tableExists("tile_store")
+	local hasMarketStatistics = tableExists("market_statistics")
+	if hasHouses == nil or hasHouseGuests == nil or hasHouseLists == nil or hasTileStore == nil
+		or hasMarketStatistics == nil then
+		return false
+	end
+
+	if hasHouses and not whenMissing(hasCompositeHousePrimaryKey(), function()
 		if not dropForeignKeysReferencingHouses() then
 			return false
 		end
@@ -193,9 +264,12 @@ function onUpdateDatabase()
 			logMigration("Failed to convert houses primary key to (`id`, `world_id`)")
 			return false
 		end
+		return true
+	end) then
+		return false
 	end
 	-- Its own step: a retry after a failure here finds the houses key already converted.
-	if tableExists("house_guests") then
+	if hasHouseGuests then
 		local hasWorldKey = primaryKeyHasWorld("house_guests")
 		if hasWorldKey == nil then
 			return false
@@ -206,27 +280,36 @@ function onUpdateDatabase()
 		end
 	end
 
-	if tableExists("house_lists") and not foreignKeyExists("house_lists", "fk_house_lists_house_world") then
+	if hasHouseLists and not whenMissing(foreignKeyExists("house_lists", "fk_house_lists_house_world"), function()
 		if not db.query("ALTER TABLE `house_lists` ADD CONSTRAINT `fk_house_lists_house_world` FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE") then
 			return false
 		end
+		return true
+	end) then
+		return false
 	end
 	-- House items: without the world in the key, a house save in one world would delete
 	-- and later load the items of the house with the same id in every other world.
-	if tableExists("tile_store") and not foreignKeyExists("tile_store", "fk_tile_store_house_world") then
+	if hasTileStore and not whenMissing(foreignKeyExists("tile_store", "fk_tile_store_house_world"), function()
 		if not db.query("ALTER TABLE `tile_store` ADD CONSTRAINT `fk_tile_store_house_world` FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE") then
 			return false
 		end
+		return true
+	end) then
+		return false
 	end
-	if tableExists("house_guests") and not foreignKeyExists("house_guests", "fk_house_guests_house_world") then
+	if hasHouseGuests and not whenMissing(foreignKeyExists("house_guests", "fk_house_guests_house_world"), function()
 		if not db.query("ALTER TABLE `house_guests` ADD CONSTRAINT `fk_house_guests_house_world` FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE") then
 			return false
 		end
+		return true
+	end) then
+		return false
 	end
 
 	-- Market statistics are rebuilt per world from that world's history; the key must
 	-- hold the world or the worlds overwrite each other's rows.
-	if tableExists("market_statistics") then
+	if hasMarketStatistics then
 		local hasWorldKey = primaryKeyHasWorld("market_statistics")
 		if hasWorldKey == nil then
 			return false
@@ -272,14 +355,32 @@ function onUpdateDatabase()
 	-- Existing installations use these single-column unique keys. They are dropped only
 	-- after the per-world keys above exist: account_player_index also backs the
 	-- account_id foreign key, and names must stay unique if a later step fails.
-	if indexExists("players", "name") then
-		if not db.query("ALTER TABLE `players` DROP INDEX `name`") then return false end
-	end
-	if indexExists("guilds", "name") then
-		if not db.query("ALTER TABLE `guilds` DROP INDEX `name`") then return false end
-	end
-	if indexExists("account_viplist", "account_player_index") then
-		if not db.query("ALTER TABLE `account_viplist` DROP INDEX `account_player_index`") then return false end
+	local legacyIndexes = {
+		{ "players", "name", "players_name_world_unique" },
+		{ "guilds", "name", "guilds_name_world_unique" },
+		{ "account_viplist", "account_player_index", "account_player_world_unique" },
+	}
+	for _, index in ipairs(legacyIndexes) do
+		local hasTable = tableExists(index[1])
+		if hasTable == nil then
+			return false
+		end
+		if hasTable then
+			local hasLegacy = indexExists(index[1], index[2])
+			local hasReplacement = indexExists(index[1], index[3])
+			if hasLegacy == nil or hasReplacement == nil then
+				return false
+			end
+			if hasLegacy then
+				if not hasReplacement then
+					logMigration("Not dropping `" .. index[2] .. "` from `" .. index[1] .. "`: `" .. index[3] .. "` is missing")
+					return false
+				end
+				if not db.query("ALTER TABLE `" .. index[1] .. "` DROP INDEX `" .. index[2] .. "`") then
+					return false
+				end
+			end
+		end
 	end
 
 	-- Do not add a FK to the MEMORY players_online table: MariaDB/MySQL do not support it.

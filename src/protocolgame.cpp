@@ -849,7 +849,7 @@ void ProtocolGame::login(uint32_t characterId, uint32_t accountId, OperatingSyst
 				}
 
 				g_threadPool.detach_task([self, reservedGuid, accountId, loginPlayer, operatingSystem]() {
-					const bool loaded = IOLoginData::loadPlayerById(loginPlayer.get(), reservedGuid, true);
+					const bool loaded = IOLoginData::loadPlayerById(loginPlayer.get(), reservedGuid, true, true);
 					g_dispatcher.addTask([self, reservedGuid, accountId, loaded, operatingSystem]() {
 						self->finishLogin(reservedGuid, accountId, loaded, operatingSystem);
 					});

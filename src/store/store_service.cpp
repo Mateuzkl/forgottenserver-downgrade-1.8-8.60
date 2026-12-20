@@ -368,7 +368,9 @@ StoreResult StoreService::transferCoins(Player& player, std::string_view targetN
 	}
 
 	// Look up target.
-	auto targetInfo = AccountCoins::findCharacterAccount(trimmedTarget);
+	// Names are unique per world only: resolve the recipient in the sender's world.
+	auto targetInfo = AccountCoins::findCharacterAccount(
+	    trimmedTarget, g_game.isMultiWorldEnabled() ? player.getWorldId() : uint16_t{0});
 	if (!targetInfo) {
 		return {false, "Target player not found."};
 	}

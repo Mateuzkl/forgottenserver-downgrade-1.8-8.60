@@ -2085,6 +2085,8 @@ private:
 		std::string string2;
 		std::string accountName;
 		uint16_t worldId{0};
+		// (guid, world) of the characters named string1 when the owner chose to delete it.
+		std::vector<std::pair<uint32_t, uint16_t>> deleteCandidates;
 	} managerData;
 
 	// Account Manager multi-world character creation helpers (implemented in player.cpp)

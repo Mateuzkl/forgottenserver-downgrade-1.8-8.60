@@ -65,7 +65,7 @@ local function updatePlayerCoins(admin, action, targetName, amountText)
 		return false
 	end
 
-	local resultId = db.storeQuery("SELECT p.`id`, p.`account_id`, p.`name`, a.`tibia_coins` FROM `players` p INNER JOIN `accounts` a ON a.`id` = p.`account_id` WHERE LOWER(p.`name`) = LOWER(" .. db.escapeString(targetName) .. ") LIMIT 1")
+	local resultId = db.storeQuery("SELECT p.`id`, p.`account_id`, p.`name`, a.`tibia_coins` FROM `players` p INNER JOIN `accounts` a ON a.`id` = p.`account_id` WHERE LOWER(p.`name`) = LOWER(" .. db.escapeString(targetName) .. ")" .. MultiWorld.sqlFilter("p") .. " LIMIT 1")
 	if resultId == false then
 		admin:sendCancelMessage("Player not found.")
 		return false

@@ -69,7 +69,7 @@ check "db_version after the upgrade" "72" "$(q "SELECT value FROM server_config 
 grep -iE "migration|failed|error" "$run/server.log" | grep -viE "condition.lua|promote|Lua Script Error|Scripts Interface|^\s*\[ERROR *\] \^ *$" | head -10 | sed 's/^/LOG /'
 kill -TERM "$p1"; wait "$p1"; p1=
 check "world 1 row" "1" "$(q "SELECT COUNT(*) FROM worlds WHERE id = 1")"
-check "characters kept in world 1" "2 1" "$(q "SELECT COUNT(*), MIN(world_id) FROM players WHERE account_id = 900001" | tr '\t' ' ')"
+check "characters kept in world 1" "2 2" "$(q "SELECT COUNT(*), SUM(world_id = 1) FROM players WHERE account_id = 900001" | tr '\t' ' ')"
 check "VIP entry kept" "1" "$(q "SELECT COUNT(*) FROM account_viplist WHERE account_id = 900001 AND world_id = 1")"
 check "guild kept" "1" "$(q "SELECT COUNT(*) FROM guilds WHERE name = 'Old Guild' AND world_id = 1")"
 check "house owner kept" "900101" "$(q "SELECT owner FROM houses WHERE id = 1 AND world_id = 1" | tr '\t' ' ')"

@@ -54,8 +54,10 @@ struct CharacterAccountInfo
 };
 
 /// Look up a character's account info by player name (case-insensitive).
-/// Used by coin transfer to resolve the destination.
-[[nodiscard]] std::optional<CharacterAccountInfo> findCharacterAccount(const std::string& playerName);
+/// Used by coin transfer to resolve the destination. With multi-world, names repeat across
+/// worlds: pass the world to search (0 searches every world).
+[[nodiscard]] std::optional<CharacterAccountInfo> findCharacterAccount(const std::string& playerName,
+                                                                        uint16_t worldId = 0);
 
 } // namespace AccountCoins
 

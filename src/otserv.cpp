@@ -512,6 +512,19 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 			startupErrorMessage(fmt::format("multiWorld enabled but worldId {} was not found in table worlds", worldId));
 			return false;
 		}
+	} else {
+		// Single-world SQL is not scoped by world: on a database that holds other worlds a
+		// house save would delete their house items. Run each world with multiWorld = true.
+		const auto otherWorlds = Database::getInstance().storeQuery("SELECT COUNT(*) AS `count` FROM `worlds` WHERE `id` <> 1");
+		if (!otherWorlds) {
+			startupErrorMessage("Could not read the worlds table.");
+			return false;
+		}
+		if (otherWorlds->getNumber<uint64_t>("count") > 0) {
+			startupErrorMessage("multiWorld = false, but this database holds more than one world. Set multiWorld = true "
+			                    "and the worldId of this process in config.lua.");
+			return false;
+		}
 	}
 
 	if (const auto guildCountResult = Database::getInstance().storeQuery(

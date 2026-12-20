@@ -98,6 +98,13 @@ without the login service).
   other worlds keep playing.
 - `multiWorld`, `multiWorldLoginServer` and `worldId` are read only at startup;
   `/reload config` does not change them.
+- Once the database holds a second world, every process must run with
+  `multiWorld = true`: a process with `multiWorld = false` refuses to start,
+  because its house saves are not scoped by world. Do not run a build older than
+  migration 71 against such a database either; it deletes house items by house
+  id and would remove the other worlds' items.
+- A process reads its row of `worlds` at startup. After changing a world's IP or
+  ports, restart that world: the login list sends the new values at once.
 - A world without house rows (a new world) writes the rows of its map's houses
   at startup, so its houses can be bought right away.
 
@@ -107,6 +114,14 @@ without the login service).
   shows only world 1's casts.
 - The Account Manager lists every world when it creates a character, and asks
   for the world when an account has the same character name in more than one.
+  The 15-character limit counts the world the character is created in.
+- `onePlayerOnlinePerAccount` applies per world: an account can have one
+  character online in each world at the same time.
+- With `allowClones = true`, the Account Manager deletes only characters of its
+  own world: another world keeps no online row for clones, so it cannot tell
+  whether that character is online there.
+- Tibia Coin transfers and `/coins` find the character by name in the world of
+  the sender (or of the gamemaster).
 
 ## Web client (AstraClient)
 

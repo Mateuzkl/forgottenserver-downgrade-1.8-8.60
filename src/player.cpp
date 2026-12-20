@@ -9239,12 +9239,13 @@ void Player::accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream
 		}
 	}
 
-	if (playerId > 1 && IOLoginData::deletePlayer(playerId, managerData.accountId)) {
+	if (playerId > 1 && IOLoginData::deletePlayer(playerId, managerData.accountId, managerData.string1)) {
 		msg << "Your character has been deleted.";
 	} else {
 		msg << "An error occurred while deleting your character. Either the character does not belong to you, is currently online, or does not exist.";
 	}
 
+	managerData.deleteCandidates.clear();
 	managerTalkState[1] = true;
 	for (int8_t i = 2; i <= 14; i++) {
 		managerTalkState[i] = false;
@@ -9258,6 +9259,16 @@ void Player::accountManagerCreateCharacter()
 	managerTalkState[1] = true;
 	for (int8_t i = 2; i <= 14; i++) {
 		managerTalkState[i] = false;
+	}
+
+	// The limit gate before the world step counts the hosting world; count the world the
+	// character goes to as well, or other worlds would have no limit.
+	const uint16_t targetWorld = managerData.worldId != 0 ? managerData.worldId : g_game.getCurrentWorldId();
+	if (g_game.isMultiWorldEnabled() && IOLoginData::countAccountCharacters(managerData.accountId, targetWorld) >= 15) {
+		msg << "Your account reached the limit of 15 players in that world; you can 'delete' a character if you "
+		       "want to create a new one.";
+		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
+		return;
 	}
 
 	// managerData.vocationId/sex/worldId were validated by the conversation flow;
@@ -9306,6 +9317,10 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 			managerTalkState[2] = false;
 			managerTalkState[3] = true;
 			managerData.string1 = tmp;
+			// Fixed now: the reply deletes one of these characters, never one renamed into
+			// this name meanwhile.
+			managerData.deleteCandidates =
+			    IOLoginData::getAccountCharactersByName(managerData.accountId, managerData.string1);
 			msg << "Do you really want to delete the character named " << managerData.string1
 			    << "? Type 'yes' or 'no'.";
 		}
@@ -9315,7 +9330,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 	} else if (checkText(text, "yes") && managerTalkState[3]) {
 		// The Account Manager runs in one world but the account can own characters in every
 		// world, with the same name in more than one of them.
-		const auto characters = IOLoginData::getAccountCharactersByName(managerData.accountId, managerData.string1);
+		const auto& characters = managerData.deleteCandidates;
 		if (characters.size() > 1) {
 			managerTalkState[3] = false;
 			managerTalkState[14] = true;
@@ -9334,7 +9349,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 			return;
 		}
 		uint32_t playerId = 0;
-		for (const auto& [guid, worldId] : IOLoginData::getAccountCharactersByName(managerData.accountId, managerData.string1)) {
+		for (const auto& [guid, worldId] : managerData.deleteCandidates) {
 			if (worldId == chosen->id) {
 				playerId = guid;
 			}

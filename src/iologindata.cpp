@@ -18,6 +18,7 @@
 #include "logger.h"
 #include "tools.h"
 #include <fmt/format.h>
+#include <limits>
 
 extern Game g_game;
 extern Vocations g_vocations;
@@ -414,14 +415,15 @@ bool IOLoginData::preloadPlayer(Player* player)
 	return true;
 }
 
-bool IOLoginData::loadPlayerById(Player* player, uint32_t id, bool deferWorldData)
+bool IOLoginData::loadPlayerById(Player* player, uint32_t id, bool deferWorldData, bool requireActive)
 {
 	Database& db = Database::getInstance();
 	return loadPlayer(
 	    player,
 	    db.storeQuery(fmt::format(
-	        "SELECT `id`, `name`, `account_id`, `group_id`, `sex`, `vocation`, `experience`, `level`, `reset`, `maglevel`, `health`, `healthmax`, `blessings`, `blessings1`, `blessings2`, `blessings3`, `blessings4`, `blessings5`, `blessings6`, `blessings7`, `blessings8`, `mana`, `manamax`, `manaspent`, `soul`, `lookbody`, `lookfeet`, `lookhead`, `looklegs`, `looktype`, `lookaddons`, `lookmount`, `currentmount`, `randomizemount`, `posx`, `posy`, `posz`, `cap`, `lastlogin`, `onlinetime`, `lastlogout`, `lastip`, `conditions`, `skulltime`, `skull`, `town_id`, `balance`, `bonus_rerolls`, `charmpoints`, `task_hunting_points`, `bounty_points`, `soulseals_points`, `has_weekly_expansion`, `xpboost_value`, `xpboost_stamina`, `stamina`, `skill_fist`, `skill_fist_tries`, `skill_club`, `skill_club_tries`, `skill_sword`, `skill_sword_tries`, `skill_axe`, `skill_axe_tries`, `skill_dist`, `skill_dist_tries`, `skill_shielding`, `skill_shielding_tries`, `skill_fishing`, `skill_fishing_tries`, `direction`, `protection_time`, `offlinetraining_time`, `offlinetraining_skill`, `token_protected`, `token_hash`, `save`{:s} FROM `players` WHERE `id` = {:d}{:s}",
-	        g_game.isMultiWorldEnabled() ? ", `world_id`" : "", id, worldFilter())), deferWorldData);
+	        "SELECT `id`, `name`, `account_id`, `group_id`, `sex`, `vocation`, `experience`, `level`, `reset`, `maglevel`, `health`, `healthmax`, `blessings`, `blessings1`, `blessings2`, `blessings3`, `blessings4`, `blessings5`, `blessings6`, `blessings7`, `blessings8`, `mana`, `manamax`, `manaspent`, `soul`, `lookbody`, `lookfeet`, `lookhead`, `looklegs`, `looktype`, `lookaddons`, `lookmount`, `currentmount`, `randomizemount`, `posx`, `posy`, `posz`, `cap`, `lastlogin`, `onlinetime`, `lastlogout`, `lastip`, `conditions`, `skulltime`, `skull`, `town_id`, `balance`, `bonus_rerolls`, `charmpoints`, `task_hunting_points`, `bounty_points`, `soulseals_points`, `has_weekly_expansion`, `xpboost_value`, `xpboost_stamina`, `stamina`, `skill_fist`, `skill_fist_tries`, `skill_club`, `skill_club_tries`, `skill_sword`, `skill_sword_tries`, `skill_axe`, `skill_axe_tries`, `skill_dist`, `skill_dist_tries`, `skill_shielding`, `skill_shielding_tries`, `skill_fishing`, `skill_fishing_tries`, `direction`, `protection_time`, `offlinetraining_time`, `offlinetraining_skill`, `token_protected`, `token_hash`, `save`{:s} FROM `players` WHERE `id` = {:d}{:s}{:s}",
+	        g_game.isMultiWorldEnabled() ? ", `world_id`" : "", id, requireActive ? " AND `deletion` = 0" : "",
+	        worldFilter())), deferWorldData);
 }
 
 bool IOLoginData::loadPlayerByName(Player* player, std::string_view name)
@@ -2405,7 +2407,7 @@ bool IOLoginData::createPlayer(uint32_t accountId, const std::string& name, uint
 	return db.executeQuery(query.str());
 }
 
-bool IOLoginData::deletePlayer(uint32_t playerId, uint32_t accountId)
+bool IOLoginData::deletePlayer(uint32_t playerId, uint32_t accountId, std::string_view expectedName)
 {
 	if (playerId <= 1 || accountId <= 1) {
 		LOG_WARN("[Security] Blocked attempt to delete protected character (guid={}, account={}).", playerId,
@@ -2425,13 +2427,23 @@ bool IOLoginData::deletePlayer(uint32_t playerId, uint32_t accountId)
 	}
 
 	Database& db = Database::getInstance();
+	// Another world keeps no players_online row for clones, so this process cannot tell
+	// whether that world has the character online: refuse instead of guessing.
+	if (g_game.isMultiWorldEnabled() && getBoolean(ConfigManager::ALLOW_CLONES)) {
+		const auto world = db.storeQuery(fmt::format("SELECT `world_id` FROM `players` WHERE `id` = {:d}", playerId));
+		if (!world || world->getNumber<uint16_t>("world_id") != g_game.getCurrentWorldId()) {
+			return false;
+		}
+	}
+
 	if (!db.executeQuery(fmt::format(
 	        "UPDATE `players` SET `deletion` = {:d} "
-	        "WHERE `id` = {:d} AND `account_id` = {:d} AND `deletion` = 0 AND `name` != 'Account Manager' "
+	        "WHERE `id` = {:d} AND `account_id` = {:d} AND `deletion` = 0 AND `name` != 'Account Manager'{:s} "
 	        "AND NOT EXISTS (SELECT 1 FROM `players_online` WHERE `players_online`.`player_id` = `players`.`id`) "
 	        "AND NOT EXISTS (SELECT 1 FROM `character_auctions` "
 	        "WHERE `character_auctions`.`player_id` = `players`.`id` AND `character_auctions`.`status` = {:d})",
 	        static_cast<uint64_t>(time(nullptr) + 86400), playerId, accountId,
+	        expectedName.empty() ? std::string{} : fmt::format(" AND `name` = {:s}", db.escapeString(expectedName)),
 	        CharacterBazaar::AUCTION_STATUS_ACTIVE))) {
 		return false;
 	}
@@ -2452,6 +2464,16 @@ bool IOLoginData::renameNamelockedPlayer(uint32_t playerId, uint32_t accountId, 
 		    db.executeQuery(fmt::format("DELETE FROM `player_namelocks` WHERE `player_id` = {}", playerId)) &&
 		    db.getAffectedRows() == 1;
 	});
+}
+
+uint32_t IOLoginData::countAccountCharacters(uint32_t accountId, uint16_t worldId)
+{
+	Database& db = Database::getInstance();
+	const auto result = db.storeQuery(fmt::format(
+	    "SELECT COUNT(*) AS `count` FROM `players` WHERE `account_id` = {:d} AND `deletion` = 0 "
+	    "AND `name` != 'Account Manager'{:s}",
+	    accountId, worldId != 0 ? fmt::format(" AND `world_id` = {:d}", worldId) : std::string{}));
+	return result ? result->getNumber<uint32_t>("count") : std::numeric_limits<uint32_t>::max();
 }
 
 std::vector<std::string> IOLoginData::getPlayersByAccountId(uint32_t accountId)
