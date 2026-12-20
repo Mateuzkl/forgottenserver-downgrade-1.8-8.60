@@ -111,6 +111,9 @@ world 2 alone. Each check prints PASS or FAIL; the exit code is the result.
 tools/loadbot/multiworld_lab.sh ./tfs
 ```
 
+The two pid-namespace checks need `unshare --pid` (root, or unprivileged user
+namespaces); without it they are reported as `SKIP` and the rest runs.
+
 It needs MySQL or MariaDB (`mysqld`/`mysql` or `mariadbd`/`mariadb`) and the
 ports 7170-7172 and 7271-7272 free. Everything it creates lives under
 `/tmp/mwlab-*` and is removed on exit.

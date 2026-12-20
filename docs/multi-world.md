@@ -133,8 +133,12 @@ without the login service).
     remove the lock by hand: `DELETE FROM server_config WHERE config = 'world_lock_<id>'`.
   - The process matches its own lock by the exact value it wrote (nonce included), so
     a process with the same host name and pid never refreshes or deletes it.
-  - Two machines cloned with the same host name and machine id cannot be told apart;
-    give each machine its own machine id (`systemd-machine-id-setup`).
+  - Two machines cloned with the same host name and machine id cannot be told apart.
+    `systemd-machine-id-setup` keeps an existing id, so on a clone remove the ids
+    first, then create a new one and reboot:
+    `rm -f /etc/machine-id /var/lib/dbus/machine-id && systemd-machine-id-setup`.
+    Check that `cat /etc/machine-id` differs on every machine before starting the
+    servers.
   - A process whose lock was removed and taken by another one stops by itself; it
     saves its online characters, but not the world's houses and global storages.
 - Run every world from its own folder (its own copy of the server, or at least
@@ -152,8 +156,10 @@ without the login service).
   because its house saves are not scoped by world. Do not run a build older than
   migration 71 against such a database either; it deletes house items by house
   id and would remove the other worlds' items.
-- A process reads its row of `worlds` at startup. After changing a world's IP or
-  ports, restart that world: the login list sends the new values at once.
+- A world process binds the ports of its `worlds` row at startup, but the login
+  list reads the table on every login. Change a world's IP or ports and restart
+  that world together: in between, the list already sends the new values while the
+  process still listens on the old ones.
 - A world without house rows (a new world) writes the rows of its map's houses
   at startup, so its houses can be bought right away.
 
@@ -173,6 +179,12 @@ without the login service).
 | Character Bazaar | character (moves the character with its world) |
 | `kv_store` | `player.<id>` keys follow the character; other keys are shared by every world (no script uses them today) |
 | Highscores, online lists, casts | world |
+
+A coin write whose connection drops before the database answers may or may not
+have been applied. `player:addTibiaCoins` and `player:removeTibiaCoins` then return
+`false, "indeterminate"` and log the case; the bundled scripts never retry it (a
+redeemed coin item is consumed, a paid Prey slot or Battle Pass is delivered), and the
+staff reconciles the balance from the log.
 
 Coins are account-wide on purpose (like premium): an account spends the same
 balance in every world. `player:addTibiaCoins`, `player:removeTibiaCoins`, the store

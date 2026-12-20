@@ -9,6 +9,7 @@
 #include "configmanager.h"
 #include "game.h"
 #include "account_coins.h"
+#include "database.h"
 #include "iologindata.h"
 #include "save_manager.h"
 #include "luascript.h"
@@ -245,7 +246,21 @@ int luaPlayerAddTibiaCoins(lua_State* L)
 		lua_pushnil(L);
 		return 1;
 	}
-	pushBoolean(L, AccountCoins::credit(player->getAccount(), static_cast<uint64_t>(amount)));
+	if (AccountCoins::credit(player->getAccount(), static_cast<uint64_t>(amount))) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	// The connection dropped during the write: it may or may not have been applied. Callers
+	// must not retry or undo it as an ordinary failure; it is logged for reconciliation.
+	if (Database::getInstance().lastFailureIndeterminate()) {
+		LOG_ERROR("[Coins] Outcome unknown (connection lost) crediting {} Tibia Coins to account {} (player {}); "
+		          "reconcile it by hand.",
+		          amount, player->getAccount(), player->getName());
+		pushBoolean(L, false);
+		pushString(L, "indeterminate");
+		return 2;
+	}
+	pushBoolean(L, false);
 	return 1;
 }
 
@@ -258,7 +273,21 @@ int luaPlayerRemoveTibiaCoins(lua_State* L)
 		lua_pushnil(L);
 		return 1;
 	}
-	pushBoolean(L, AccountCoins::debit(player->getAccount(), static_cast<uint64_t>(amount)));
+	if (AccountCoins::debit(player->getAccount(), static_cast<uint64_t>(amount))) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	// The connection dropped during the write: it may or may not have been applied. Callers
+	// must not retry or undo it as an ordinary failure; it is logged for reconciliation.
+	if (Database::getInstance().lastFailureIndeterminate()) {
+		LOG_ERROR("[Coins] Outcome unknown (connection lost) debiting {} Tibia Coins from account {} (player {}); "
+		          "reconcile it by hand.",
+		          amount, player->getAccount(), player->getName());
+		pushBoolean(L, false);
+		pushString(L, "indeterminate");
+		return 2;
+	}
+	pushBoolean(L, false);
 	return 1;
 }
 

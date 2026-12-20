@@ -228,9 +228,10 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 		// - a host name proves nothing (two hosts or containers may share one): the
 		//   claim must come from this machine (machine id) and, for its pid to mean
 		//   anything, from this pid namespace and this boot;
-		// - a claim of another machine, or one without these fields, cannot be checked
-		//   from here: the operator removes it once its process is known to be gone.
-		bool gone = prev.fields < 3; // not a lock this server wrote
+		// - a claim of another machine, one without these fields or a malformed one
+		//   cannot be checked from here: the operator removes it once its process is
+		//   known to be gone.
+		bool gone = false;
 		const bool sameMachine = prev.fields >= 7 && prev.host == claimHost && !claimMachineId.empty() &&
 		                         prev.machineId == claimMachineId;
 		if (!gone && sameMachine) {
@@ -253,6 +254,13 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 		          db.getAffectedRows() == 1;
 	}
 
+	if (!claimed && db.lastFailureIndeterminate()) {
+		// The write may have been applied before the connection dropped: the row tells.
+		if (auto check = db.storeQuery(
+		        fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)))) {
+			claimed = std::string{check->getString("value")} == value;
+		}
+	}
 	if (!claimed) {
 		error = fmt::format("another process claimed world {:d} at the same time", currentWorldId);
 		claimNonce.clear();
@@ -308,17 +316,26 @@ void GameWorlds::releaseCurrentWorldClaim()
 	if (claimNonce.empty()) {
 		return;
 	}
+	// The identity is kept until the row is known to be gone or another process's, so a
+	// later call (the final cleanup) retries after a database failure.
 	Database& db = Database::getInstance();
 	const std::string key = worldClaimKey(currentWorldId);
-	if (auto current =
-	        db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)))) {
-		const std::string holder{current->getString("value")};
-		if (isOwnClaim(holder)) {
-			db.executeQuery(fmt::format("DELETE FROM `server_config` WHERE `config` = {:s} AND `value` = {:s}",
-			                            db.escapeString(key), db.escapeString(holder)));
+	auto current = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
+	if (!current) {
+		if (db.getLastErrno() == 0) {
+			claimNonce.clear(); // no row: nothing left to release
 		}
+		return;
 	}
-	claimNonce.clear();
+	const std::string holder{current->getString("value")};
+	if (!isOwnClaim(holder)) {
+		claimNonce.clear(); // another process's lock: leave it alone
+		return;
+	}
+	if (db.executeQuery(fmt::format("DELETE FROM `server_config` WHERE `config` = {:s} AND `value` = {:s}",
+	                                db.escapeString(key), db.escapeString(holder)))) {
+		claimNonce.clear();
+	}
 }
 
 bool GameWorlds::ensureAccountManager(uint16_t worldId) const

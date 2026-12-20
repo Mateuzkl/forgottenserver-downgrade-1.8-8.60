@@ -1581,9 +1581,12 @@ local function unlockPermanentPreySlot(player, slot)
 			PREY_PERMANENT_SLOT_COST
 		))
 	end
-	if not player:removeTibiaCoins(PREY_PERMANENT_SLOT_COST) then
+	local paid, outcome = player:removeTibiaCoins(PREY_PERMANENT_SLOT_COST)
+	if not paid and outcome ~= "indeterminate" then
 		return sendError(player, "Failed to remove Tibia Coins.")
 	end
+	-- An indeterminate payment may have been charged: deliver it, so the player is never
+	-- charged again for it; the server log holds the case for the staff.
 
 	local granted, err = PreySystem.grantPermanentSlot(player)
 	if not granted then

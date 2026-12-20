@@ -1436,8 +1436,13 @@ function BattlePassSystem.purchasePremium(player, skipCoinCharge)
 		return "You already have the Deluxe Battle Pass for this season."
 	end
 
-	if not skipCoinCharge and not player:removeTibiaCoins(config.deluxe.price) then
-		return "Not enough Tibia Coins."
+	if not skipCoinCharge then
+		local paid, outcome = player:removeTibiaCoins(config.deluxe.price)
+		-- An indeterminate payment may have been charged: deliver it, so the player is
+		-- never charged again for it; the server log holds the case for the staff.
+		if not paid and outcome ~= "indeterminate" then
+			return "Not enough Tibia Coins."
+		end
 	end
 
 	state.premium = true
