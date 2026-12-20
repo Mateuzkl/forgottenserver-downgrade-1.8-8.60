@@ -183,8 +183,10 @@ without the login service).
 A coin write whose connection drops before the database answers may or may not
 have been applied. `player:addTibiaCoins` and `player:removeTibiaCoins` then return
 `false, "indeterminate"` and log the case; the bundled scripts never retry it (a
-redeemed coin item is consumed, a paid Prey slot or Battle Pass is delivered), and the
-staff reconciles the balance from the log.
+redeemed coin item is consumed, a paid Prey slot or Battle Pass is delivered, and a
+refund is only made for a confirmed payment), and the staff reconciles the balance
+from the log. Scripts that sell for coins can use `CoinPurchase.pay(player, cost,
+deliver, label)` (`data/lib/core/coin_purchase.lua`), which follows these rules.
 
 Coins are account-wide on purpose (like premium): an account spends the same
 balance in every world. `player:addTibiaCoins`, `player:removeTibiaCoins`, the store

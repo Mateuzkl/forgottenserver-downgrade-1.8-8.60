@@ -284,12 +284,25 @@ GameWorlds::ClaimState GameWorlds::refreshCurrentWorldClaim()
 			return ClaimState::Unknown; // database trouble: the next refresh retries
 		}
 		// Deleted by hand while this process runs: it still owns the world.
-		if (db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
-		                                db.escapeString(key), db.escapeString(value))) &&
-		    db.getAffectedRows() == 1) {
+		if (!db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
+		                                 db.escapeString(key), db.escapeString(value)))) {
+			return ClaimState::Unknown;
+		}
+		if (db.getAffectedRows() == 1) {
 			return ClaimState::Held;
 		}
-		return ClaimState::Unknown;
+		// Ignored: another process created the row in between. Find out now, so this
+		// process stops writing the world at once instead of at the next refresh.
+		auto holder = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
+		if (!holder) {
+			return ClaimState::Unknown;
+		}
+		const std::string other{holder->getString("value")};
+		if (isOwnClaim(other)) {
+			return ClaimState::Held;
+		}
+		LOG_ERROR("[World] Another process took the lock of world {} ({}).", currentWorldId, other);
+		return ClaimState::Lost;
 	}
 
 	// The claim is matched by its exact value (nonce included), never by a pattern:

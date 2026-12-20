@@ -1438,10 +1438,16 @@ function BattlePassSystem.purchasePremium(player, skipCoinCharge)
 
 	if not skipCoinCharge then
 		local paid, outcome = player:removeTibiaCoins(config.deluxe.price)
-		-- An indeterminate payment may have been charged: deliver it, so the player is
-		-- never charged again for it; the server log holds the case for the staff.
+		-- An unconfirmed payment may have been charged: the pass is delivered below (it
+		-- cannot fail once paid), so the player is never charged again for it, and the
+		-- case is logged for the staff.
 		if not paid and outcome ~= "indeterminate" then
 			return "Not enough Tibia Coins."
+		end
+		if not paid and logger and logger.error then
+			logger.error(string.format(
+				"[Coins] Deluxe Battle Pass delivered to %s although the payment of %d coins is unconfirmed; reconcile it.",
+				player:getName(), config.deluxe.price))
 		end
 	end
 

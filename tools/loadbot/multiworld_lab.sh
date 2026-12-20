@@ -176,6 +176,10 @@ check "Nexa Made logs in on world 2" "OK" "$(probe game --port 7272 --character 
 r=$(probe game --port 7172 --character 'Nexa Made'); check "Nexa Made refused on world 1" "REFUSED" "${r%%:*}"
 probe game --port 7272 --character 'Account Manager' --say "delete|Astra Made|yes" --hold 1 > /dev/null
 check "the Account Manager of world 2 cannot delete a world 1 character" "0" "$(q "SELECT deletion FROM players WHERE name = 'Astra Made'")"
+# Control: the same request through world 1's Account Manager does delete it, so the
+# check above fails when the request is refused, not when it is never processed.
+probe game --port 7172 --character 'Account Manager' --say "delete|Astra Made|yes" --hold 1 > /dev/null
+check "the Account Manager of world 1 can delete its world 1 character" "1" "$(q "SELECT deletion <> 0 FROM players WHERE name = 'Astra Made'")"
 
 echo "== /coins changes the account balance under a row lock =="
 # A gamemaster in world 1 adjusts the coins of a world 1 character; the balance is the
