@@ -1060,6 +1060,17 @@ do
 		local compatData = RevNpcTypeCompatGetData and RevNpcTypeCompatGetData(self) or {}
 		local handler = NpcHandler.__modernCompatLastCreated
 		local shopItems = normalizeShopItems(npcConfig.shop, npcName)
+		local locationService = npcConfig.locationService
+		if not locationService and #shopItems > 0 then
+			locationService = "Shop"
+			for _, item in ipairs(shopItems) do
+				if item.name:lower():find("potion", 1, true) then
+					locationService = "Potions"
+					break
+				end
+			end
+		end
+		self:parameters("locationService", locationService or "")
 		local currency = resolveCurrencyId(npcConfig.currency)
 		local speechBubble = npcConfig.speechBubble or npcConfig.speechbubble or 0
 
