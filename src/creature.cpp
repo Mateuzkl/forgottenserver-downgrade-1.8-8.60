@@ -511,11 +511,10 @@ void Creature::onCreatureMove(Creature* creature, const Tile* newTile, const Pos
 				// floor change extra cost
 				lastStepCost = 2;
 			} else if (newPos.getDistanceX(oldPos) >= 1 && newPos.getDistanceY(oldPos) >= 1) {
-				// diagonal extra cost
+				// Diagonal extra cost. Protocol 8.60 clients (CIP and OTClient) animate a
+				// diagonal step over three step durations, for players and monsters alike;
+				// a shorter server step makes the next move cut that animation short.
 				lastStepCost = 3;
-				if (getPlayer()) {
-					lastStepCost -= 1;
-				}
 			}
 		} else {
 			stopEventWalk();
@@ -1741,9 +1740,11 @@ bool Creature::isSuppress(ConditionType_t type) const
 
 int64_t Creature::getStepDuration(Direction dir) const
 {
-	int64_t stepDuration = getStepDuration();
+	// getStepDuration() already carries the cost of the last step; a step in dir costs
+	// only its own factor on top of the base duration.
+	int64_t stepDuration = getStepDuration() / std::max<uint32_t>(1, lastStepCost);
 	if ((dir & DIRECTION_DIAGONAL_MASK) != 0) {
-		stepDuration *= 2;
+		stepDuration *= 3;
 	}
 	return stepDuration;
 }

@@ -456,4 +456,28 @@ TEST_CASE(player_multistep_autowalk_keeps_each_physical_step)
 	CHECK(!g_reactor.hasPendingTasks());
 }
 
+TEST_CASE(player_diagonal_step_costs_three_steps_like_the_client_animation)
+{
+	PlayerWalkFixture world;
+	auto& player = *world.player;
+
+	g_game.playerMove(player.getID(), DIRECTION_NORTH);
+	world.runScheduledTasks();
+	CHECK(player.getPosition() == (Position{1050, 1049, 7}));
+	const int64_t orthogonal = player.getStepDuration();
+	CHECK(orthogonal > 0);
+	CHECK(player.getStepDuration(DIRECTION_NORTHEAST) == orthogonal * 3);
+
+	CreatureWalkTestAccess::finishCooldown(player);
+	g_game.playerMove(player.getID(), DIRECTION_SOUTHEAST);
+	world.runScheduledTasks();
+	CHECK(player.getPosition() == (Position{1051, 1050, 7}));
+	// The cooldown after the diagonal step must last as long as the client animates it.
+	CHECK(player.getStepDuration() == orthogonal * 3);
+	CHECK(player.getWalkDelay() > orthogonal * 2);
+	// The cost of the next step does not stack on the cost of the last one.
+	CHECK(player.getStepDuration(DIRECTION_NORTHEAST) == orthogonal * 3);
+	CHECK(player.getStepDuration(DIRECTION_NORTH) == orthogonal);
+}
+
 TFS_TEST_MAIN()
