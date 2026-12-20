@@ -65,7 +65,15 @@ public:
 private:
 	std::vector<WorldInfo> worlds;
 	uint16_t currentWorldId = 1;
-	std::string claimOwner; // "host|pid", set once claimed
+	// This process's claim of its world (see claimCurrentWorld); claimNonce is empty
+	// while it holds none.
+	std::string claimValue(int64_t heartbeat) const;
+	bool isOwnClaim(std::string_view value) const;
+	std::string claimHost;
+	int64_t claimPid = 0;
+	std::string claimMachineId;
+	std::string claimPidNamespace;
+	std::string claimNonce;
 };
 
 #endif // FS_WORLD_H

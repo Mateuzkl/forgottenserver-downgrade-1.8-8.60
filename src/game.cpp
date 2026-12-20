@@ -8838,10 +8838,12 @@ void Game::loadAccountStorageValues()
 	Database& db = Database::getInstance();
 
 	DBResult_ptr result;
+	// Loaded values are not changes: only keys set later are saved, so this process never
+	// writes back a value another world changed after this load.
 	if ((result = db.storeQuery("SELECT `account_id`, `key`, `value` FROM `account_storage`"))) {
 		do {
-			g_game.setAccountStorageValue(result->getNumber<uint32_t>("account_id"), result->getNumber<uint32_t>("key"),
-			                              result->getNumber<int32_t>("value"));
+			accountStorageMap[result->getNumber<uint32_t>("account_id")][result->getNumber<uint32_t>("key")] =
+			    result->getNumber<int32_t>("value");
 		} while (result->next());
 	}
 }

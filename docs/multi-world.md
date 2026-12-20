@@ -118,15 +118,23 @@ without the login service).
 ## Running the processes
 
 - One process per world: a running process keeps a lock row `world_lock_<id>` in
-  `server_config` (host, pid, heartbeat every 30 s, boot id) and deletes it on
-  shutdown, including a failed startup. A second process with the same `worldId`
-  refuses to start while the process that holds the lock may still run.
-  - Same host: after a crash or a reboot the lock is taken over at once, because the
-    old pid is gone (Linux, Windows) or the boot id changed (Linux). A process that
-    still exists keeps its lock, even when stalled.
-  - Another host: never taken over automatically, since a stalled process would
-    resume writing. Once that host is known to be down, remove the lock by hand:
-    `DELETE FROM server_config WHERE config = 'world_lock_<id>'`.
+  `server_config` (host name, pid, heartbeat every 30 s, boot id, machine id, pid
+  namespace and a random nonce) and deletes it on shutdown, including a failed
+  startup. A second process with the same `worldId` refuses to start unless the
+  process that holds the lock is proven gone; a missed heartbeat proves nothing.
+  - The lock is taken over at once only when it comes from the same machine (same
+    host name and machine id: `/etc/machine-id` on Linux, `MachineGuid` on Windows)
+    and either that machine rebooted since (Linux boot id), or the lock comes from
+    the same boot and pid namespace and its pid no longer exists. A process that
+    still exists keeps its lock, even when stalled or renamed.
+  - Anything else is refused: another machine, a container with its own pid
+    namespace (two containers can both run as pid 1), a machine without a machine id,
+    or a lock written by an older version. Once that process is known to be gone,
+    remove the lock by hand: `DELETE FROM server_config WHERE config = 'world_lock_<id>'`.
+  - The process matches its own lock by the exact value it wrote (nonce included), so
+    a process with the same host name and pid never refreshes or deletes it.
+  - Two machines cloned with the same host name and machine id cannot be told apart;
+    give each machine its own machine id (`systemd-machine-id-setup`).
   - A process whose lock was removed and taken by another one stops by itself; it
     saves its online characters, but not the world's houses and global storages.
 - Run every world from its own folder (its own copy of the server, or at least
@@ -167,10 +175,12 @@ without the login service).
 | Highscores, online lists, casts | world |
 
 Coins are account-wide on purpose (like premium): an account spends the same
-balance in every world. Every change is one relative update in the database
-(`player:addTibiaCoins`, `player:removeTibiaCoins`, the store, transfers, `/coins`),
-so worlds that change the balance at the same time never undo each other;
-`player:setTibiaCoins` writes an absolute value and is not safe across worlds.
+balance in every world. `player:addTibiaCoins`, `player:removeTibiaCoins`, the store
+and transfers change it with one relative update in the database, and `/coins` reads
+the balance under a row lock (`SELECT ... FOR UPDATE`) in the same transaction as its
+write, so worlds that change the balance at the same time never undo each other.
+`player:setTibiaCoins` writes an absolute value without that lock and is not safe
+across worlds.
 Coin transfers and `/coins` find the target character by name in the world of the
 sender (or of the gamemaster).
 

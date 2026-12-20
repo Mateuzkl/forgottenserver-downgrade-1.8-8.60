@@ -11,14 +11,19 @@
 #include "tools.h"
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <fmt/format.h>
 #include <fstream>
+#include <random>
 
 #ifdef _WIN32
 #include <process.h>
 #include <winsock2.h>
 #include <windows.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "advapi32.lib") // RegOpenKeyExA (machine id)
+#endif
 #else
 #include <cerrno>
 #include <csignal>
@@ -61,6 +66,64 @@ std::string localBootId()
 #endif
 }
 
+// Identifies the machine across reboots: a hostname alone does not (two hosts or
+// containers may share one). Empty when unknown, and then no claim is taken over.
+std::string localMachineId()
+{
+#ifdef _WIN32
+	HKEY key = nullptr;
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", 0, KEY_READ | KEY_WOW64_64KEY, &key) !=
+	    ERROR_SUCCESS) {
+		return {};
+	}
+	char guid[64] = {};
+	DWORD size = sizeof(guid) - 1;
+	DWORD type = 0;
+	const LONG status =
+	    RegQueryValueExA(key, "MachineGuid", nullptr, &type, reinterpret_cast<LPBYTE>(guid), &size);
+	RegCloseKey(key);
+	if (status != ERROR_SUCCESS || type != REG_SZ) {
+		return {};
+	}
+	return std::string(guid, strnlen(guid, sizeof(guid)));
+#else
+	for (const char* path : {"/etc/machine-id", "/var/lib/dbus/machine-id"}) {
+		std::ifstream file(path);
+		std::string id;
+		if (std::getline(file, id) && !id.empty()) {
+			return id;
+		}
+	}
+	return {};
+#endif
+}
+
+// Identifies the pid namespace: a pid means the same process only inside one (two
+// containers on one kernel both run a pid 1). Empty when unknown.
+std::string localPidNamespace()
+{
+#ifdef _WIN32
+	return "win";
+#elif defined(__linux__)
+	char link[64] = {};
+	const ssize_t length = readlink("/proc/self/ns/pid", link, sizeof(link) - 1);
+	return length > 0 ? std::string(link, static_cast<size_t>(length)) : std::string{};
+#else
+	return {};
+#endif
+}
+
+// Tells this process's claim from any other, also from one of a process with the same
+// host name and pid.
+std::string newClaimNonce()
+{
+	std::random_device device;
+	std::mt19937_64 generator(
+	    (static_cast<uint64_t>(device()) << 32) ^ device() ^
+	    static_cast<uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count()));
+	return fmt::format("{:016x}", generator());
+}
+
 // Whether no process with this id exists on this host. Only a proven absence counts:
 // a process that exists, whatever its name or state (even stalled), and a check that
 // fails for another reason (permissions) keep the claim.
@@ -82,23 +145,69 @@ bool localProcessGone(int64_t pid)
 #endif
 }
 
+// A lock value: host|pid|heartbeat|boot id|machine id|pid namespace|nonce.
+struct ClaimValue
+{
+	std::string host;
+	int64_t pid = 0;
+	int64_t heartbeat = 0;
+	std::string bootId;
+	std::string machineId;
+	std::string pidNamespace;
+	std::string nonce;
+	size_t fields = 0;
+};
+
+ClaimValue parseClaim(std::string_view value)
+{
+	ClaimValue claim;
+	const auto parts = explodeString(value, "|");
+	claim.fields = parts.size();
+	auto part = [&](size_t i) { return i < parts.size() ? std::string{parts[i]} : std::string{}; };
+	claim.host = part(0);
+	claim.pid = std::strtoll(part(1).c_str(), nullptr, 10);
+	claim.heartbeat = std::strtoll(part(2).c_str(), nullptr, 10);
+	claim.bootId = part(3);
+	claim.machineId = part(4);
+	claim.pidNamespace = part(5);
+	claim.nonce = part(6);
+	return claim;
+}
+
 } // namespace
+
+std::string GameWorlds::claimValue(int64_t heartbeat) const
+{
+	return fmt::format("{}|{:d}|{:d}|{}|{}|{}|{}", claimHost, claimPid, heartbeat, localBootId(), claimMachineId,
+	                   claimPidNamespace, claimNonce);
+}
+
+bool GameWorlds::isOwnClaim(std::string_view value) const
+{
+	if (claimNonce.empty()) {
+		return false;
+	}
+	const ClaimValue claim = parseClaim(value);
+	return claim.fields >= 7 && claim.nonce == claimNonce && claim.host == claimHost && claim.pid == claimPid;
+}
 
 bool GameWorlds::claimCurrentWorld(std::string& error)
 {
 	Database& db = Database::getInstance();
 	const std::string key = worldClaimKey(currentWorldId);
-	const std::string host = localHostName();
-	const int64_t pid = localProcessId();
-	const std::string owner = fmt::format("{}|{:d}", host, pid);
+	claimHost = localHostName();
+	claimPid = localProcessId();
+	claimMachineId = localMachineId();
+	claimPidNamespace = localPidNamespace();
+	claimNonce = newClaimNonce();
 	const std::string bootId = localBootId();
 	const auto now = static_cast<int64_t>(std::time(nullptr));
-	// host|pid|heartbeat|boot id
-	const std::string value = fmt::format("{}|{:d}|{}", owner, now, bootId);
+	const std::string value = claimValue(now);
 
 	auto current = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
 	if (!current && db.getLastErrno() != 0) {
 		error = "could not read the world lock";
+		claimNonce.clear();
 		return false;
 	}
 
@@ -109,28 +218,33 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 		          db.getAffectedRows() == 1;
 	} else {
 		const std::string previous{current->getString("value")};
-		const auto parts = explodeString(previous, "|");
-		const std::string prevHost = parts.size() >= 3 ? std::string{parts[0]} : std::string{};
-		const int64_t prevPid = parts.size() >= 3 ? std::strtoll(std::string{parts[1]}.c_str(), nullptr, 10) : 0;
-		const int64_t prevTime = parts.size() >= 3 ? std::strtoll(std::string{parts[2]}.c_str(), nullptr, 10) : 0;
-		const std::string prevBoot = parts.size() >= 4 ? std::string{parts[3]} : std::string{};
+		const ClaimValue prev = parseClaim(previous);
 
 		// Only a claim whose process is proven gone is taken over: that process can no
-		// longer write anything, so no save of it can race this one. A missed heartbeat
-		// proves nothing (the process may be stalled, and would resume writing), and a
-		// process on another host cannot be checked from here: the operator removes
-		// that lock once the other host is known to be down.
-		bool gone = parts.size() < 3; // not a lock this server wrote
-		if (!gone && prevHost == host) {
-			gone = prevPid == pid || (!bootId.empty() && !prevBoot.empty() && prevBoot != bootId) ||
-			       localProcessGone(prevPid);
+		// longer write anything, so no save of it can race this one. Anything that
+		// cannot be proven keeps the claim:
+		// - a missed heartbeat proves nothing (the process may be stalled, and would
+		//   resume writing);
+		// - a host name proves nothing (two hosts or containers may share one): the
+		//   claim must come from this machine (machine id) and, for its pid to mean
+		//   anything, from this pid namespace and this boot;
+		// - a claim of another machine, or one without these fields, cannot be checked
+		//   from here: the operator removes it once its process is known to be gone.
+		bool gone = prev.fields < 3; // not a lock this server wrote
+		const bool sameMachine = prev.fields >= 7 && prev.host == claimHost && !claimMachineId.empty() &&
+		                         prev.machineId == claimMachineId;
+		if (!gone && sameMachine) {
+			const bool rebooted = !bootId.empty() && !prev.bootId.empty() && prev.bootId != bootId;
+			const bool samePidSpace = !claimPidNamespace.empty() && prev.pidNamespace == claimPidNamespace &&
+			                          prev.bootId == bootId;
+			gone = rebooted || (samePidSpace && localProcessGone(prev.pid));
 		}
 		if (!gone) {
 			error = fmt::format(
 			    "world {0:d} is already running (host {1}, pid {2:d}, last heartbeat {3:d}s ago). Stop that process. "
-			    "If it is gone for good (its host is down), remove its lock: DELETE FROM server_config WHERE "
-			    "config = 'world_lock_{0:d}'",
-			    currentWorldId, prevHost, prevPid, now - prevTime);
+			    "If it is gone for good, remove its lock: DELETE FROM server_config WHERE config = 'world_lock_{0:d}'",
+			    currentWorldId, prev.host, prev.pid, now - prev.heartbeat);
+			claimNonce.clear();
 			return false;
 		}
 		// Compare-and-swap: two processes starting together cannot both take it over.
@@ -141,58 +255,70 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 
 	if (!claimed) {
 		error = fmt::format("another process claimed world {:d} at the same time", currentWorldId);
+		claimNonce.clear();
 		return false;
 	}
-	claimOwner = owner;
 	return true;
 }
 
 GameWorlds::ClaimState GameWorlds::refreshCurrentWorldClaim()
 {
-	if (claimOwner.empty()) {
+	if (claimNonce.empty()) {
 		return ClaimState::Held;
 	}
 	Database& db = Database::getInstance();
 	const std::string key = worldClaimKey(currentWorldId);
-	const auto now = static_cast<int64_t>(std::time(nullptr));
-	const std::string value = fmt::format("{}|{:d}|{}", claimOwner, now, localBootId());
-	if (!db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` LIKE {:s}",
-	                                 db.escapeString(value), db.escapeString(key), db.escapeString(claimOwner + "|%")))) {
-		return ClaimState::Unknown; // database trouble: the next refresh retries
-	}
-	if (db.getAffectedRows() == 1) {
-		return ClaimState::Held;
-	}
-	// Not updated: the row is gone (deleted by hand) or another process holds it.
+	const std::string value = claimValue(static_cast<int64_t>(std::time(nullptr)));
+
 	auto current = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
-	if (current) {
-		const std::string holder{current->getString("value")};
-		if (holder.starts_with(claimOwner + "|")) {
-			return ClaimState::Held; // same value within one second
+	if (!current) {
+		if (db.getLastErrno() != 0) {
+			return ClaimState::Unknown; // database trouble: the next refresh retries
 		}
+		// Deleted by hand while this process runs: it still owns the world.
+		if (db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
+		                                db.escapeString(key), db.escapeString(value))) &&
+		    db.getAffectedRows() == 1) {
+			return ClaimState::Held;
+		}
+		return ClaimState::Unknown;
+	}
+
+	// The claim is matched by its exact value (nonce included), never by a pattern:
+	// another process with the same host name and pid has another nonce.
+	const std::string holder{current->getString("value")};
+	if (!isOwnClaim(holder)) {
 		LOG_ERROR("[World] Another process took the lock of world {} ({}).", currentWorldId, holder);
 		return ClaimState::Lost;
 	}
-	if (db.getLastErrno() != 0) {
+	if (holder == value) {
+		return ClaimState::Held; // refreshed within the same second
+	}
+	if (!db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` = {:s}",
+	                                 db.escapeString(value), db.escapeString(key), db.escapeString(holder)))) {
 		return ClaimState::Unknown;
 	}
-	if (db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
-	                                db.escapeString(key), db.escapeString(value))) &&
-	    db.getAffectedRows() == 1) {
-		return ClaimState::Held;
-	}
-	return ClaimState::Unknown;
+	// Not updated: the row changed between the read and the write; the next refresh
+	// reads it again and tells whether it is still this process's.
+	return db.getAffectedRows() == 1 ? ClaimState::Held : ClaimState::Unknown;
 }
 
 void GameWorlds::releaseCurrentWorldClaim()
 {
-	if (claimOwner.empty()) {
+	if (claimNonce.empty()) {
 		return;
 	}
 	Database& db = Database::getInstance();
-	db.executeQuery(fmt::format("DELETE FROM `server_config` WHERE `config` = {:s} AND `value` LIKE {:s}",
-	                            db.escapeString(worldClaimKey(currentWorldId)), db.escapeString(claimOwner + "|%")));
-	claimOwner.clear();
+	const std::string key = worldClaimKey(currentWorldId);
+	if (auto current =
+	        db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)))) {
+		const std::string holder{current->getString("value")};
+		if (isOwnClaim(holder)) {
+			db.executeQuery(fmt::format("DELETE FROM `server_config` WHERE `config` = {:s} AND `value` = {:s}",
+			                            db.escapeString(key), db.escapeString(holder)));
+		}
+	}
+	claimNonce.clear();
 }
 
 bool GameWorlds::ensureAccountManager(uint16_t worldId) const

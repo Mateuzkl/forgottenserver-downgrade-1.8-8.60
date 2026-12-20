@@ -261,7 +261,11 @@ check "an account storage saved elsewhere survives a world 2 save" "42" "$(q "SE
 check "world 2 released its lock on shutdown" "0" "$(q "SELECT COUNT(*) FROM server_config WHERE config = 'world_lock_2'")"
 
 echo "== the world lock is taken over only from a process proven gone =="
-host=$(hostname); boot=$(cat /proc/sys/kernel/random/boot_id)
+host=$(hostname); boot=$(cat /proc/sys/kernel/random/boot_id); machine=$(cat /etc/machine-id)
+pidns=$(readlink /proc/self/ns/pid)
+lock() { # pid, heartbeat, boot id, pid namespace
+    q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', '$host|$1|$2|$3|$machine|$4|0123456789abcdef')"
+}
 start_w2() { # expected: online | refused
     (cd "$run2" && exec ./tfs > server3.log 2>&1) & p2=$!
     for ((i=0; i<900; i++)); do
@@ -277,15 +281,37 @@ start_w2() { # expected: online | refused
 }
 # A live process of this host under another name, with a heartbeat far in the past.
 cp /bin/sleep "$run2/tfs-old"; "$run2/tfs-old" 600 & live=$!
-q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', '$host|$live|1000|$boot')"
+lock "$live" 1000 "$boot" "$pidns"
 check "a live process keeps its lock, whatever its name or heartbeat" "refused" "$(start_w2)"
 kill "$live"; wait "$live" 2>/dev/null
-q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', 'otherhost|1|1000|x')"
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', 'otherhost|1|1000|x|y|z|n')"
 check "an old lock of another host is not taken over" "refused" "$(start_w2)"
-q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', CONCAT('$host|$live|', UNIX_TIMESTAMP(), '|$boot'))"
-check "a fresh lock of a process gone from this host is taken over" "online" "$(start_w2)"
-q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', CONCAT('$host|1|', UNIX_TIMESTAMP(), '|before-reboot'))"
-check "a lock written before this host rebooted is taken over" "online" "$(start_w2)"
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', '$host|$live|1000|$boot')"
+check "a lock without machine id and pid namespace (older version) is not taken over" "refused" "$(start_w2)"
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', '$host|$live|1000|$boot|other-machine|$pidns|n')"
+check "a lock of another machine with the same host name is not taken over" "refused" "$(start_w2)"
+lock "$live" 1000 "$boot" "pid:[1]"
+check "a gone pid of another pid namespace is not taken over" "refused" "$(start_w2)"
+lock "$live" 1000 "$boot" "$pidns"
+check "a lock of a process gone from this machine is taken over" "online" "$(start_w2)"
+lock 1 1000 before-reboot "pid:[1]"
+check "a lock written before this machine rebooted is taken over" "online" "$(start_w2)"
+
+echo "== two live processes with the same host name and pid in separate pid namespaces =="
+# Both run as pid 1 of their own pid namespace: the second must not take the first's lock.
+q "DELETE FROM server_config WHERE config = 'world_lock_2'"
+(cd "$run2" && exec unshare --pid --fork ./tfs > server4.log 2>&1) & ns1=$!
+wait_online "$run2/server4.log" "$ns1" || exit 1
+check "the first process runs as pid 1" "|1|" "$(q "SELECT value FROM server_config WHERE config = 'world_lock_2'" | grep -o '|1|' | head -1)"
+before=$(q "SELECT value FROM server_config WHERE config = 'world_lock_2'")
+(cd "$run2" && exec unshare --pid --fork ./tfs > server5.log 2>&1) & ns2=$!
+for ((i=0; i<900; i++)); do kill -0 "$ns2" 2>/dev/null || break; grep -q "SERVER ONLINE" "$run2/server5.log" && break; sleep 0.2; done
+# unshare ignores SIGTERM while it waits: signal the server, its child.
+kill -0 "$ns2" 2>/dev/null && { kill -TERM $(pgrep -P "$ns2"); wait "$ns2"; }
+check "the second process, also pid 1, is refused" "1" "$(grep -c 'world 2 is already running' "$run2/server5.log")"
+check "the first process kept its lock" "$(echo "$before" | cut -d'|' -f7)" "$(q "SELECT value FROM server_config WHERE config = 'world_lock_2'" | cut -d'|' -f7)"
+kill -TERM $(pgrep -P "$ns1"); wait "$ns1"
+check "the first process released its lock" "0" "$(q "SELECT COUNT(*) FROM server_config WHERE config = 'world_lock_2'")"
 (cd "$run1" && exec ./tfs > server2.log 2>&1) & p1=$!
 wait_online "$run1/server2.log" "$p1" || exit 1
 check "world 1 restarts alone and serves its character" "OK" "$(probe game --port 7172 --character 'Astra Knight')"

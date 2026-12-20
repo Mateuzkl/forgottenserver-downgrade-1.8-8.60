@@ -873,7 +873,12 @@ int startServer()
 			consolePrint(dark_gray, "unavailable\n");
 		}
 		consolePrint(gray, "    {:<20}", "World Type");
-		consolePrint(white_b, "{}\n", getString(ConfigManager::WORLD_TYPE));
+		// With multi-world the type comes from this process's worlds row, as the ports do.
+		if (const auto* world = g_game.getCurrentWorld()) {
+			consolePrint(white_b, "{}\n", GameWorlds::getWorldTypeName(world->type));
+		} else {
+			consolePrint(white_b, "{}\n", getString(ConfigManager::WORLD_TYPE));
+		}
 		consolePrint(gray, "    {:<20}", "Account Manager");
 		consolePrint(white_b, "{}\n", getBoolean(ConfigManager::ACCOUNT_MANAGER) ? "enabled" : "disabled");
 		// The ports this process really binds: with multi-world they come from its worlds row,
