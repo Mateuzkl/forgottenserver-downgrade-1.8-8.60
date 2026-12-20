@@ -108,8 +108,17 @@ private:
 
 void SaveManager::saveWorldState(uint32_t& failures)
 {
+	// Lost lock: the world's own data (global storages, houses) belongs to the new owner.
+	// Account storages and the KV store are written key by key, like characters, and are
+	// still saved. Each skipped stage counts as a failure, so the cycle is not healthy.
+	const bool ownsWorld = g_game.ownsWorldData();
+	if (!ownsWorld) {
+		failures += 2;
+		LOG_ERROR("[SaveManager] Global storages and houses not saved: another process runs this world now.");
+	}
+
 	// Save game storage values (on dispatcher thread - fast)
-	if (!g_game.saveGameStorageValues()) {
+	if (ownsWorld && !g_game.saveGameStorageValues()) {
 		++failures;
 		LOG_ERROR("[SaveManager] Failed to save game storage values.");
 	}
@@ -124,6 +133,10 @@ void SaveManager::saveWorldState(uint32_t& failures)
 	if (!KVStore::getInstance().saveAll()) {
 		++failures;
 		LOG_ERROR("[SaveManager] Failed to save KV store.");
+	}
+
+	if (!ownsWorld) {
+		return;
 	}
 
 	// Save map synchronously on the dispatcher thread (reads g_game.map.houses — not thread-safe).
@@ -1334,7 +1347,13 @@ void SaveManager::recoverPendingFlushes()
 	// Controlled recovery only. Never replay into a live session or while workers
 	// can still apply an earlier generation for that GUID.
 	Database& db = Database::getInstance();
-	auto rows = db.storeQuery("SELECT `guid`,`query_index`,`query_text` FROM `player_save_async_pending` ORDER BY `guid`,`query_index`");
+	// With multi-world another process may be flushing its own players right now:
+	// only recover the characters of this world.
+	const std::string worldScope = g_game.isMultiWorldEnabled()
+	    ? fmt::format(" WHERE `guid` IN (SELECT `id` FROM `players` WHERE `world_id` = {:d})", g_game.getCurrentWorldId())
+	    : std::string{};
+	auto rows = db.storeQuery(fmt::format(
+	    "SELECT `guid`,`query_index`,`query_text` FROM `player_save_async_pending`{} ORDER BY `guid`,`query_index`", worldScope));
 	if (!rows) {
 		return;
 	}
@@ -1376,6 +1395,11 @@ void SaveManager::saveMapAsync()
 		fmt::format(fg(fmt::color::cyan), "Saving map...")));
 
 	auto startTime = std::chrono::high_resolution_clock::now();
+
+	if (!g_game.ownsWorldData()) {
+		LOG_ERROR("[SaveManager] Map not saved: another process runs this world now.");
+		return;
+	}
 
 	bool mapSaved = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {

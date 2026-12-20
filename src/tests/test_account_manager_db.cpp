@@ -174,6 +174,91 @@ TEST_CASE(account_manager_namelock_commits_both_changes)
 	CHECK(db.executeQuery("DROP TEMPORARY TABLE player_namelocks, players"));
 }
 
+TEST_CASE(account_manager_multi_world_names_and_deletion)
+{
+	// One Account Manager per world: it creates and deletes characters of its own world.
+	connectDisposableDatabase();
+	DBTransaction fixture;
+	CHECK(fixture.begin());
+	auto& db = Database::getInstance();
+	ConfigManager::setBoolean(ConfigManager::ACCOUNT_MANAGER, true);
+	ConfigManager::setBoolean(ConfigManager::GENERATE_ACCOUNT_NUMBER, false);
+	ConfigManager::setBoolean(ConfigManager::START_CHOOSEVOC, false);
+	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_LEVEL, 1);
+	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_TOWN_ID, 1);
+	ConfigManager::setBoolean(ConfigManager::MULTI_WORLD_ENABLED, true);
+	CHECK(db.executeQuery("INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation) VALUES "
+	                      "(1, 'Astra Server', 'pvp', '', '', '127.0.0.1', 7172, 7171, 1), "
+	                      "(2, 'NexaServer 2', 'pvp', '', '', '127.0.0.1', 7272, 7271, 1) "
+	                      "ON DUPLICATE KEY UPDATE name = VALUES(name), creation = VALUES(creation)"));
+	CHECK(g_game.getWorlds().load());
+	g_game.getWorlds().setCurrentWorld(1);
+
+	Player owner(nullptr);
+	owner.setAccountManagerMode(ACCOUNT_MANAGER_NEW);
+	for (const auto* line : {"account", "world-password", "yes", "WorldOwner", "world@example.test", "yes"}) {
+		owner.manageAccount(line);
+	}
+	CHECK(owner.getAccountManagerMode() == ACCOUNT_MANAGER_ACCOUNT);
+	const uint32_t ownerId = owner.getAccount();
+	CHECK(ownerId > 1);
+	uint32_t other = 0;
+	CHECK(IOLoginData::createAccount("WorldOther", "other-password", other));
+
+	const auto worldOf = [](uint32_t accountId, const char* name) {
+		return field(fmt::format("SELECT COALESCE(MAX(world_id), 0) AS value FROM players WHERE account_id = {} AND name = '{}'",
+		                         accountId, name));
+	};
+	const auto say = [&owner](std::initializer_list<const char*> lines) {
+		std::string last;
+		for (const auto* line : lines) {
+			last = AccountManagerSecurityTestAccess::reply(owner, line);
+		}
+		return last;
+	};
+
+	// Each world serves its own Account Manager: this one runs in world 2 and manages
+	// the characters of world 2 only, without asking for a world.
+	g_game.getWorlds().setCurrentWorld(2);
+
+	// A name taken only in world 1 is created here, in world 2.
+	CHECK(IOLoginData::createPlayer(other, "Shared Name", 1, PLAYERSEX_FEMALE, 1));
+	const auto created = say({"character", "Shared Name", "yes", "male", "yes"});
+	CHECK(created.find("In which world") == std::string::npos);
+	CHECK(worldOf(ownerId, "Shared Name") == "2");
+
+	// A name taken in world 2 is refused at once, and nothing is created.
+	CHECK(IOLoginData::createPlayer(other, "Taken Twice", 1, PLAYERSEX_FEMALE, 2));
+	CHECK(say({"character", "Taken Twice"}).find("already exists") != std::string::npos);
+	say({"cancel"});
+	CHECK(worldOf(ownerId, "Taken Twice") == "0");
+
+	// The same name in two worlds of one account: only this world's character is deleted.
+	CHECK(IOLoginData::createPlayer(ownerId, "Twin Hero", 1, PLAYERSEX_FEMALE, 1));
+	CHECK(IOLoginData::createPlayer(ownerId, "Twin Hero", 1, PLAYERSEX_FEMALE, 2));
+	CHECK(say({"delete", "Twin Hero", "yes"}).find("has been deleted") != std::string::npos);
+	CHECK(field(fmt::format("SELECT deletion > 0 AS value FROM players WHERE account_id = {} AND name = 'Twin Hero' AND world_id = 2", ownerId)) == "1");
+	CHECK(field(fmt::format("SELECT deletion AS value FROM players WHERE account_id = {} AND name = 'Twin Hero' AND world_id = 1", ownerId)) == "0");
+
+	// A character of another world cannot be deleted from here.
+	CHECK(IOLoginData::createPlayer(ownerId, "Far Hero", 1, PLAYERSEX_FEMALE, 1));
+	CHECK(say({"delete", "Far Hero", "yes"}).find("error occurred") != std::string::npos);
+	CHECK(field(fmt::format("SELECT deletion AS value FROM players WHERE account_id = {} AND name = 'Far Hero'", ownerId)) == "0");
+
+	// A character online is not deleted.
+	CHECK(IOLoginData::createPlayer(ownerId, "Busy Hero", 1, PLAYERSEX_FEMALE, 2));
+	const auto busyHero = field(fmt::format("SELECT id AS value FROM players WHERE account_id = {} AND name = 'Busy Hero'", ownerId));
+	CHECK(db.executeQuery(fmt::format("INSERT INTO players_online (player_id, world_id) VALUES ({}, 2)", busyHero)));
+	const auto online = say({"delete", "Busy Hero", "yes"});
+	CHECK(db.executeQuery(fmt::format("DELETE FROM players_online WHERE player_id = {}", busyHero)));
+	CHECK(online.find("is currently online") != std::string::npos);
+	CHECK(field(fmt::format("SELECT deletion AS value FROM players WHERE id = {}", busyHero)) == "0");
+	CHECK(say({"delete", "Busy Hero", "yes"}).find("has been deleted") != std::string::npos);
+
+	ConfigManager::setBoolean(ConfigManager::MULTI_WORLD_ENABLED, false);
+	g_game.getWorlds().setCurrentWorld(1);
+}
+
 int main()
 {
 	if (!std::getenv("TFS_TEST_DB_NAME")) {

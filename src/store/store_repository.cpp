@@ -7,11 +7,14 @@
 
 #include "database.h"
 #include "enums.h"
+#include "game.h"
 #include "logger.h"
 
 #include <algorithm>
 #include <fmt/core.h>
 #include <limits>
+
+extern Game g_game;
 
 StoreRepository& StoreRepository::getInstance()
 {
@@ -183,6 +186,9 @@ bool StoreRepository::renameCharacter(uint32_t playerId, std::string_view oldNam
 	const std::string escapedOld = db.escapeString(std::string(oldName));
 	const std::string escapedNew = db.escapeString(std::string(newName));
 
+	// Names are unique only within a world: rewrite the deaths of this world only.
+	const std::string deathsWorld =
+	    g_game.isMultiWorldEnabled() ? fmt::format(" AND `world_id` = {:d}", g_game.getCurrentWorldId()) : std::string{};
 	const bool success = DBTransaction::executeWithinTransactionRollbackOnFailure([&]() {
 		if (!db.executeQuery(fmt::format(
 		        "UPDATE `players` SET `name` = {:s} WHERE `id` = {:d}",
@@ -195,8 +201,8 @@ bool StoreRepository::renameCharacter(uint32_t playerId, std::string_view oldNam
 		        "UPDATE `player_deaths` SET "
 		        "`killed_by` = CASE WHEN `killed_by` = {:s} THEN {:s} ELSE `killed_by` END, "
 		        "`mostdamage_by` = CASE WHEN `mostdamage_by` = {:s} THEN {:s} ELSE `mostdamage_by` END "
-		        "WHERE `killed_by` = {:s} OR `mostdamage_by` = {:s}",
-		        escapedOld, escapedNew, escapedOld, escapedNew, escapedOld, escapedOld))) {
+		        "WHERE (`killed_by` = {:s} OR `mostdamage_by` = {:s}){:s}",
+		        escapedOld, escapedNew, escapedOld, escapedNew, escapedOld, escapedOld, deathsWorld))) {
 			return false;
 		}
 
@@ -204,8 +210,8 @@ bool StoreRepository::renameCharacter(uint32_t playerId, std::string_view oldNam
 		        "UPDATE `player_deaths_backup` SET "
 		        "`killed_by` = CASE WHEN `killed_by` = {:s} THEN {:s} ELSE `killed_by` END, "
 		        "`mostdamage_by` = CASE WHEN `mostdamage_by` = {:s} THEN {:s} ELSE `mostdamage_by` END "
-		        "WHERE `killed_by` = {:s} OR `mostdamage_by` = {:s}",
-		        escapedOld, escapedNew, escapedOld, escapedNew, escapedOld, escapedOld))) {
+		        "WHERE (`killed_by` = {:s} OR `mostdamage_by` = {:s}){:s}",
+		        escapedOld, escapedNew, escapedOld, escapedNew, escapedOld, escapedOld, deathsWorld))) {
 			return false;
 		}
 

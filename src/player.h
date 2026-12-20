@@ -177,6 +177,8 @@ inline constexpr int32_t DUAL_WIELD_DAMAGE_BOOST_STORAGE = 50001;
 
 class Spell;
 
+struct WorldInfo;
+
 class Player final : public Creature, public Cylinder
 {
 friend class Item;
@@ -255,6 +257,8 @@ public:
 	};
 	void setPendingBestiaryKill(BestiaryKillResult result);
 	std::optional<BestiaryKillResult> takePendingBestiaryKill(uint32_t victimId, uint16_t raceId);
+	void setWorldId(uint16_t worldId) { this->worldId = worldId; }
+	uint16_t getWorldId() const { return worldId; }
 	bool getSaveFlag() const { return saveFlag; }
 	void setSaveFlag(bool value) { saveFlag = value; }
 	bool canSeeInvisibility() const override { return hasFlag(PlayerFlag_CanSenseInvisibility) || group->access; }
@@ -1959,6 +1963,7 @@ private:
 	uint32_t MessageBufferTicks = 0;
 	uint32_t accountNumber = 0;
 	uint32_t guid = 0;
+	uint16_t worldId = 1;
 	bool saveFlag = true;
 	uint32_t windowTextId = 0;
 	uint32_t editListId = 0;
@@ -2079,7 +2084,15 @@ private:
 		std::string string1;
 		std::string string2;
 		std::string accountName;
+		// (guid, world) of this world's character named string1 when the owner chose to delete it.
+		std::vector<std::pair<uint32_t, uint16_t>> deleteCandidates;
 	} managerData;
+
+	// Account Manager helpers (implemented in player.cpp). With multi-world each world serves
+	// its own Account Manager, which creates and manages the characters of its world only.
+	bool accountManagerNameTaken(const std::string& name) const;
+	void accountManagerCreateCharacter();
+	void accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream& msg);
 
 	void updateItemsLight(bool internal = false);
 

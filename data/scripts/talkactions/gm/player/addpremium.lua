@@ -21,7 +21,7 @@ function addPremium.onSay(player, words, param)
 		target:sendTextMessage(MESSAGE_INFO_DESCR, "You received " .. days .. " premium days!")
 	else
 		-- Player offline, update database directly
-		local resultId = db.storeQuery("SELECT `account_id` FROM `players` WHERE `name` = " .. db.escapeString(name))
+		local resultId = db.storeQuery("SELECT `account_id` FROM `players` WHERE `name` = " .. db.escapeString(name) .. MultiWorld.sqlFilter())
 		if resultId then
 			local accountId = result.getNumber(resultId, "account_id")
 			result.free(resultId)

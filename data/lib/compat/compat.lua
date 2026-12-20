@@ -1039,7 +1039,7 @@ function getPlayerGUIDByName(name)
 	if player then return player:getGuid() end
 
 	local resultId = db.storeQuery("SELECT `id` FROM `players` WHERE `name` = " ..
-		                               db.escapeString(name))
+		                               db.escapeString(name) .. MultiWorld.sqlFilter())
 	if resultId ~= false then
 		local guid = result.getNumber(resultId, "id")
 		result.free(resultId)
@@ -1052,7 +1052,7 @@ function getAccountNumberByPlayerName(name)
 	if player then return player:getAccountId() end
 
 	local resultId = db.storeQuery("SELECT `account_id` FROM `players` WHERE `name` = " ..
-		                               db.escapeString(name))
+		                               db.escapeString(name) .. MultiWorld.sqlFilter())
 	if resultId ~= false then
 		local accountId = result.getNumber(resultId, "account_id")
 		result.free(resultId)
@@ -1463,7 +1463,7 @@ getPlayerPromotionLevel = getPromotedVocation
 
 function getGuildId(guildName)
 	local resultId = db.storeQuery("SELECT `id` FROM `guilds` WHERE `name` = " ..
-		                               db.escapeString(guildName))
+		                               db.escapeString(guildName) .. MultiWorld.sqlFilter())
 	if resultId == false then return false end
 
 	local guildId = result.getNumber(resultId, "id")

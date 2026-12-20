@@ -119,6 +119,15 @@ std::tuple<uint32_t, uint32_t, std::string, uint32_t, std::string> House::initia
 	throw std::runtime_error("Error in House::setOwner - Failed to find guild ID");
 }
 
+namespace {
+// House ids come from the map and repeat in every world (primary key id, world_id), so each
+// statement on a house row must be scoped to the world this process runs.
+std::string houseWorldFilter()
+{
+	return g_game.isMultiWorldEnabled() ? fmt::format(" AND `world_id` = {:d}", g_game.getCurrentWorldId()) : std::string{};
+}
+} // namespace
+
 bool House::updateOwnerInDatabase(uint32_t guid_guild, bool resetProtection)
 {
 	Database& db = Database::getInstance();
@@ -127,12 +136,12 @@ bool House::updateOwnerInDatabase(uint32_t guid_guild, bool resetProtection)
 	}
 	if (resetProtection) {
 		return db.executeQuery(fmt::format(
-		    "UPDATE `houses` SET `owner` = {:d}, `bid` = 0, `bid_end` = 0, `last_bid` = 0, `highest_bidder` = 0, `is_protected` = 0 WHERE `id` = {:d}",
-		    guid_guild, id));
+		    "UPDATE `houses` SET `owner` = {:d}, `bid` = 0, `bid_end` = 0, `last_bid` = 0, `highest_bidder` = 0, `is_protected` = 0 WHERE `id` = {:d}{:s}",
+		    guid_guild, id, houseWorldFilter()));
 	}
 	return db.executeQuery(fmt::format(
-	    "UPDATE `houses` SET `owner` = {:d}, `bid` = 0, `bid_end` = 0, `last_bid` = 0, `highest_bidder` = 0 WHERE `id` = {:d}",
-	    guid_guild, id));
+	    "UPDATE `houses` SET `owner` = {:d}, `bid` = 0, `bid_end` = 0, `last_bid` = 0, `highest_bidder` = 0 WHERE `id` = {:d}{:s}",
+	    guid_guild, id, houseWorldFilter()));
 }
 
 namespace {
@@ -166,8 +175,8 @@ bool lockHouseOwner(Database& db, uint32_t houseId, uint32_t owner, bool directP
 	// An expired auction still belongs to settlement. Check under the same row
 	// lock as the owner update so a bid cannot slip in after the Lua checks.
 	const auto auctionGuard = directPurchase ? " AND `bid_end` = 0 AND `highest_bidder` = 0 AND `bid` = 0 AND `last_bid` = 0" : "";
-	return db.storeQuery(fmt::format("SELECT `id` FROM `houses` WHERE `id` = {} AND `owner` = {}{} FOR UPDATE",
-	                                 houseId, owner, auctionGuard)) != nullptr;
+	return db.storeQuery(fmt::format("SELECT `id` FROM `houses` WHERE `id` = {} AND `owner` = {}{}{} FOR UPDATE",
+	                                 houseId, owner, auctionGuard, houseWorldFilter())) != nullptr;
 }
 
 time_t initialPaidUntil()
@@ -413,17 +422,17 @@ bool House::changeOwners(const std::vector<OwnerChange>& changes, std::vector<Pl
 			House* house = transition->change.house;
 			if (!lockHouseOwner(db, house->id, house->owner, transition->change.directPurchase) ||
 			    !house->updateOwnerInDatabase(transition->change.ownerId, true) ||
-			    !db.executeQuery(fmt::format("UPDATE `houses` SET `paid` = {}, `warnings` = 0 WHERE `id` = {}",
-			                                 transition->paidUntil, house->id)) ||
-			    !db.executeQuery(fmt::format("DELETE FROM `house_lists` WHERE `house_id` = {}", house->id)) ||
+			    !db.executeQuery(fmt::format("UPDATE `houses` SET `paid` = {}, `warnings` = 0 WHERE `id` = {}{}",
+			                                 transition->paidUntil, house->id, houseWorldFilter())) ||
+			    !db.executeQuery(fmt::format("DELETE FROM `house_lists` WHERE `house_id` = {}{}", house->id, houseWorldFilter())) ||
 			    !IOMapSerialize::saveHouseInTransaction(house, releasedBeds)) {
 				return false;
 			}
 		}
 		for (const uint32_t guildId : newGuildOwners) {
 			const auto count = db.storeQuery(fmt::format(
-			    "SELECT COUNT(*) AS `total` FROM `houses` WHERE `owner` = {} AND `type` IN ('2', 'Guildhall')",
-			    guildId));
+			    "SELECT COUNT(*) AS `total` FROM `houses` WHERE `owner` = {} AND `type` IN ('2', 'Guildhall'){}",
+			    guildId, houseWorldFilter()));
 			if (!count || count->getNumber<uint32_t>("total") > 1) {
 				return false;
 			}
@@ -507,8 +516,8 @@ House::GuildhallPurchase House::purchaseGuildhall(Player* buyer, uint64_t price,
 			return false;
 		}
 		auto other = db.storeQuery(fmt::format(
-		    "SELECT `id` FROM `houses` WHERE `owner` = {} AND `type` IN ('2', 'Guildhall') AND `id` <> {} LIMIT 1",
-		    guildId, id));
+		    "SELECT `id` FROM `houses` WHERE `owner` = {} AND `type` IN ('2', 'Guildhall') AND `id` <> {}{} LIMIT 1",
+		    guildId, id, houseWorldFilter()));
 		return !other && db.getLastErrno() == 0;
 	};
 
@@ -584,8 +593,8 @@ House::HousePurchase House::purchaseHouse(Player* buyer, uint64_t price)
 	Database& db = Database::getInstance();
 	const auto verifyBuyer = [&] {
 		auto other = db.storeQuery(fmt::format(
-		    "SELECT `id` FROM `houses` WHERE `owner` = {} AND `type` NOT IN ('2', 'Guildhall') AND `id` <> {} LIMIT 1",
-		    buyer->getGUID(), id));
+		    "SELECT `id` FROM `houses` WHERE `owner` = {} AND `type` NOT IN ('2', 'Guildhall') AND `id` <> {}{} LIMIT 1",
+		    buyer->getGUID(), id, houseWorldFilter()));
 		return !other && db.getLastErrno() == 0;
 	};
 
@@ -1692,7 +1701,7 @@ void Houses::settleAuctions() const
 	const auto now = time(nullptr);
 	Database& db = Database::getInstance();
 	const auto expiredAuctions = fmt::format(
-	    "`owner` = 0 AND `bid_end` > 0 AND `bid_end` <= {}", now);
+	    "`owner` = 0 AND `bid_end` > 0 AND `bid_end` <= {}{}", now, houseWorldFilter());
 	auto rows = db.storeQuery(fmt::format(
 	    "SELECT `id`, `highest_bidder`, `last_bid` FROM `houses` WHERE {}", expiredAuctions));
 	if (!rows) {
@@ -1778,11 +1787,11 @@ void Houses::payHouses(RentPeriod_t rentPeriod) const
 		}
 		const auto updateRent = [&](time_t newPaid, uint32_t newWarnings) {
 			auto row = db.storeQuery(fmt::format(
-			    "SELECT `owner`, `paid`, `warnings` FROM `houses` WHERE `id` = {} FOR UPDATE", house.getId()));
+			    "SELECT `owner`, `paid`, `warnings` FROM `houses` WHERE `id` = {}{} FOR UPDATE", house.getId(), houseWorldFilter()));
 			return row && row->getNumber<uint32_t>("owner") == owner && row->getNumber<time_t>("paid") == paid &&
 			       row->getNumber<uint32_t>("warnings") == warnings &&
-			       db.executeQuery(fmt::format("UPDATE `houses` SET `paid` = {}, `warnings` = {} WHERE `id` = {}",
-			                                   newPaid, newWarnings, house.getId()));
+			       db.executeQuery(fmt::format("UPDATE `houses` SET `paid` = {}, `warnings` = {} WHERE `id` = {}{}",
+			                                   newPaid, newWarnings, house.getId(), houseWorldFilter()));
 		};
 		const bool guildhall = house.getType() == HOUSE_TYPE_GUILDHALL;
 		uint32_t playerId = owner;
@@ -1886,7 +1895,15 @@ bool House::addProtectionGuest(uint32_t playerId)
 	if (result.second) {
 		Database& db = Database::getInstance();
 		std::ostringstream query;
-		query << "INSERT INTO `house_guests` (`house_id`, `player_id`) VALUES (" << id << ", " << playerId << ")";
+		query << "INSERT INTO `house_guests` (`house_id`, `player_id`";
+		if (g_game.isMultiWorldEnabled()) {
+			query << ", `world_id`";
+		}
+		query << ") VALUES (" << id << ", " << playerId;
+		if (g_game.isMultiWorldEnabled()) {
+			query << ", " << g_game.getCurrentWorldId();
+		}
+		query << ')';
 		return db.executeQuery(query.str());
 	}
 	return false;
@@ -1901,6 +1918,9 @@ bool House::removeProtectionGuest(uint32_t playerId)
 		Database& db = Database::getInstance();
 		std::ostringstream query;
 		query << "DELETE FROM `house_guests` WHERE `house_id` = " << id << " AND `player_id` = " << playerId;
+		if (g_game.isMultiWorldEnabled()) {
+			query << " AND `world_id` = " << g_game.getCurrentWorldId();
+		}
 		return db.executeQuery(query.str());
 	}
 	return false;
@@ -1919,6 +1939,9 @@ void House::clearProtectionGuests()
 		Database& db = Database::getInstance();
 		std::ostringstream query;
 		query << "DELETE FROM `house_guests` WHERE `house_id` = " << id;
+		if (g_game.isMultiWorldEnabled()) {
+			query << " AND `world_id` = " << g_game.getCurrentWorldId();
+		}
 		db.executeQuery(query.str());
 	}
 }

@@ -4530,11 +4530,13 @@ bool Player::dropCorpse(Creature* lastHitCreature, Creature* mostDamageCreature,
 	Database& db = Database::getInstance();
 	const auto query = fmt::format(
 	    "INSERT INTO `player_deaths` (`player_id`, `time`, `level`, `killed_by`, `is_player`, `mostdamage_by`, "
-	    "`mostdamage_is_player`, `unjustified`, `mostdamage_unjustified`) VALUES ({:d}, {:d}, {:d}, {:s}, {:d}, {:s}, {:d}, {:d}, {:d})",
+	    "`mostdamage_is_player`, `unjustified`, `mostdamage_unjustified`{:s}) VALUES ({:d}, {:d}, {:d}, {:s}, {:d}, {:s}, {:d}, {:d}, {:d}{:s})",
+	    g_game.isMultiWorldEnabled() ? ", `world_id`" : "",
 	    getGUID(), static_cast<uint32_t>(std::time(nullptr)), getLevel(), db.escapeString(killedBy),
 	    Player::lastHitIsPlayer(lastHitCreature) ? 1 : 0, db.escapeString(mostDamageBy),
 	    Player::lastHitIsPlayer(mostDamageCreature) ? 1 : 0, lastHitUnjustified ? 1 : 0,
-	    mostDamageUnjustified ? 1 : 0);
+	    mostDamageUnjustified ? 1 : 0,
+	    g_game.isMultiWorldEnabled() ? fmt::format(", {:d}", g_game.getCurrentWorldId()) : std::string{});
 	const uint32_t playerGuid = getGUID();
 	(void)g_databaseTasks.addTask(query, [playerGuid](DBResult_ptr, bool success, uint64_t) {
 		if (!success) {
@@ -6289,6 +6291,11 @@ void Player::onIdleStatus()
 
 void Player::onPlacedCreature()
 {
+	if (g_game.isMultiWorldEnabled()) {
+		// Account storages are shared by every world: pick up what the others saved.
+		g_game.reloadAccountStorageValues(getAccount());
+	}
+
 	// scripting event - onLogin
 	if (!g_creatureEvents->playerLogin(this)) {
 		kickPlayer(true);
@@ -7304,6 +7311,9 @@ void Player::reloadWarList(bool updateVisuals)
 	Database& db = Database::getInstance();
 	std::ostringstream query;
 	query << "SELECT `guild1`, `guild2` FROM `guild_wars` WHERE (`guild1` = " << guild->getId() << " OR `guild2` = " << guild->getId() << ") AND `status` = 1";
+	if (g_game.isMultiWorldEnabled()) {
+		query << " AND `world_id` = " << g_game.getCurrentWorldId();
+	}
 
 	DBResult_ptr result = db.storeQuery(query.str());
 	if (result) {
@@ -9169,6 +9179,66 @@ void Player::handleNamelockManager(const std::string& text, std::ostringstream& 
 	sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 }
 
+bool Player::accountManagerNameTaken(const std::string& name) const
+{
+	// Names are unique per world, and this Account Manager creates in its own world.
+	return IOLoginData::playerNameExists(name);
+}
+
+void Player::accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream& msg)
+{
+	if (playerId > 0) {
+		const uint32_t ownerAccountId = IOLoginData::getAccountIdByPlayerId(playerId);
+		if (!canAccountDeleteCharacter(managerData.accountId, playerId, ownerAccountId)) {
+			LOG_WARN("[Security] Denied character deletion (account={}, guid={}, owner={}).",
+			         managerData.accountId, playerId, ownerAccountId);
+			playerId = 0;
+		}
+	}
+
+	if (playerId > 1 && IOLoginData::deletePlayer(playerId, managerData.accountId, managerData.string1)) {
+		msg << "Your character has been deleted.";
+	} else {
+		msg << "An error occurred while deleting your character. Either the character does not belong to you, is currently online, or does not exist.";
+	}
+
+	managerData.deleteCandidates.clear();
+	managerTalkState[1] = true;
+	for (int8_t i = 2; i <= 14; i++) {
+		managerTalkState[i] = false;
+	}
+	sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
+}
+
+void Player::accountManagerCreateCharacter()
+{
+	std::ostringstream msg;
+	managerTalkState[1] = true;
+	for (int8_t i = 2; i <= 14; i++) {
+		managerTalkState[i] = false;
+	}
+
+	// The limit counts this world's characters, checked again here in case the account
+	// created one elsewhere since the conversation started.
+	if (g_game.isMultiWorldEnabled() &&
+	    IOLoginData::countAccountCharacters(managerData.accountId, g_game.getCurrentWorldId()) >= 15) {
+		msg << "Your account reached the limit of 15 players in that world; you can 'delete' a character if you "
+		       "want to create a new one.";
+		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
+		return;
+	}
+
+	// managerData.vocationId/sex were validated by the conversation flow; createPlayer
+	// re-checks name uniqueness in this world, where it creates the character.
+	if (IOLoginData::createPlayer(managerData.accountId, managerData.string1,
+	                              static_cast<uint16_t>(managerData.vocationId), managerData.sex)) {
+		msg << "Your character has been created.";
+	} else {
+		msg << "Your character couldn't be created, please try again.";
+	}
+	sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
+}
+
 void Player::handleAccountManager(const std::string& text, std::ostringstream& msg, bool& /*shouldShowHelp*/)
 {
 	msg << "Account Manager: ";
@@ -9183,7 +9253,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 
 	if (checkText(text, "cancel") || checkText(text, "account")) {
 		managerTalkState[1] = true;
-		for (int8_t i = 2; i <= 12; i++) {
+		for (int8_t i = 2; i <= 14; i++) {
 			managerTalkState[i] = false;
 		}
 		msg << "Do you want to change your 'password', 'recovery key', 'character' or 'delete'?";
@@ -9204,6 +9274,10 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 			managerTalkState[2] = false;
 			managerTalkState[3] = true;
 			managerData.string1 = tmp;
+			// Fixed now: the reply deletes one of these characters, never one renamed into
+			// this name meanwhile.
+			managerData.deleteCandidates =
+			    IOLoginData::getAccountCharactersByName(managerData.accountId, managerData.string1);
 			msg << "Do you really want to delete the character named " << managerData.string1
 			    << "? Type 'yes' or 'no'.";
 		}
@@ -9211,28 +9285,10 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 		return;
 	} else if (checkText(text, "yes") && managerTalkState[3]) {
-		uint32_t playerId = IOLoginData::getGuidByName(managerData.string1);
-		if (playerId > 0) {
-			const uint32_t ownerAccountId = IOLoginData::getAccountIdByPlayerId(playerId);
-			if (!canAccountDeleteCharacter(managerData.accountId, playerId, ownerAccountId)) {
-				LOG_WARN("[Security] Denied character deletion (account={}, guid={}, owner={}).",
-				         managerData.accountId, playerId, ownerAccountId);
-				playerId = 0;
-			}
-		}
-
-		if (playerId > 1 && IOLoginData::deletePlayer(playerId, managerData.accountId)) {
-			msg << "Your character has been deleted.";
-		} else {
-			msg << "An error occurred while deleting your character. Either the character does not belong to you, is currently online, or does not exist.";
-		}
-
-		managerTalkState[1] = true;
-		for (int8_t i = 2; i <= 12; i++) {
-			managerTalkState[i] = false;
-		}
-
-		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
+		// This world's character with that name (names are unique per world), fixed when
+		// the owner named it.
+		const auto& characters = managerData.deleteCandidates;
+		accountManagerDeleteCharacter(characters.empty() ? 0 : characters.front().first, msg);
 		return;
 	} else if (checkText(text, "no") && managerTalkState[3]) {
 		managerTalkState[2] = true;
@@ -9263,7 +9319,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		return;
 	} else if (checkText(text, "yes") && managerTalkState[5]) {
 		managerTalkState[1] = true;
-		for (int8_t i = 2; i <= 12; i++) {
+		for (int8_t i = 2; i <= 14; i++) {
 			managerTalkState[i] = false;
 		}
 
@@ -9276,7 +9332,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		return;
 	} else if (checkText(text, "no") && managerTalkState[5]) {
 		managerTalkState[1] = true;
-		for (int8_t i = 2; i <= 12; i++) {
+		for (int8_t i = 2; i <= 14; i++) {
 			managerTalkState[i] = false;
 		}
 		msg << "Then not.";
@@ -9286,7 +9342,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		std::vector<std::string> characters = IOLoginData::getPlayersByAccountId(managerData.accountId);
 		if (characters.size() >= 15) {
 			managerTalkState[1] = true;
-			for (int8_t i = 2; i <= 12; i++) {
+			for (int8_t i = 2; i <= 14; i++) {
 				managerTalkState[i] = false;
 			}
 			msg << "Your account reached the limit of 15 players; you can {delete} a character if you want to create a new one.";
@@ -9306,7 +9362,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 			msg << "The name you want is too long, please select a shorter name.";
 		} else if (!validateAndFormatPlayerName(managerData.string1)) {
 			msg << "That name seems to contain invalid symbols, please choose another name.";
-		} else if (IOLoginData::playerNameExists(managerData.string1)) {
+		} else if (accountManagerNameTaken(managerData.string1)) {
 			msg << "A player with that name already exists, please choose another name.";
 		} else {
 			std::string tmp = managerData.string1;
@@ -9387,17 +9443,10 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 				}
 			}
 			msg << ".";
-		} else if (!IOLoginData::playerNameExists(managerData.string1)) {
-			managerTalkState[1] = true;
-			for (int8_t i = 2; i <= 12; i++) {
-				managerTalkState[i] = false;
-			}
-
-			if (IOLoginData::createPlayer(managerData.accountId, managerData.string1, 1, managerData.sex)) {
-				msg << "Your character has been created.";
-			} else {
-				msg << "Your character couldn't be created, please try again.";
-			}
+		} else if (!accountManagerNameTaken(managerData.string1)) {
+			managerData.vocationId = 1;
+			accountManagerCreateCharacter();
+			return;
 		} else {
 			managerTalkState[6] = true;
 			managerTalkState[9] = false;
@@ -9425,20 +9474,17 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 		return;
 	} else if (checkText(text, "yes") && managerTalkState[12]) {
-		if (!IOLoginData::playerNameExists(managerData.string1)) {
-			managerTalkState[1] = true;
-			for (int8_t i = 2; i <= 12; i++) {
-				managerTalkState[i] = false;
-			}
-
+		if (!accountManagerNameTaken(managerData.string1)) {
 			Vocation* vocation = g_vocations.getVocation(managerData.vocationId);
 			if (!vocation) {
+				managerTalkState[1] = true;
+				for (int8_t i = 2; i <= 14; i++) {
+					managerTalkState[i] = false;
+				}
 				msg << "Your character couldn't be created due to an invalid vocation, please try again.";
-			} else if (IOLoginData::createPlayer(managerData.accountId, managerData.string1, managerData.vocationId,
-			                                     managerData.sex)) {
-				msg << "Your character has been created.";
 			} else {
-				msg << "Your character couldn't be created, please try again.";
+				accountManagerCreateCharacter();
+				return;
 			}
 		} else {
 			managerTalkState[6] = true;
@@ -9470,7 +9516,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		}
 
 		managerTalkState[1] = true;
-		for (int8_t i = 2; i <= 12; i++) {
+		for (int8_t i = 2; i <= 14; i++) {
 			managerTalkState[i] = false;
 		}
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
@@ -9478,7 +9524,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 	} else if (checkText(text, "no") && managerTalkState[10]) {
 		msg << "Then not.";
 		managerTalkState[1] = true;
-		for (int8_t i = 2; i <= 12; i++) {
+		for (int8_t i = 2; i <= 14; i++) {
 			managerTalkState[i] = false;
 		}
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
@@ -9901,7 +9947,7 @@ void Player::handleNewAccountManager(const std::string& text, std::ostringstream
 			// Account already exists, switch to ACCOUNT mode
 			accountManager = ACCOUNT_MANAGER_ACCOUNT;
 			managerTalkState[1] = true;
-			for (int8_t i = 2; i <= 12; i++) {
+			for (int8_t i = 2; i <= 14; i++) {
 				managerTalkState[i] = false;
 			}
 			std::vector<std::string> characters = IOLoginData::getPlayersByAccountId(managerData.accountId);

@@ -82,11 +82,11 @@ int32_t DatabaseManager::getDatabaseVersion()
 	return -1;
 }
 
-void DatabaseManager::updateDatabase()
+bool DatabaseManager::updateDatabase()
 {
 	LuaStatePtr ownedL(luaL_newstate());
 	if (!ownedL) {
-		return;
+		return false;
 	}
 
 	lua_State* L = ownedL.get();
@@ -107,7 +107,7 @@ void DatabaseManager::updateDatabase()
 		const std::string migrationFile = fmt::format("data/migrations/{:d}.lua", version);
 		if (!std::filesystem::exists(migrationFile)) {
 			g_logger().info("No database migration file found for version {}; database is up to date.", version);
-			break;
+			return true;
 		}
 
 		if (luaL_dofile(L, migrationFile.c_str()) != 0) {
@@ -128,6 +128,7 @@ void DatabaseManager::updateDatabase()
 
 		if (!Lua::getBoolean(L, -1, false)) {
 			LuaScriptInterface::resetScriptEnv();
+			g_logger().error("Database migration {} failed; the database stays at version {}.", migrationFile, version);
 			break;
 		}
 
@@ -137,6 +138,7 @@ void DatabaseManager::updateDatabase()
 
 		LuaScriptInterface::resetScriptEnv();
 	} while (true);
+	return false;
 	// ownedL destructor calls lua_close via LuaStateDeleter
 }
 

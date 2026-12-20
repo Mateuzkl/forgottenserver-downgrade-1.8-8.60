@@ -79,7 +79,8 @@ function protectHouse.onSay(player, words, param)
     
     house:setProtected(isProtected)
     
-    local query = string.format("UPDATE `houses` SET `is_protected` = %d WHERE `id` = %d", isProtected and 1 or 0, house:getId())
+    local query = string.format("UPDATE `houses` SET `is_protected` = %d WHERE `id` = %d%s", isProtected and 1 or 0,
+        house:getId(), MultiWorld.sqlFilter())
     db.query(query)
 
     if isProtected then

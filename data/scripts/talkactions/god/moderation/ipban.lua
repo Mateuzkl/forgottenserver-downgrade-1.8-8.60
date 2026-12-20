@@ -5,7 +5,7 @@ local ipBanDays = 7
 function talkaction.onSay(player, words, param)
 	local resultId = db.storeQuery(
 		                 "SELECT `name`, `lastip` FROM `players` WHERE `name` = " ..
-			                 db.escapeString(param))
+			                 db.escapeString(param) .. MultiWorld.sqlFilter())
 	if resultId == false then return false end
 
 	local targetName = result.getString(resultId, "name")

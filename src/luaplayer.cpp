@@ -8,6 +8,8 @@
 #include "chat.h"
 #include "configmanager.h"
 #include "game.h"
+#include "account_coins.h"
+#include "database.h"
 #include "iologindata.h"
 #include "save_manager.h"
 #include "luascript.h"
@@ -230,6 +232,62 @@ int luaPlayerSetTibiaCoins(lua_State* L)
 	} else {
 		lua_pushnil(L);
 	}
+	return 1;
+}
+
+// The balance is the account's, shared by every world: change it in the database with
+// one relative UPDATE, never by writing back a value read earlier.
+int luaPlayerAddTibiaCoins(lua_State* L)
+{
+	// player:addTibiaCoins(tibiaCoins)
+	const Player* player = getUserdata<const Player>(L, 1);
+	const auto amount = getInteger<int64_t>(L, 2);
+	if (!player || amount < 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	if (AccountCoins::credit(player->getAccount(), static_cast<uint64_t>(amount))) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	// The connection dropped during the write: it may or may not have been applied. Callers
+	// must not retry or undo it as an ordinary failure; it is logged for reconciliation.
+	if (Database::getInstance().lastFailureIndeterminate()) {
+		LOG_ERROR("[Coins] Outcome unknown (connection lost) crediting {} Tibia Coins to account {} (player {}); "
+		          "reconcile it by hand.",
+		          amount, player->getAccount(), player->getName());
+		pushBoolean(L, false);
+		pushString(L, "indeterminate");
+		return 2;
+	}
+	pushBoolean(L, false);
+	return 1;
+}
+
+int luaPlayerRemoveTibiaCoins(lua_State* L)
+{
+	// player:removeTibiaCoins(tibiaCoins)
+	const Player* player = getUserdata<const Player>(L, 1);
+	const auto amount = getInteger<int64_t>(L, 2);
+	if (!player || amount < 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	if (AccountCoins::debit(player->getAccount(), static_cast<uint64_t>(amount))) {
+		pushBoolean(L, true);
+		return 1;
+	}
+	// The connection dropped during the write: it may or may not have been applied. Callers
+	// must not retry or undo it as an ordinary failure; it is logged for reconciliation.
+	if (Database::getInstance().lastFailureIndeterminate()) {
+		LOG_ERROR("[Coins] Outcome unknown (connection lost) debiting {} Tibia Coins from account {} (player {}); "
+		          "reconcile it by hand.",
+		          amount, player->getAccount(), player->getName());
+		pushBoolean(L, false);
+		pushString(L, "indeterminate");
+		return 2;
+	}
+	pushBoolean(L, false);
 	return 1;
 }
 
@@ -5189,6 +5247,8 @@ void LuaScriptInterface::registerPlayer()
 
 	registerMethod("Player", "getTibiaCoins", luaPlayerGetTibiaCoins);
 	registerMethod("Player", "setTibiaCoins", luaPlayerSetTibiaCoins);
+	registerMethod("Player", "addTibiaCoins", luaPlayerAddTibiaCoins);
+	registerMethod("Player", "removeTibiaCoins", luaPlayerRemoveTibiaCoins);
 
 	registerMethod("Player", "getCapacity", luaPlayerGetCapacity);
 	registerMethod("Player", "setCapacity", luaPlayerSetCapacity);

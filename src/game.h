@@ -19,6 +19,7 @@
 #include "position.h"
 #include "raids.h"
 #include "wildcardtree.h"
+#include "world.h"
 
 #include <map>
 #include <shared_mutex>
@@ -39,13 +40,6 @@ enum stackPosType_t
 	STACKPOS_TOPDOWN_ITEM,
 	STACKPOS_USEITEM,
 	STACKPOS_USETARGET,
-};
-
-enum WorldType_t
-{
-	WORLD_TYPE_NO_PVP = 1,
-	WORLD_TYPE_PVP = 2,
-	WORLD_TYPE_PVP_ENFORCED = 3,
 };
 
 enum GameState_t
@@ -126,7 +120,14 @@ public:
 	}
 
 	void setWorldType(WorldType_t type);
-	WorldType_t getWorldType() const { return worldType; }
+	WorldType_t getWorldType() const;
+	GameWorlds& getWorlds() { return worlds; }
+	const GameWorlds& getWorlds() const { return worlds; }
+	const WorldInfo* getCurrentWorld() const;
+	uint16_t getCurrentWorldId() const;
+	bool isMultiWorldEnabled() const;
+	// False once another process took this world's lock: its world data must not be saved.
+	bool ownsWorldData() const { return !worldClaimLost.load(std::memory_order_acquire); }
 
 	Cylinder* internalGetCylinder(Player* player, const Position& pos) const;
 	Thing* internalGetThing(Player* player, const Position& pos, int32_t index, uint32_t spriteId,
@@ -570,6 +571,7 @@ public:
 	void setAccountStorageValue(const uint32_t accountId, const uint32_t key, const int32_t value);
 	int32_t getAccountStorageValue(const uint32_t accountId, const uint32_t key) const;
 	void loadAccountStorageValues();
+	void reloadAccountStorageValues(const uint32_t accountId);
 	bool saveAccountStorageValues() const;
 
 	void startDecay(Item* item);
@@ -763,6 +765,8 @@ private:
 	std::unordered_map<uint32_t, Guild_ptr> guilds;
 	std::unordered_map<uint16_t, std::weak_ptr<Item>> uniqueItems;
 	std::unordered_map<uint32_t, std::unordered_map<uint32_t, int32_t>> accountStorageMap;
+	// (account, key) changed since the last save; the save writes only these.
+	mutable std::set<std::pair<uint32_t, uint32_t>> accountStorageDirty;
 
 	std::vector<std::shared_ptr<Creature>> checkCreatureLists[EVENT_CREATURECOUNT];
 
@@ -842,6 +846,10 @@ private:
 	bool saveGameStateInProgress = false;
 	bool saveGlobalEventsInProgress = false;
 	WorldType_t worldType = WORLD_TYPE_PVP;
+	GameWorlds worlds;
+	std::atomic<bool> worldClaimLost{false};
+	void refreshWorldClaim();
+	uint16_t storageWorldId() const;
 
 	// Atomic counters for thread-safe reads from protocol/status threads
 	std::atomic<size_t> playersOnline{0};

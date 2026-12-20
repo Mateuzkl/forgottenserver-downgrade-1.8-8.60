@@ -6,6 +6,7 @@
 #include "store/store_name_validator.h"
 
 #include "database.h"
+#include "game.h"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,8 @@
 #include <sstream>
 #include <string_view>
 #include <unordered_set>
+
+extern Game g_game;
 
 namespace CharacterNameValidator {
 
@@ -127,9 +130,11 @@ bool nameExistsInDB(std::string_view name)
 		return false;
 	}
 	Database& db = Database::getInstance();
+	// Names are unique per world: a name used only in another world is free here.
 	auto result = db.storeQuery(fmt::format(
-	    "SELECT `id` FROM `players` WHERE LOWER(`name`) = LOWER({:s}) LIMIT 1",
-	    db.escapeString(std::string(name))));
+	    "SELECT `id` FROM `players` WHERE LOWER(`name`) = LOWER({:s}){} LIMIT 1",
+	    db.escapeString(std::string(name)),
+	    g_game.isMultiWorldEnabled() ? fmt::format(" AND `world_id` = {:d}", g_game.getCurrentWorldId()) : ""));
 	return result != nullptr;
 }
 

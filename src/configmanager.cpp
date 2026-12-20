@@ -388,6 +388,13 @@ bool ConfigManager::load()
 		}
 
 		integers[Integer::STATUS_PORT] = getGlobalInteger(L, "statusProtocolPort", 7171);
+		// The world is selected and its ports bound at startup; a reload must not change
+		// the SQL scope of the running world (an unscoped house save deletes every world's items).
+		booleans[Boolean::MULTI_WORLD_ENABLED] = getGlobalBoolean(L, "multiWorld", false);
+		booleans[Boolean::MULTI_WORLD_LOGIN_SERVER] = getGlobalBoolean(L, "multiWorldLoginServer", true);
+		integers[Integer::WORLD_ID] = std::clamp<int64_t>(getGlobalInteger(L, "worldId", 1), 1, std::numeric_limits<uint16_t>::max());
+		integers[Integer::WORLD_GAME_PORT] = std::clamp<int64_t>(getGlobalInteger(L, "worldGamePort", integers[Integer::GAME_PORT]), 1, std::numeric_limits<uint16_t>::max());
+		integers[Integer::WORLD_STATUS_PORT] = std::clamp<int64_t>(getGlobalInteger(L, "worldStatusPort", integers[Integer::STATUS_PORT]), 1, std::numeric_limits<uint16_t>::max());
 		integers[Integer::ADMIN_PORT] = getGlobalInteger(L, "adminPort", 7170); // Default admin port to 7170
 
 		integers[Integer::MARKET_OFFER_DURATION] = getGlobalInteger(L, "marketOfferDuration", 30 * 24 * 60 * 60);
@@ -571,6 +578,12 @@ bool ConfigManager::load()
 	strings[String::LOCATION] = getGlobalString(L, "location", "");
 	strings[String::MOTD] = getGlobalString(L, "motd", "");
 	strings[String::WORLD_TYPE] = getGlobalString(L, "worldType", "pvp");
+	const std::string defaultWorldName = getGlobalString(L, "serverName", "Forgotten");
+	const std::string defaultWorldLocation = getGlobalString(L, "location", "South America");
+	const std::string defaultWorldIp = getGlobalString(L, "ip", "127.0.0.1");
+	strings[String::WORLD_NAME] = getGlobalString(L, "worldName", defaultWorldName.c_str());
+	strings[String::WORLD_LOCATION] = getGlobalString(L, "worldLocation", defaultWorldLocation.c_str());
+	strings[String::WORLD_IP] = getGlobalString(L, "worldIp", defaultWorldIp.c_str());
 	strings[String::NPC_SYSTEM] = getGlobalString(L, "npcSystem", "tfs");
 	strings[String::DUAL_WIELDING_MODE] = getGlobalString(L, "dualWieldingMode", "allweapons");
 	strings[String::RAID_SPAWNFILE_DIRECTORY] = getGlobalString(L, "raidSpawnFileDirectory", "data/raids");

@@ -941,6 +941,9 @@ void Game::start(const std::shared_ptr<ServiceManager>& manager)
 	}
 	g_scheduler.addEvent(createSchedulerTask(EVENT_CREATURE_THINK_INTERVAL, [this]() { checkCreatures(0); }));
 	g_scheduler.addEvent(createSchedulerTask(1000, [this]() { checkSereneStatus(); }));
+	if (isMultiWorldEnabled()) {
+		g_scheduler.addEvent(createSchedulerTask(GameWorlds::WORLD_CLAIM_REFRESH_MS, [this]() { refreshWorldClaim(); }));
+	}
 	CharacterBazaar::finalizeExpiredAuctions();
 	CharacterBazaar::scheduleFinalization();
 }
@@ -948,6 +951,24 @@ void Game::start(const std::shared_ptr<ServiceManager>& manager)
 GameState_t Game::getGameState() const { return gameState.load(std::memory_order_acquire); }
 
 void Game::setWorldType(WorldType_t type) { worldType = type; }
+
+// Startup sets the type from the selected world's row; Game.setWorldType can change it later.
+WorldType_t Game::getWorldType() const { return worldType; }
+
+const WorldInfo* Game::getCurrentWorld() const
+{
+	return worlds.getCurrentWorld();
+}
+
+uint16_t Game::getCurrentWorldId() const
+{
+	return isMultiWorldEnabled() ? worlds.getCurrentWorldId() : 1;
+}
+
+bool Game::isMultiWorldEnabled() const
+{
+	return ConfigManager::getBoolean(ConfigManager::MULTI_WORLD_ENABLED);
+}
 
 void Game::registerInstanceArea(uint32_t instanceId, const Position& fromPos, const Position& toPos)
 {
@@ -8767,12 +8788,37 @@ void Game::addDistanceEffect(const SpectatorVec& spectators, const Position& fro
 
 void Game::setAccountStorageValue(const uint32_t accountId, const uint32_t key, const int32_t value)
 {
+	// Saved key by key: every world shares this table, and a save must not replace the
+	// keys another world changed.
+	accountStorageDirty.emplace(accountId, key);
 	if (value == -1) {
 		accountStorageMap[accountId].erase(key);
 		return;
 	}
 
 	accountStorageMap[accountId][key] = value;
+}
+
+void Game::reloadAccountStorageValues(const uint32_t accountId)
+{
+	// Another world may have changed this account's keys since this process loaded them.
+	// Keys changed here and not saved yet stay as they are.
+	Database& db = Database::getInstance();
+	DBResult_ptr result = db.storeQuery(
+	    fmt::format("SELECT `key`, `value` FROM `account_storage` WHERE `account_id` = {:d}", accountId));
+	if (!result && db.getLastErrno() != 0) {
+		return;
+	}
+	auto& storages = accountStorageMap[accountId];
+	std::erase_if(storages, [&](const auto& entry) { return !accountStorageDirty.contains({accountId, entry.first}); });
+	if (result) {
+		do {
+			const auto key = result->getNumber<uint32_t>("key");
+			if (!accountStorageDirty.contains({accountId, key})) {
+				storages[key] = result->getNumber<int32_t>("value");
+			}
+		} while (result->next());
+	}
 }
 
 int32_t Game::getAccountStorageValue(const uint32_t accountId, const uint32_t key) const
@@ -8792,16 +8838,22 @@ void Game::loadAccountStorageValues()
 	Database& db = Database::getInstance();
 
 	DBResult_ptr result;
+	// Loaded values are not changes: only keys set later are saved, so this process never
+	// writes back a value another world changed after this load.
 	if ((result = db.storeQuery("SELECT `account_id`, `key`, `value` FROM `account_storage`"))) {
 		do {
-			g_game.setAccountStorageValue(result->getNumber<uint32_t>("account_id"), result->getNumber<uint32_t>("key"),
-			                              result->getNumber<int32_t>("value"));
+			accountStorageMap[result->getNumber<uint32_t>("account_id")][result->getNumber<uint32_t>("key")] =
+			    result->getNumber<int32_t>("value");
 		} while (result->next());
 	}
 }
 
 bool Game::saveAccountStorageValues() const
 {
+	if (accountStorageDirty.empty()) {
+		return true;
+	}
+
 	DBTransaction transaction;
 	Database& db = Database::getInstance();
 
@@ -8809,29 +8861,32 @@ bool Game::saveAccountStorageValues() const
 		return false;
 	}
 
-	if (!db.executeQuery("DELETE FROM `account_storage`")) {
-		return false;
-	}
-
-	for (const auto& accountIt : g_game.accountStorageMap) {
-		if (accountIt.second.empty()) {
-			continue;
-		}
-
-		DBInsert accountStorageQuery("INSERT INTO `account_storage` (`account_id`, `key`, `value`) VALUES");
-		for (const auto& storageIt : accountIt.second) {
-			if (!accountStorageQuery.addRow(
-			        fmt::format("{:d}, {:d}, {:d}", accountIt.first, storageIt.first, storageIt.second))) {
-				return false;
+	// Only the keys changed here: the table is shared by every world, so rewriting it
+	// from this process's copy would undo what the other worlds saved.
+	for (const auto& [accountId, key] : accountStorageDirty) {
+		int32_t value = -1;
+		if (const auto accountIt = accountStorageMap.find(accountId); accountIt != accountStorageMap.end()) {
+			if (const auto it = accountIt->second.find(key); it != accountIt->second.end()) {
+				value = it->second;
 			}
 		}
-
-		if (!accountStorageQuery.execute()) {
+		const bool ok =
+		    value == -1
+		        ? db.executeQuery(fmt::format("DELETE FROM `account_storage` WHERE `account_id` = {:d} AND `key` = {:d}",
+		                                      accountId, key))
+		        : db.executeQuery(fmt::format("INSERT INTO `account_storage` (`account_id`, `key`, `value`) VALUES "
+		                                      "({:d}, {:d}, {:d}) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)",
+		                                      accountId, key, value));
+		if (!ok) {
 			return false;
 		}
 	}
 
-	return transaction.commit();
+	if (!transaction.commit()) {
+		return false;
+	}
+	accountStorageDirty.clear();
+	return true;
 }
 
 void Game::startDecay(Item* item)
@@ -9202,6 +9257,24 @@ int64_t shutdownWatchdogNowMs() noexcept
 int64_t shutdownWatchdogLastBeatMs() noexcept { return g_shutdownHeartbeatMs.load(std::memory_order_relaxed); }
 void shutdownWatchdogBeat() noexcept { g_shutdownHeartbeatMs.store(shutdownWatchdogNowMs(), std::memory_order_relaxed); }
 
+void Game::refreshWorldClaim()
+{
+	if (gameState == GAME_STATE_SHUTDOWN) {
+		return;
+	}
+	if (worlds.refreshCurrentWorldClaim() == GameWorlds::ClaimState::Lost) {
+		// Another process runs this world now: its lock was removed by hand while this one
+		// still ran. Stop at once: the shutdown still saves the characters online here, but
+		// no longer the world's own data (houses, global storages), which belong to the new
+		// owner.
+		worldClaimLost = true;
+		LOG_ERROR("[World] Shutting down: world {} is now run by another process.", getCurrentWorldId());
+		setGameState(GAME_STATE_SHUTDOWN);
+		return;
+	}
+	g_scheduler.addEvent(createSchedulerTask(GameWorlds::WORLD_CLAIM_REFRESH_MS, [this]() { refreshWorldClaim(); }));
+}
+
 void Game::shutdown()
 {
 	LOG_INFO(">> Shutting down...");
@@ -9312,6 +9385,9 @@ void Game::shutdown()
 	OutputMessagePool::drainPool();
 
 	LOG_INFO(">> Shutdown complete.");
+
+	// Let the next process of this world start at once.
+	worlds.releaseCurrentWorldClaim();
 }
 
 void Game::cleanup()
@@ -10363,12 +10439,16 @@ bool Game::reload(ReloadTypes_t reloadType)
 	return true;
 }
 
+uint16_t Game::storageWorldId() const { return isMultiWorldEnabled() ? getCurrentWorldId() : 1; }
+
 void Game::loadGameStorageValues()
 {
 	Database& db = Database::getInstance();
 
 	DBResult_ptr result;
-	if ((result = db.storeQuery("SELECT `key`, `value` FROM `game_storage`"))) {
+	// Global storages belong to one world (world 1 when multi-world is off).
+	if ((result = db.storeQuery(fmt::format("SELECT `key`, `value` FROM `game_storage` WHERE `world_id` = {:d}",
+	                                        storageWorldId())))) {
 		do {
 			g_game.setStorageValue(result->getNumber<uint32_t>("key"), result->getNumber<int32_t>("value"));
 		} while (result->next());
@@ -10377,6 +10457,11 @@ void Game::loadGameStorageValues()
 
 bool Game::saveGameStorageValues() const
 {
+	if (!ownsWorldData()) {
+		LOG_ERROR("[Game] Global storages not saved: another process runs this world now.");
+		return false;
+	}
+
 	DBTransaction transaction;
 	Database& db = Database::getInstance();
 
@@ -10384,13 +10469,15 @@ bool Game::saveGameStorageValues() const
 		return false;
 	}
 
-	if (!db.executeQuery("DELETE FROM `game_storage`")) {
+	// Only this world's rows: the other worlds keep their own global storages.
+	const uint16_t worldId = storageWorldId();
+	if (!db.executeQuery(fmt::format("DELETE FROM `game_storage` WHERE `world_id` = {:d}", worldId))) {
 		return false;
 	}
 
-	DBInsert gameStorageQuery("INSERT INTO `game_storage` (`key`, `value`) VALUES");
+	DBInsert gameStorageQuery("INSERT INTO `game_storage` (`key`, `value`, `world_id`) VALUES");
 	for (const auto& [key, value] : g_game.storageMap) {
-		if (!gameStorageQuery.addRow(fmt::format("{:d}, {:d}", key, value))) {
+		if (!gameStorageQuery.addRow(fmt::format("{:d}, {:d}, {:d}", key, value, worldId))) {
 			return false;
 		}
 	}

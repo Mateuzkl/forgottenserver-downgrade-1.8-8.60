@@ -36,12 +36,24 @@ function tibiaCoins.onUse(player, item, fromPosition, target, toPosition, isHotk
 		return true
 	end
 
-	local newBalance = currentCoins + amount
-	player:setTibiaCoins(newBalance)
+	-- Credit with one relative update: the balance is shared with the account's other
+	-- worlds, which may change it at the same time.
+	local credited, outcome = player:addTibiaCoins(amount)
+	if not credited then
+		if outcome == "indeterminate" then
+			-- The credit may have been applied: the coins are consumed so they can never
+			-- be credited twice, and the server log holds the case for the staff.
+			item:remove(amount)
+			player:sendCancelMessage("The redemption could not be confirmed. Contact the staff to check your balance.")
+			return true
+		end
+		player:sendCancelMessage("Could not redeem Tibia Coins.")
+		return true
+	end
 	item:remove(amount)
 	addCoinHistory(player, amount)
 
-	player:sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, "You redeemed " .. amount .. " Tibia Coins. New balance: " .. newBalance .. ".")
+	player:sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, "You redeemed " .. amount .. " Tibia Coins. New balance: " .. player:getTibiaCoins() .. ".")
 	player:getPosition():sendMagicEffect(CONST_ME_MAGIC_BLUE)
 	return true
 end

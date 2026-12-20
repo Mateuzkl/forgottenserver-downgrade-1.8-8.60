@@ -149,7 +149,7 @@ TEST_CASE(market_atomic_delivery_database_regressions)
 	sql("ALTER TABLE `market_delivery_pending` DROP COLUMN `delivered_amount`, DROP COLUMN `retry_after`");
 	CHECK(!DatabaseManager::isMarketSchemaReady());
 	DatabaseManager::updateDatabase();
-	CHECK(number("SELECT `value` FROM `server_config` WHERE `config`='db_version'") == 71);
+	CHECK(number("SELECT `value` FROM `server_config` WHERE `config`='db_version'") == 73);
 	CHECK(DatabaseManager::isMarketSchemaReady());
 	// A partial table must fail even when all three migration-69 columns exist.
 	for (const auto& [table, column] : {

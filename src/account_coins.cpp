@@ -130,7 +130,7 @@ bool transfer(uint32_t sourceAccountId, uint32_t destAccountId, uint64_t amount,
 	});
 }
 
-std::optional<CharacterAccountInfo> findCharacterAccount(const std::string& playerName)
+std::optional<CharacterAccountInfo> findCharacterAccount(const std::string& playerName, uint16_t worldId)
 {
 	if (playerName.empty()) {
 		return std::nullopt;
@@ -138,8 +138,9 @@ std::optional<CharacterAccountInfo> findCharacterAccount(const std::string& play
 	Database& db = Database::getInstance();
 	auto result = db.storeQuery(fmt::format(
 	    "SELECT p.`id`, p.`account_id`, p.`name` FROM `players` p "
-	    "WHERE p.`name` = {:s} LIMIT 1",
-	    db.escapeString(playerName)));
+	    "WHERE p.`name` = {:s}{} LIMIT 1",
+	    db.escapeString(playerName),
+	    worldId != 0 ? fmt::format(" AND p.`world_id` = {:d}", worldId) : std::string{}));
 	if (!result) {
 		return std::nullopt;
 	}

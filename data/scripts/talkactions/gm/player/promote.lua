@@ -28,7 +28,7 @@ local function promoteOnlinePlayer(player, target)
 end
 
 local function promoteOfflinePlayer(player, name)
-	local resultId = db.storeQuery("SELECT `id`, `name`, `vocation` FROM `players` WHERE `name` = " .. db.escapeString(name))
+	local resultId = db.storeQuery("SELECT `id`, `name`, `vocation` FROM `players` WHERE `name` = " .. db.escapeString(name) .. MultiWorld.sqlFilter())
 	if not resultId then
 		player:sendCancelMessage("Player " .. name .. " not found.")
 		return false
