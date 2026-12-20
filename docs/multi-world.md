@@ -118,10 +118,17 @@ without the login service).
 ## Running the processes
 
 - One process per world: a running process keeps a lock row `world_lock_<id>` in
-  `server_config` (host, pid, last refresh every 30 s) and deletes it on shutdown.
-  A second process with the same `worldId` refuses to start while the lock is
-  fresh. A restart on the same host after a crash takes it over at once (the old
-  pid is gone); a process on another host waits until it is 90 s old.
+  `server_config` (host, pid, heartbeat every 30 s, boot id) and deletes it on
+  shutdown, including a failed startup. A second process with the same `worldId`
+  refuses to start while the process that holds the lock may still run.
+  - Same host: after a crash or a reboot the lock is taken over at once, because the
+    old pid is gone (Linux, Windows) or the boot id changed (Linux). A process that
+    still exists keeps its lock, even when stalled.
+  - Another host: never taken over automatically, since a stalled process would
+    resume writing. Once that host is known to be down, remove the lock by hand:
+    `DELETE FROM server_config WHERE config = 'world_lock_<id>'`.
+  - A process whose lock was removed and taken by another one stops by itself; it
+    saves its online characters, but not the world's houses and global storages.
 - Run every world from its own folder (its own copy of the server, or at least
   of `data/`): crash-recovery files (`data/save-quarantine`) and logs are local
   to the process.
@@ -160,8 +167,16 @@ without the login service).
 | Highscores, online lists, casts | world |
 
 Coins are account-wide on purpose (like premium): an account spends the same
-balance in every world. Coin transfers and `/coins` find the target character by
-name in the world of the sender (or of the gamemaster).
+balance in every world. Every change is one relative update in the database
+(`player:addTibiaCoins`, `player:removeTibiaCoins`, the store, transfers, `/coins`),
+so worlds that change the balance at the same time never undo each other;
+`player:setTibiaCoins` writes an absolute value and is not safe across worlds.
+Coin transfers and `/coins` find the target character by name in the world of the
+sender (or of the gamemaster).
+
+Account storages are shared too: each process saves only the keys it changed, and
+reloads an account's keys when one of its characters logs in. The same key changed
+in two worlds at the same time keeps the last save.
 
 ## Limitations
 

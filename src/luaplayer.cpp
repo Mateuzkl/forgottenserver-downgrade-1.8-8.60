@@ -8,6 +8,7 @@
 #include "chat.h"
 #include "configmanager.h"
 #include "game.h"
+#include "account_coins.h"
 #include "iologindata.h"
 #include "save_manager.h"
 #include "luascript.h"
@@ -230,6 +231,34 @@ int luaPlayerSetTibiaCoins(lua_State* L)
 	} else {
 		lua_pushnil(L);
 	}
+	return 1;
+}
+
+// The balance is the account's, shared by every world: change it in the database with
+// one relative UPDATE, never by writing back a value read earlier.
+int luaPlayerAddTibiaCoins(lua_State* L)
+{
+	// player:addTibiaCoins(tibiaCoins)
+	const Player* player = getUserdata<const Player>(L, 1);
+	const auto amount = getInteger<int64_t>(L, 2);
+	if (!player || amount < 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	pushBoolean(L, AccountCoins::credit(player->getAccount(), static_cast<uint64_t>(amount)));
+	return 1;
+}
+
+int luaPlayerRemoveTibiaCoins(lua_State* L)
+{
+	// player:removeTibiaCoins(tibiaCoins)
+	const Player* player = getUserdata<const Player>(L, 1);
+	const auto amount = getInteger<int64_t>(L, 2);
+	if (!player || amount < 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	pushBoolean(L, AccountCoins::debit(player->getAccount(), static_cast<uint64_t>(amount)));
 	return 1;
 }
 
@@ -5189,6 +5218,8 @@ void LuaScriptInterface::registerPlayer()
 
 	registerMethod("Player", "getTibiaCoins", luaPlayerGetTibiaCoins);
 	registerMethod("Player", "setTibiaCoins", luaPlayerSetTibiaCoins);
+	registerMethod("Player", "addTibiaCoins", luaPlayerAddTibiaCoins);
+	registerMethod("Player", "removeTibiaCoins", luaPlayerRemoveTibiaCoins);
 
 	registerMethod("Player", "getCapacity", luaPlayerGetCapacity);
 	registerMethod("Player", "setCapacity", luaPlayerSetCapacity);

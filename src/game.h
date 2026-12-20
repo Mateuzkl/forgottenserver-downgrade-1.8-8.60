@@ -571,6 +571,7 @@ public:
 	void setAccountStorageValue(const uint32_t accountId, const uint32_t key, const int32_t value);
 	int32_t getAccountStorageValue(const uint32_t accountId, const uint32_t key) const;
 	void loadAccountStorageValues();
+	void reloadAccountStorageValues(const uint32_t accountId);
 	bool saveAccountStorageValues() const;
 
 	void startDecay(Item* item);
@@ -764,6 +765,8 @@ private:
 	std::unordered_map<uint32_t, Guild_ptr> guilds;
 	std::unordered_map<uint16_t, std::weak_ptr<Item>> uniqueItems;
 	std::unordered_map<uint32_t, std::unordered_map<uint32_t, int32_t>> accountStorageMap;
+	// (account, key) changed since the last save; the save writes only these.
+	mutable std::set<std::pair<uint32_t, uint32_t>> accountStorageDirty;
 
 	std::vector<std::shared_ptr<Creature>> checkCreatureLists[EVENT_CREATURECOUNT];
 

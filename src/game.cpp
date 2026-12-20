@@ -8788,12 +8788,37 @@ void Game::addDistanceEffect(const SpectatorVec& spectators, const Position& fro
 
 void Game::setAccountStorageValue(const uint32_t accountId, const uint32_t key, const int32_t value)
 {
+	// Saved key by key: every world shares this table, and a save must not replace the
+	// keys another world changed.
+	accountStorageDirty.emplace(accountId, key);
 	if (value == -1) {
 		accountStorageMap[accountId].erase(key);
 		return;
 	}
 
 	accountStorageMap[accountId][key] = value;
+}
+
+void Game::reloadAccountStorageValues(const uint32_t accountId)
+{
+	// Another world may have changed this account's keys since this process loaded them.
+	// Keys changed here and not saved yet stay as they are.
+	Database& db = Database::getInstance();
+	DBResult_ptr result = db.storeQuery(
+	    fmt::format("SELECT `key`, `value` FROM `account_storage` WHERE `account_id` = {:d}", accountId));
+	if (!result && db.getLastErrno() != 0) {
+		return;
+	}
+	auto& storages = accountStorageMap[accountId];
+	std::erase_if(storages, [&](const auto& entry) { return !accountStorageDirty.contains({accountId, entry.first}); });
+	if (result) {
+		do {
+			const auto key = result->getNumber<uint32_t>("key");
+			if (!accountStorageDirty.contains({accountId, key})) {
+				storages[key] = result->getNumber<int32_t>("value");
+			}
+		} while (result->next());
+	}
 }
 
 int32_t Game::getAccountStorageValue(const uint32_t accountId, const uint32_t key) const
@@ -8823,6 +8848,10 @@ void Game::loadAccountStorageValues()
 
 bool Game::saveAccountStorageValues() const
 {
+	if (accountStorageDirty.empty()) {
+		return true;
+	}
+
 	DBTransaction transaction;
 	Database& db = Database::getInstance();
 
@@ -8830,29 +8859,32 @@ bool Game::saveAccountStorageValues() const
 		return false;
 	}
 
-	if (!db.executeQuery("DELETE FROM `account_storage`")) {
-		return false;
-	}
-
-	for (const auto& accountIt : g_game.accountStorageMap) {
-		if (accountIt.second.empty()) {
-			continue;
-		}
-
-		DBInsert accountStorageQuery("INSERT INTO `account_storage` (`account_id`, `key`, `value`) VALUES");
-		for (const auto& storageIt : accountIt.second) {
-			if (!accountStorageQuery.addRow(
-			        fmt::format("{:d}, {:d}, {:d}", accountIt.first, storageIt.first, storageIt.second))) {
-				return false;
+	// Only the keys changed here: the table is shared by every world, so rewriting it
+	// from this process's copy would undo what the other worlds saved.
+	for (const auto& [accountId, key] : accountStorageDirty) {
+		int32_t value = -1;
+		if (const auto accountIt = accountStorageMap.find(accountId); accountIt != accountStorageMap.end()) {
+			if (const auto it = accountIt->second.find(key); it != accountIt->second.end()) {
+				value = it->second;
 			}
 		}
-
-		if (!accountStorageQuery.execute()) {
+		const bool ok =
+		    value == -1
+		        ? db.executeQuery(fmt::format("DELETE FROM `account_storage` WHERE `account_id` = {:d} AND `key` = {:d}",
+		                                      accountId, key))
+		        : db.executeQuery(fmt::format("INSERT INTO `account_storage` (`account_id`, `key`, `value`) VALUES "
+		                                      "({:d}, {:d}, {:d}) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)",
+		                                      accountId, key, value));
+		if (!ok) {
 			return false;
 		}
 	}
 
-	return transaction.commit();
+	if (!transaction.commit()) {
+		return false;
+	}
+	accountStorageDirty.clear();
+	return true;
 }
 
 void Game::startDecay(Item* item)
@@ -9229,9 +9261,10 @@ void Game::refreshWorldClaim()
 		return;
 	}
 	if (worlds.refreshCurrentWorldClaim() == GameWorlds::ClaimState::Lost) {
-		// Another process runs this world now (this one stalled past the stale limit). Stop
-		// at once: the shutdown still saves the characters online here, but no longer the
-		// world's own data (houses, global storages), which belong to the new owner.
+		// Another process runs this world now: its lock was removed by hand while this one
+		// still ran. Stop at once: the shutdown still saves the characters online here, but
+		// no longer the world's own data (houses, global storages), which belong to the new
+		// owner.
 		worldClaimLost = true;
 		LOG_ERROR("[World] Shutting down: world {} is now run by another process.", getCurrentWorldId());
 		setGameState(GAME_STATE_SHUTDOWN);
@@ -10422,6 +10455,11 @@ void Game::loadGameStorageValues()
 
 bool Game::saveGameStorageValues() const
 {
+	if (!ownsWorldData()) {
+		LOG_ERROR("[Game] Global storages not saved: another process runs this world now.");
+		return false;
+	}
+
 	DBTransaction transaction;
 	Database& db = Database::getInstance();
 

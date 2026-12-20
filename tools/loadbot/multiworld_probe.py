@@ -44,17 +44,32 @@ def send_game(writer, key, payload):
     writer.write(frame(xtea_encrypt(inner, key)))
 
 
+_pending_reads = {}
+
+
 async def collect(reader, key, seconds, sink):
-    """Decrypts every message received for `seconds` into sink (a bytearray)."""
+    """Decrypts every message received for `seconds` into sink (a bytearray).
+
+    A message still arriving when the window ends is not dropped: its read goes on,
+    and the next call for this reader finishes it, so the framing stays in step."""
     loop = asyncio.get_running_loop()
     end = loop.time() + seconds
     while True:
         left = end - loop.time()
         if left <= 0:
             return
+        task = _pending_reads.get(id(reader))
+        if task is None:
+            task = _pending_reads[id(reader)] = asyncio.ensure_future(read_raw(reader, timeout=None))
+            # A read still pending when the connection closes ends in an error nobody awaits.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        done, _ = await asyncio.wait({task}, timeout=left)
+        if not done:
+            return
+        del _pending_reads[id(reader)]
         try:
-            sink += decrypt(await read_raw(reader, timeout=left), key)
-        except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+            sink += decrypt(task.result(), key)
+        except asyncio.IncompleteReadError:
             return
 
 

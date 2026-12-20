@@ -1146,6 +1146,10 @@ int startServer()
 	// have already run and released their eventTableRef handles.
 	LuaEnvironment::shutdown();
 
+	// A failed startup releases its world lock too (a normal shutdown already did);
+	// only a lock this process still holds is removed.
+	g_game.getWorlds().releaseCurrentWorldClaim();
+
 	// Cleanup MySQL connection and library
 	Database::shutdown();
 	return startupCompleted ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -487,16 +487,6 @@ function Player.getAccountStorageValue(self, key)
 	return Game.getAccountStorageValue(self:getAccountId(), key)
 end
 
-function Player.addTibiaCoins(self, tibiaCoins)
-	return self:setTibiaCoins(self:getTibiaCoins() + tibiaCoins)
-end
-
-function Player.removeTibiaCoins(self, removeCoins)
-	local tibiaCoins = self:getTibiaCoins()
-	if tibiaCoins < removeCoins then return false end
-	return self:setTibiaCoins(tibiaCoins - removeCoins)
-end
-
 function Player.setExhaustion(self, key, milliseconds)
 	return self:setStorageValue(key, os.mtime() + milliseconds)
 end

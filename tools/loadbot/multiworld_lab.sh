@@ -82,6 +82,23 @@ wait_online() { # log pid
 
 echo "== world 1 (runs the migration) =="
 mkconf "$run1" 1 true "Astra Server" 7170
+# Lab-only command to call player:addTibiaCoins / player:removeTibiaCoins.
+cat > "$run1/data/scripts/talkactions/lab_coins.lua" <<'LUA'
+local labCoins = TalkAction("/labcoins")
+function labCoins.onSay(player, words, param)
+	local op, amount = param:match("^(%a+) (%d+)$")
+	local ok
+	if op == "add" then
+		ok = player:addTibiaCoins(tonumber(amount))
+	elseif op == "remove" then
+		ok = player:removeTibiaCoins(tonumber(amount))
+	end
+	player:sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, "labcoins " .. tostring(ok))
+	return false
+end
+labCoins:separator(" ")
+labCoins:register()
+LUA
 (cd "$run1" && exec ./tfs > server.log 2>&1) & p1=$!
 wait_online "$run1/server.log" "$p1" || exit 1
 check "world 1 row filled from config.lua" "Astra Server 127.0.0.1 7172" "$(q "SELECT name, ip, port FROM worlds WHERE id = 1" | tr '\t' ' ')"
@@ -165,6 +182,11 @@ python3 "$here/multiworld_probe.py" "$here" game --port 7172 --key "$src/key.pem
   --say "/coins add, Astra Knight, 25|/coins remove, Astra Knight, 5|/coins remove, Astra Knight, 1000" --hold 1 > /dev/null
 check "/coins add and remove apply to the account, an excessive removal changes nothing" "120" "$(q "SELECT tibia_coins FROM accounts WHERE id = 900001")"
 check "/coins leaves no open transaction behind (history written)" "2" "$(q "SELECT COUNT(*) FROM shop_history WHERE account = 900001")"
+# player:addTibiaCoins / removeTibiaCoins change the balance with one relative update.
+q "UPDATE players SET lastlogin = 0 WHERE name = 'Lab God'"
+python3 "$here/multiworld_probe.py" "$here" game --port 7172 --key "$src/key.pem" --account mwgod --password mwpass --character 'Lab God' \
+  --say "/labcoins add 30|/labcoins remove 50|/labcoins remove 10" --hold 1 > /dev/null
+check "addTibiaCoins and removeTibiaCoins apply, a removal above the balance is refused" "20" "$(q "SELECT tibia_coins FROM accounts WHERE id = 900002")"
 
 echo "== the worlds do not see each other at the same position =="
 # Astra Knight stands on world 1 where the Account Manager appears. The Account Manager
@@ -209,7 +231,7 @@ check "world 2 still serves its character" "OK" "$(probe game --port 7272 --char
 r=$(probe charlist --port 7171 2>&1 | tail -1); check "no login service without world 1" "1" "$(echo "$r" | grep -c 'ConnectionRefusedError')"
 
 echo "== world 2 loses its lock to another process =="
-# As if world 2 had stalled past the stale limit and another host took the world over:
+# As if an operator had removed world 2's lock and another process took the world:
 # world 2 must stop by itself without saving the world (a save would delete 91002, which
 # is not in its storage map) and leave the new owner's lock alone.
 q "INSERT INTO game_storage (\`key\`, value, world_id) VALUES (91002, 555, 2)"
@@ -229,10 +251,41 @@ q "DELETE FROM server_config WHERE config = 'world_lock_2'"
 q "INSERT INTO game_storage (\`key\`, value, world_id) VALUES (91001, 777, 1)"
 (cd "$run2" && exec ./tfs > server2.log 2>&1) & p2=$!
 wait_online "$run2/server2.log" "$p2" || exit 1
+# Account storages are shared: a row another world saved after world 2 loaded them
+# must survive world 2's save (it writes only the keys it changed).
+q "INSERT INTO account_storage (account_id, \`key\`, value) VALUES (900001, 91003, 42)"
 kill -TERM "$p2"; wait "$p2"; p2=
 check "world 1 global storage survives a world 2 save" "777" "$(q "SELECT value FROM game_storage WHERE \`key\` = 91001 AND world_id = 1")"
 check "world 2 kept its own global storage" "555" "$(q "SELECT value FROM game_storage WHERE \`key\` = 91002 AND world_id = 2")"
+check "an account storage saved elsewhere survives a world 2 save" "42" "$(q "SELECT value FROM account_storage WHERE account_id = 900001 AND \`key\` = 91003")"
 check "world 2 released its lock on shutdown" "0" "$(q "SELECT COUNT(*) FROM server_config WHERE config = 'world_lock_2'")"
+
+echo "== the world lock is taken over only from a process proven gone =="
+host=$(hostname); boot=$(cat /proc/sys/kernel/random/boot_id)
+start_w2() { # expected: online | refused
+    (cd "$run2" && exec ./tfs > server3.log 2>&1) & p2=$!
+    for ((i=0; i<900; i++)); do
+        grep -q "SERVER ONLINE" "$run2/server3.log" && break
+        kill -0 "$p2" 2>/dev/null || break
+        sleep 0.2
+    done
+    if grep -q "SERVER ONLINE" "$run2/server3.log"; then
+        kill -TERM "$p2"; wait "$p2"; p2=; echo online
+    else
+        wait "$p2"; p2=; grep -q "world 2 is already running" "$run2/server3.log" && echo refused || echo "exited"
+    fi
+}
+# A live process of this host under another name, with a heartbeat far in the past.
+cp /bin/sleep "$run2/tfs-old"; "$run2/tfs-old" 600 & live=$!
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', '$host|$live|1000|$boot')"
+check "a live process keeps its lock, whatever its name or heartbeat" "refused" "$(start_w2)"
+kill "$live"; wait "$live" 2>/dev/null
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', 'otherhost|1|1000|x')"
+check "an old lock of another host is not taken over" "refused" "$(start_w2)"
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', CONCAT('$host|$live|', UNIX_TIMESTAMP(), '|$boot'))"
+check "a fresh lock of a process gone from this host is taken over" "online" "$(start_w2)"
+q "REPLACE INTO server_config (config, value) VALUES ('world_lock_2', CONCAT('$host|1|', UNIX_TIMESTAMP(), '|before-reboot'))"
+check "a lock written before this host rebooted is taken over" "online" "$(start_w2)"
 (cd "$run1" && exec ./tfs > server2.log 2>&1) & p1=$!
 wait_online "$run1/server2.log" "$p1" || exit 1
 check "world 1 restarts alone and serves its character" "OK" "$(probe game --port 7172 --character 'Astra Knight')"

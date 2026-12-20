@@ -18,7 +18,9 @@
 #ifdef _WIN32
 #include <process.h>
 #include <winsock2.h>
+#include <windows.h>
 #else
+#include <cerrno>
 #include <csignal>
 #include <unistd.h>
 #endif
@@ -45,23 +47,38 @@ int64_t localProcessId()
 #endif
 }
 
-// Whether a process with this id runs this same executable on this host. Linux only;
-// elsewhere a same-host claim is judged by its age like a remote one.
-bool sameExecutableAlive([[maybe_unused]] int64_t pid)
+// Identifies this boot of the host, so a claim written before a reboot is known to be
+// dead. Linux only; empty elsewhere (no reboot detection).
+std::string localBootId()
 {
 #ifdef __linux__
-	if (pid <= 0 || kill(static_cast<pid_t>(pid), 0) != 0) {
+	std::ifstream file("/proc/sys/kernel/random/boot_id");
+	std::string id;
+	std::getline(file, id);
+	return id;
+#else
+	return {};
+#endif
+}
+
+// Whether no process with this id exists on this host. Only a proven absence counts:
+// a process that exists, whatever its name or state (even stalled), and a check that
+// fails for another reason (permissions) keep the claim.
+bool localProcessGone(int64_t pid)
+{
+	if (pid <= 0) {
 		return false;
 	}
-	auto readComm = [](const std::string& path) {
-		std::ifstream file(path);
-		std::string comm;
-		std::getline(file, comm);
-		return comm;
-	};
-	return readComm(fmt::format("/proc/{:d}/comm", pid)) == readComm("/proc/self/comm");
+#ifdef _WIN32
+	HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+	if (!process) {
+		return GetLastError() == ERROR_INVALID_PARAMETER; // no process with this id
+	}
+	const bool exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+	CloseHandle(process);
+	return exited;
 #else
-	return true;
+	return kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
 #endif
 }
 
@@ -74,8 +91,10 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 	const std::string host = localHostName();
 	const int64_t pid = localProcessId();
 	const std::string owner = fmt::format("{}|{:d}", host, pid);
+	const std::string bootId = localBootId();
 	const auto now = static_cast<int64_t>(std::time(nullptr));
-	const std::string value = fmt::format("{}|{:d}", owner, now);
+	// host|pid|heartbeat|boot id
+	const std::string value = fmt::format("{}|{:d}|{}", owner, now, bootId);
 
 	auto current = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
 	if (!current && db.getLastErrno() != 0) {
@@ -94,15 +113,24 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 		const std::string prevHost = parts.size() >= 3 ? std::string{parts[0]} : std::string{};
 		const int64_t prevPid = parts.size() >= 3 ? std::strtoll(std::string{parts[1]}.c_str(), nullptr, 10) : 0;
 		const int64_t prevTime = parts.size() >= 3 ? std::strtoll(std::string{parts[2]}.c_str(), nullptr, 10) : 0;
+		const std::string prevBoot = parts.size() >= 4 ? std::string{parts[3]} : std::string{};
 
-		bool stale = parts.size() < 3 || now - prevTime >= WORLD_CLAIM_STALE_SECONDS;
-		if (!stale && prevHost == host) {
-			stale = prevPid == pid || !sameExecutableAlive(prevPid);
+		// Only a claim whose process is proven gone is taken over: that process can no
+		// longer write anything, so no save of it can race this one. A missed heartbeat
+		// proves nothing (the process may be stalled, and would resume writing), and a
+		// process on another host cannot be checked from here: the operator removes
+		// that lock once the other host is known to be down.
+		bool gone = parts.size() < 3; // not a lock this server wrote
+		if (!gone && prevHost == host) {
+			gone = prevPid == pid || (!bootId.empty() && !prevBoot.empty() && prevBoot != bootId) ||
+			       localProcessGone(prevPid);
 		}
-		if (!stale) {
-			error = fmt::format("world {:d} is already running (host {}, pid {:d}, last seen {:d}s ago). Stop it, or "
-			                    "wait {:d}s if it crashed on another host.",
-			                    currentWorldId, prevHost, prevPid, now - prevTime, WORLD_CLAIM_STALE_SECONDS);
+		if (!gone) {
+			error = fmt::format(
+			    "world {0:d} is already running (host {1}, pid {2:d}, last heartbeat {3:d}s ago). Stop that process. "
+			    "If it is gone for good (its host is down), remove its lock: DELETE FROM server_config WHERE "
+			    "config = 'world_lock_{0:d}'",
+			    currentWorldId, prevHost, prevPid, now - prevTime);
 			return false;
 		}
 		// Compare-and-swap: two processes starting together cannot both take it over.
@@ -127,7 +155,7 @@ GameWorlds::ClaimState GameWorlds::refreshCurrentWorldClaim()
 	Database& db = Database::getInstance();
 	const std::string key = worldClaimKey(currentWorldId);
 	const auto now = static_cast<int64_t>(std::time(nullptr));
-	const std::string value = fmt::format("{}|{:d}", claimOwner, now);
+	const std::string value = fmt::format("{}|{:d}|{}", claimOwner, now, localBootId());
 	if (!db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` LIKE {:s}",
 	                                 db.escapeString(value), db.escapeString(key), db.escapeString(claimOwner + "|%")))) {
 		return ClaimState::Unknown; // database trouble: the next refresh retries

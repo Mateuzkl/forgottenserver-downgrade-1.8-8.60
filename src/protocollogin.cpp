@@ -482,6 +482,7 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 	};
 
 	std::vector<CharacterListEntry> characters;
+	std::vector<CharacterListEntry> accountManagers;
 	const bool hasAccountManager = ConfigManager::getBoolean(ConfigManager::ACCOUNT_MANAGER);
 
 	if (hasAccountManager && account.id != 1) {
@@ -500,14 +501,14 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 					accountManager.worldName = managers->getString("name");
 					accountManager.worldIp = managers->getString("ip");
 					accountManager.worldPort = managers->getNumber<uint16_t>("port");
-					characters.push_back(std::move(accountManager));
+					accountManagers.push_back(std::move(accountManager));
 				} while (managers->next());
 			}
 		} else {
 			CharacterListEntry accountManager;
 			accountManager.name = "Account Manager";
 			accountManager.vocation = "Account Manager";
-			characters.push_back(std::move(accountManager));
+			accountManagers.push_back(std::move(accountManager));
 		}
 	}
 
@@ -566,6 +567,16 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 			characters.push_back(std::move(character));
 		} while (result->next() && characters.size() < std::numeric_limits<uint8_t>::max());
 	}
+
+	// The list holds at most 255 entries. The account's characters come first in
+	// priority; the Account Manager entries (one per world) fill the room left, and are
+	// shown at the top of the list.
+	const size_t managerRoom = std::numeric_limits<uint8_t>::max() - std::min<size_t>(characters.size(), std::numeric_limits<uint8_t>::max());
+	if (accountManagers.size() > managerRoom) {
+		accountManagers.resize(managerRoom);
+	}
+	characters.insert(characters.begin(), std::make_move_iterator(accountManagers.begin()),
+	                  std::make_move_iterator(accountManagers.end()));
 
 	auto IP = getIP(getString(ConfigManager::IP));
 	const std::string serverName{getString(ConfigManager::SERVER_NAME)};

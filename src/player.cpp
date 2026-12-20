@@ -6291,6 +6291,11 @@ void Player::onIdleStatus()
 
 void Player::onPlacedCreature()
 {
+	if (g_game.isMultiWorldEnabled()) {
+		// Account storages are shared by every world: pick up what the others saved.
+		g_game.reloadAccountStorageValues(getAccount());
+	}
+
 	// scripting event - onLogin
 	if (!g_creatureEvents->playerLogin(this)) {
 		kickPlayer(true);

@@ -108,13 +108,17 @@ private:
 
 void SaveManager::saveWorldState(uint32_t& failures)
 {
-	if (!g_game.ownsWorldData()) {
-		LOG_ERROR("[SaveManager] World data not saved: another process runs this world now.");
-		return;
+	// Lost lock: the world's own data (global storages, houses) belongs to the new owner.
+	// Account storages and the KV store are written key by key, like characters, and are
+	// still saved. Each skipped stage counts as a failure, so the cycle is not healthy.
+	const bool ownsWorld = g_game.ownsWorldData();
+	if (!ownsWorld) {
+		failures += 2;
+		LOG_ERROR("[SaveManager] Global storages and houses not saved: another process runs this world now.");
 	}
 
 	// Save game storage values (on dispatcher thread - fast)
-	if (!g_game.saveGameStorageValues()) {
+	if (ownsWorld && !g_game.saveGameStorageValues()) {
 		++failures;
 		LOG_ERROR("[SaveManager] Failed to save game storage values.");
 	}
@@ -129,6 +133,10 @@ void SaveManager::saveWorldState(uint32_t& failures)
 	if (!KVStore::getInstance().saveAll()) {
 		++failures;
 		LOG_ERROR("[SaveManager] Failed to save KV store.");
+	}
+
+	if (!ownsWorld) {
+		return;
 	}
 
 	// Save map synchronously on the dispatcher thread (reads g_game.map.houses — not thread-safe).
