@@ -108,6 +108,11 @@ private:
 
 void SaveManager::saveWorldState(uint32_t& failures)
 {
+	if (!g_game.ownsWorldData()) {
+		LOG_ERROR("[SaveManager] World data not saved: another process runs this world now.");
+		return;
+	}
+
 	// Save game storage values (on dispatcher thread - fast)
 	if (!g_game.saveGameStorageValues()) {
 		++failures;
@@ -1382,6 +1387,11 @@ void SaveManager::saveMapAsync()
 		fmt::format(fg(fmt::color::cyan), "Saving map...")));
 
 	auto startTime = std::chrono::high_resolution_clock::now();
+
+	if (!g_game.ownsWorldData()) {
+		LOG_ERROR("[SaveManager] Map not saved: another process runs this world now.");
+		return;
+	}
 
 	bool mapSaved = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {

@@ -65,7 +65,7 @@ local function updatePlayerCoins(admin, action, targetName, amountText)
 		return false
 	end
 
-	local resultId = db.storeQuery("SELECT p.`id`, p.`account_id`, p.`name`, a.`tibia_coins` FROM `players` p INNER JOIN `accounts` a ON a.`id` = p.`account_id` WHERE LOWER(p.`name`) = LOWER(" .. db.escapeString(targetName) .. ")" .. MultiWorld.sqlFilter("p") .. " LIMIT 1")
+	local resultId = db.storeQuery("SELECT p.`id`, p.`account_id`, p.`name` FROM `players` p WHERE LOWER(p.`name`) = LOWER(" .. db.escapeString(targetName) .. ")" .. MultiWorld.sqlFilter("p") .. " LIMIT 1")
 	if resultId == false then
 		admin:sendCancelMessage("Player not found.")
 		return false
@@ -74,8 +74,25 @@ local function updatePlayerCoins(admin, action, targetName, amountText)
 	local targetGuid = result.getDataInt(resultId, "id")
 	local accountId = result.getDataInt(resultId, "account_id")
 	local storedName = result.getDataString(resultId, "name")
-	local currentCoins = result.getDataInt(resultId, "tibia_coins")
 	result.free(resultId)
+
+	-- The balance belongs to the account, which every world can change (store, transfers):
+	-- read and write it under a row lock so a concurrent change is never overwritten.
+	if not db.query("START TRANSACTION") then
+		admin:sendCancelMessage("Could not update Tibia Coins.")
+		return false
+	end
+	local function abort(message)
+		db.query("ROLLBACK")
+		admin:sendCancelMessage(message)
+		return false
+	end
+	local balanceId = db.storeQuery("SELECT `tibia_coins` FROM `accounts` WHERE `id` = " .. accountId .. " FOR UPDATE")
+	if balanceId == false then
+		return abort("Could not read the Tibia Coins balance.")
+	end
+	local currentCoins = result.getNumber(balanceId, "tibia_coins")
+	result.free(balanceId)
 
 	local newBalance
 	local changedAmount
@@ -84,8 +101,7 @@ local function updatePlayerCoins(admin, action, targetName, amountText)
 
 	if action == "add" then
 		if currentCoins >= MAX_TIBIA_COINS then
-			admin:sendCancelMessage(storedName .. " already has the maximum Tibia Coins.")
-			return false
+			return abort(storedName .. " already has the maximum Tibia Coins.")
 		end
 
 		newBalance = math.min(currentCoins + amount, MAX_TIBIA_COINS)
@@ -94,8 +110,7 @@ local function updatePlayerCoins(admin, action, targetName, amountText)
 		targetMessage = "You received " .. changedAmount .. " Tibia Coins."
 	elseif action == "remove" then
 		if currentCoins < amount then
-			admin:sendCancelMessage(storedName .. " only has " .. currentCoins .. " Tibia Coins.")
-			return false
+			return abort(storedName .. " only has " .. currentCoins .. " Tibia Coins.")
 		end
 
 		newBalance = currentCoins - amount
@@ -104,13 +119,10 @@ local function updatePlayerCoins(admin, action, targetName, amountText)
 		targetMessage = changedAmount .. " Tibia Coins were removed from your account."
 	end
 
-	local target = Player(storedName)
-	if target then
-		target:setTibiaCoins(newBalance)
-	elseif not db.query("UPDATE `accounts` SET `tibia_coins` = " .. newBalance .. " WHERE `id` = " .. accountId) then
-		admin:sendCancelMessage("Could not update Tibia Coins.")
-		return false
+	if not db.query("UPDATE `accounts` SET `tibia_coins` = " .. newBalance .. " WHERE `id` = " .. accountId) or not db.query("COMMIT") then
+		return abort("Could not update Tibia Coins.")
 	end
+	local target = Player(storedName)
 
 	addCoinHistory(accountId, targetGuid, title, action == "add" and changedAmount or -changedAmount, admin:getName())
 

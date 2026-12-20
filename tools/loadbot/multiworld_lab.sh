@@ -154,6 +154,18 @@ r=$(probe game --port 7172 --character 'Nexa Made'); check "Nexa Made refused on
 probe game --port 7272 --character 'Account Manager' --say "delete|Astra Made|yes" --hold 1 > /dev/null
 check "the Account Manager of world 2 cannot delete a world 1 character" "0" "$(q "SELECT deletion FROM players WHERE name = 'Astra Made'")"
 
+echo "== /coins changes the account balance under a row lock =="
+# A gamemaster in world 1 adjusts the coins of a world 1 character; the balance is the
+# account's, so the command reads and writes it in one locked transaction.
+q "INSERT INTO accounts (id, name, password, type, tibia_coins) VALUES (900002, 'mwgod', SHA1('mwpass'), 6, 0)"
+q "INSERT INTO players (name, account_id, group_id, level, vocation, health, healthmax, experience, mana, manamax, cap, town_id, conditions, world_id)
+   VALUES ('Lab God', 900002, 6, 8, 4, 185, 185, 4200, 90, 90, 470, 1, '', 1)"
+q "UPDATE accounts SET tibia_coins = 100 WHERE id = 900001"
+python3 "$here/multiworld_probe.py" "$here" game --port 7172 --key "$src/key.pem" --account mwgod --password mwpass --character 'Lab God' \
+  --say "/coins add, Astra Knight, 25|/coins remove, Astra Knight, 5|/coins remove, Astra Knight, 1000" --hold 1 > /dev/null
+check "/coins add and remove apply to the account, an excessive removal changes nothing" "120" "$(q "SELECT tibia_coins FROM accounts WHERE id = 900001")"
+check "/coins leaves no open transaction behind (history written)" "2" "$(q "SELECT COUNT(*) FROM shop_history WHERE account = 900001")"
+
 echo "== the worlds do not see each other at the same position =="
 # Astra Knight stands on world 1 where the Account Manager appears. The Account Manager
 # of world 2 and Nexa Knight (world 2, same position) must not see it; the Account Manager
@@ -196,12 +208,30 @@ echo "== world 2 alone (world 1 down) =="
 check "world 2 still serves its character" "OK" "$(probe game --port 7272 --character 'Nexa Knight')"
 r=$(probe charlist --port 7171 2>&1 | tail -1); check "no login service without world 1" "1" "$(echo "$r" | grep -c 'ConnectionRefusedError')"
 
-echo "== world 2 stops, world 1 starts again on its own =="
-# Each world saves its global storages by rewriting its own rows: a world 2 shutdown
-# must leave world 1's global storages alone.
+echo "== world 2 loses its lock to another process =="
+# As if world 2 had stalled past the stale limit and another host took the world over:
+# world 2 must stop by itself without saving the world (a save would delete 91002, which
+# is not in its storage map) and leave the new owner's lock alone.
+q "INSERT INTO game_storage (\`key\`, value, world_id) VALUES (91002, 555, 2)"
+q "UPDATE server_config SET value = CONCAT('otherhost|1|', UNIX_TIMESTAMP()) WHERE config = 'world_lock_2'"
+for ((i=0; i<500; i++)); do kill -0 "$p2" 2>/dev/null || break; sleep 0.2; done
+stopped=$(kill -0 "$p2" 2>/dev/null && echo running || echo stopped)
+[[ "$stopped" == running ]] && kill -TERM "$p2"
+wait "$p2"; p2=
+check "world 2 stops by itself after losing its lock" "stopped 1" "$stopped $(grep -c 'is now run by another process' "$run2/server.log")"
+check "world 2 did not save the world after losing it" "555" "$(q "SELECT value FROM game_storage WHERE \`key\` = 91002 AND world_id = 2")"
+check "world 2 left the new owner's lock alone" "otherhost" "$(q "SELECT SUBSTRING_INDEX(value, '|', 1) FROM server_config WHERE config = 'world_lock_2'")"
+
+echo "== world 2 restarts and stops normally, world 1 starts again on its own =="
+# The other owner is gone. Each world saves its global storages by rewriting its own
+# rows: a world 2 shutdown must leave world 1's global storages alone.
+q "DELETE FROM server_config WHERE config = 'world_lock_2'"
 q "INSERT INTO game_storage (\`key\`, value, world_id) VALUES (91001, 777, 1)"
+(cd "$run2" && exec ./tfs > server2.log 2>&1) & p2=$!
+wait_online "$run2/server2.log" "$p2" || exit 1
 kill -TERM "$p2"; wait "$p2"; p2=
 check "world 1 global storage survives a world 2 save" "777" "$(q "SELECT value FROM game_storage WHERE \`key\` = 91001 AND world_id = 1")"
+check "world 2 kept its own global storage" "555" "$(q "SELECT value FROM game_storage WHERE \`key\` = 91002 AND world_id = 2")"
 check "world 2 released its lock on shutdown" "0" "$(q "SELECT COUNT(*) FROM server_config WHERE config = 'world_lock_2'")"
 (cd "$run1" && exec ./tfs > server2.log 2>&1) & p1=$!
 wait_online "$run1/server2.log" "$p1" || exit 1

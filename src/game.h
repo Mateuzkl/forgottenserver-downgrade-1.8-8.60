@@ -126,6 +126,8 @@ public:
 	const WorldInfo* getCurrentWorld() const;
 	uint16_t getCurrentWorldId() const;
 	bool isMultiWorldEnabled() const;
+	// False once another process took this world's lock: its world data must not be saved.
+	bool ownsWorldData() const { return !worldClaimLost.load(std::memory_order_acquire); }
 
 	Cylinder* internalGetCylinder(Player* player, const Position& pos) const;
 	Thing* internalGetThing(Player* player, const Position& pos, int32_t index, uint32_t spriteId,
@@ -842,6 +844,7 @@ private:
 	bool saveGlobalEventsInProgress = false;
 	WorldType_t worldType = WORLD_TYPE_PVP;
 	GameWorlds worlds;
+	std::atomic<bool> worldClaimLost{false};
 	void refreshWorldClaim();
 	uint16_t storageWorldId() const;
 

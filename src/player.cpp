@@ -9174,58 +9174,10 @@ void Player::handleNamelockManager(const std::string& text, std::ostringstream& 
 	sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 }
 
-bool Player::accountManagerNeedsWorldStep() const
-{
-	// Every world serves its own Account Manager, which creates and manages the
-	// characters of its world only: there is no world to choose.
-	return false;
-}
-
-std::string Player::accountManagerWorldPrompt(std::string_view question) const
-{
-	std::ostringstream prompt;
-	prompt << question << " Type the world name or number: ";
-	bool first = true;
-	for (const auto& world : g_game.getWorlds().getWorlds()) {
-		if (!first) {
-			prompt << ", ";
-		}
-		prompt << world.id << " - " << world.name;
-		first = false;
-	}
-	prompt << '.';
-	return prompt.str();
-}
-
-const WorldInfo* Player::accountManagerParseWorld(const std::string& text) const
-{
-	bool numeric = !text.empty() && text.size() <= 5;
-	for (char c : text) {
-		if (c < '0' || c > '9') {
-			numeric = false;
-			break;
-		}
-	}
-	if (numeric) {
-		const int value = std::stoi(text);
-		if (value > 0 && value <= 65535) {
-			if (const auto* world = g_game.getWorlds().getWorld(static_cast<uint16_t>(value))) {
-				return world;
-			}
-		}
-	}
-	const std::string wanted = asLowerCaseString(text);
-	for (const auto& world : g_game.getWorlds().getWorlds()) {
-		if (asLowerCaseString(world.name) == wanted) {
-			return &world;
-		}
-	}
-	return nullptr;
-}
-
 bool Player::accountManagerNameTaken(const std::string& name) const
 {
-	return !accountManagerNeedsWorldStep() && IOLoginData::playerNameExists(name);
+	// Names are unique per world, and this Account Manager creates in its own world.
+	return IOLoginData::playerNameExists(name);
 }
 
 void Player::accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream& msg)
@@ -9261,20 +9213,20 @@ void Player::accountManagerCreateCharacter()
 		managerTalkState[i] = false;
 	}
 
-	// The limit gate before the world step counts the hosting world; count the world the
-	// character goes to as well, or other worlds would have no limit.
-	const uint16_t targetWorld = managerData.worldId != 0 ? managerData.worldId : g_game.getCurrentWorldId();
-	if (g_game.isMultiWorldEnabled() && IOLoginData::countAccountCharacters(managerData.accountId, targetWorld) >= 15) {
+	// The limit counts this world's characters, checked again here in case the account
+	// created one elsewhere since the conversation started.
+	if (g_game.isMultiWorldEnabled() &&
+	    IOLoginData::countAccountCharacters(managerData.accountId, g_game.getCurrentWorldId()) >= 15) {
 		msg << "Your account reached the limit of 15 players in that world; you can 'delete' a character if you "
 		       "want to create a new one.";
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 		return;
 	}
 
-	// managerData.vocationId/sex/worldId were validated by the conversation flow;
-	// createPlayer re-checks name uniqueness within the chosen world.
+	// managerData.vocationId/sex were validated by the conversation flow; createPlayer
+	// re-checks name uniqueness in this world, where it creates the character.
 	if (IOLoginData::createPlayer(managerData.accountId, managerData.string1,
-	                              static_cast<uint16_t>(managerData.vocationId), managerData.sex, managerData.worldId)) {
+	                              static_cast<uint16_t>(managerData.vocationId), managerData.sex)) {
 		msg << "Your character has been created.";
 	} else {
 		msg << "Your character couldn't be created, please try again.";
@@ -9328,33 +9280,10 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 		return;
 	} else if (checkText(text, "yes") && managerTalkState[3]) {
-		// The Account Manager runs in one world but the account can own characters in every
-		// world, with the same name in more than one of them.
+		// This world's character with that name (names are unique per world), fixed when
+		// the owner named it.
 		const auto& characters = managerData.deleteCandidates;
-		if (characters.size() > 1) {
-			managerTalkState[3] = false;
-			managerTalkState[14] = true;
-			msg << "You have a character named " << managerData.string1 << " in more than one world. "
-			    << accountManagerWorldPrompt("From which world should it be deleted?");
-			sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
-			return;
-		}
 		accountManagerDeleteCharacter(characters.empty() ? 0 : characters.front().first, msg);
-		return;
-	} else if (managerTalkState[14]) {
-		const auto* chosen = accountManagerParseWorld(text);
-		if (!chosen) {
-			msg << "I don't know that world. " << accountManagerWorldPrompt("From which world should it be deleted?");
-			sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
-			return;
-		}
-		uint32_t playerId = 0;
-		for (const auto& [guid, worldId] : managerData.deleteCandidates) {
-			if (worldId == chosen->id) {
-				playerId = guid;
-			}
-		}
-		accountManagerDeleteCharacter(playerId, msg);
 		return;
 	} else if (checkText(text, "no") && managerTalkState[3]) {
 		managerTalkState[2] = true;
@@ -9511,15 +9440,8 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 			msg << ".";
 		} else if (!accountManagerNameTaken(managerData.string1)) {
 			managerData.vocationId = 1;
-			if (accountManagerNeedsWorldStep()) {
-				managerTalkState[9] = false;
-				managerTalkState[13] = true;
-				msg << accountManagerWorldPrompt();
-			} else {
-				managerData.worldId = 0;
-				accountManagerCreateCharacter();
-				return;
-			}
+			accountManagerCreateCharacter();
+			return;
 		} else {
 			managerTalkState[6] = true;
 			managerTalkState[9] = false;
@@ -9555,12 +9477,7 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 					managerTalkState[i] = false;
 				}
 				msg << "Your character couldn't be created due to an invalid vocation, please try again.";
-			} else if (accountManagerNeedsWorldStep()) {
-				managerTalkState[12] = false;
-				managerTalkState[13] = true;
-				msg << accountManagerWorldPrompt();
 			} else {
-				managerData.worldId = 0;
 				accountManagerCreateCharacter();
 				return;
 			}
@@ -9576,23 +9493,6 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		managerTalkState[11] = true;
 		managerTalkState[12] = false;
 		msg << "No? Then what would you like to be?";
-		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
-		return;
-	} else if (managerTalkState[13]) {
-		const auto* chosen = accountManagerParseWorld(text);
-		if (!chosen) {
-			msg << "I don't know that world. " << accountManagerWorldPrompt();
-		} else if (IOLoginData::playerNameExists(managerData.string1, chosen->id)) {
-			managerTalkState[13] = false;
-			managerTalkState[6] = true;
-			msg << "A player with that name already exists in " << chosen->name << ", please choose another name.";
-		} else {
-			managerData.worldId = chosen->id;
-			managerTalkState[13] = false;
-			accountManagerCreateCharacter();
-			return;
-		}
-
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 		return;
 	} else if (checkText(text, "recovery key") && managerTalkState[1]) {

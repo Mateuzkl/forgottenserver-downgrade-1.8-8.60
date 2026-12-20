@@ -46,7 +46,10 @@ public:
 	// (`world_lock_<id>` in server_config). claimCurrentWorld refuses to start while
 	// another live process holds it; a dead process on the same host is taken over.
 	bool claimCurrentWorld(std::string& error);
-	void refreshCurrentWorldClaim();
+	// Held: still ours (refreshed, or re-created if the row vanished). Lost: another
+	// process holds it now. Unknown: the database did not answer; try again later.
+	enum class ClaimState : uint8_t { Held, Lost, Unknown };
+	ClaimState refreshCurrentWorldClaim();
 	void releaseCurrentWorldClaim();
 	static constexpr uint32_t WORLD_CLAIM_REFRESH_MS = 30 * 1000;
 	static constexpr int64_t WORLD_CLAIM_STALE_SECONDS = 90;

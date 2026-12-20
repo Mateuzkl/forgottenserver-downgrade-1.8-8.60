@@ -2084,18 +2084,12 @@ private:
 		std::string string1;
 		std::string string2;
 		std::string accountName;
-		uint16_t worldId{0};
-		// (guid, world) of the characters named string1 when the owner chose to delete it.
+		// (guid, world) of this world's character named string1 when the owner chose to delete it.
 		std::vector<std::pair<uint32_t, uint16_t>> deleteCandidates;
 	} managerData;
 
-	// Account Manager multi-world character creation helpers (implemented in player.cpp)
-	bool accountManagerNeedsWorldStep() const;
-	std::string accountManagerWorldPrompt(
-	    std::string_view question = "In which world should this character be created?") const;
-	const WorldInfo* accountManagerParseWorld(const std::string& text) const;
-	// A name is checked in the chosen world once the world step has run; before it, only
-	// when there is no world to choose.
+	// Account Manager helpers (implemented in player.cpp). With multi-world each world serves
+	// its own Account Manager, which creates and manages the characters of its world only.
 	bool accountManagerNameTaken(const std::string& name) const;
 	void accountManagerCreateCharacter();
 	void accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream& msg);

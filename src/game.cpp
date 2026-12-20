@@ -9228,7 +9228,15 @@ void Game::refreshWorldClaim()
 	if (gameState == GAME_STATE_SHUTDOWN) {
 		return;
 	}
-	worlds.refreshCurrentWorldClaim();
+	if (worlds.refreshCurrentWorldClaim() == GameWorlds::ClaimState::Lost) {
+		// Another process runs this world now (this one stalled past the stale limit). Stop
+		// at once: the shutdown still saves the characters online here, but no longer the
+		// world's own data (houses, global storages), which belong to the new owner.
+		worldClaimLost = true;
+		LOG_ERROR("[World] Shutting down: world {} is now run by another process.", getCurrentWorldId());
+		setGameState(GAME_STATE_SHUTDOWN);
+		return;
+	}
 	g_scheduler.addEvent(createSchedulerTask(GameWorlds::WORLD_CLAIM_REFRESH_MS, [this]() { refreshWorldClaim(); }));
 }
 

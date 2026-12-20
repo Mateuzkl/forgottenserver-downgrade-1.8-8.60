@@ -119,23 +119,41 @@ bool GameWorlds::claimCurrentWorld(std::string& error)
 	return true;
 }
 
-void GameWorlds::refreshCurrentWorldClaim()
+GameWorlds::ClaimState GameWorlds::refreshCurrentWorldClaim()
 {
 	if (claimOwner.empty()) {
-		return;
+		return ClaimState::Held;
 	}
 	Database& db = Database::getInstance();
 	const std::string key = worldClaimKey(currentWorldId);
 	const auto now = static_cast<int64_t>(std::time(nullptr));
+	const std::string value = fmt::format("{}|{:d}", claimOwner, now);
 	if (!db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` LIKE {:s}",
-	                                 db.escapeString(fmt::format("{}|{:d}", claimOwner, now)), db.escapeString(key),
-	                                 db.escapeString(claimOwner + "|%")))) {
-		return; // database trouble: the next refresh retries
+	                                 db.escapeString(value), db.escapeString(key), db.escapeString(claimOwner + "|%")))) {
+		return ClaimState::Unknown; // database trouble: the next refresh retries
 	}
-	if (db.getAffectedRows() == 0) {
-		LOG_ERROR("[World] The lock of world {} is no longer held by this process. Is a second process running it?",
-		          currentWorldId);
+	if (db.getAffectedRows() == 1) {
+		return ClaimState::Held;
 	}
+	// Not updated: the row is gone (deleted by hand) or another process holds it.
+	auto current = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
+	if (current) {
+		const std::string holder{current->getString("value")};
+		if (holder.starts_with(claimOwner + "|")) {
+			return ClaimState::Held; // same value within one second
+		}
+		LOG_ERROR("[World] Another process took the lock of world {} ({}).", currentWorldId, holder);
+		return ClaimState::Lost;
+	}
+	if (db.getLastErrno() != 0) {
+		return ClaimState::Unknown;
+	}
+	if (db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
+	                                db.escapeString(key), db.escapeString(value))) &&
+	    db.getAffectedRows() == 1) {
+		return ClaimState::Held;
+	}
+	return ClaimState::Unknown;
 }
 
 void GameWorlds::releaseCurrentWorldClaim()

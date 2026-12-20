@@ -876,12 +876,25 @@ int startServer()
 		consolePrint(white_b, "{}\n", getString(ConfigManager::WORLD_TYPE));
 		consolePrint(gray, "    {:<20}", "Account Manager");
 		consolePrint(white_b, "{}\n", getBoolean(ConfigManager::ACCOUNT_MANAGER) ? "enabled" : "disabled");
+		// The ports this process really binds: with multi-world they come from its worlds row,
+		// and a world without the login service binds no login port.
+		auto bannerGamePort = getInteger(ConfigManager::GAME_PORT);
+		auto bannerStatusPort = getInteger(ConfigManager::STATUS_PORT);
+		if (const auto* currentWorld = g_game.getCurrentWorld()) {
+			bannerGamePort = currentWorld->gamePort;
+			bannerStatusPort = currentWorld->statusPort;
+		}
+		const bool bannerLoginServer = !g_game.isMultiWorldEnabled() || getBoolean(ConfigManager::MULTI_WORLD_LOGIN_SERVER);
 		consolePrint(gray, "    {:<20}", "Game Port");
-		consolePrint(white_b, "{} ✔\n", getInteger(ConfigManager::GAME_PORT));
+		consolePrint(white_b, "{} ✔\n", bannerGamePort);
 		consolePrint(gray, "    {:<20}", "Login Port");
-		consolePrint(white_b, "{} ✔\n", getInteger(ConfigManager::LOGIN_PORT));
+		if (bannerLoginServer) {
+			consolePrint(white_b, "{} ✔\n", getInteger(ConfigManager::LOGIN_PORT));
+		} else {
+			consolePrint(dark_gray, "none (login service of world 1)\n");
+		}
 		consolePrint(gray, "    {:<20}", "Status Port");
-		consolePrint(white_b, "{} ✔\n", getInteger(ConfigManager::STATUS_PORT));
+		consolePrint(white_b, "{} ✔\n", bannerStatusPort);
 		fmt::print("\n");
 
 		// ── Threads ──
