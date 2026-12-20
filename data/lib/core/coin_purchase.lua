@@ -27,7 +27,12 @@ function CoinPurchase.pay(player, cost, deliver, label)
 	local paid, outcome = player:removeTibiaCoins(cost)
 	local indeterminate = not paid and outcome == "indeterminate"
 	if not paid and not indeterminate then
-		return false, "Not enough Tibia Coins."
+		-- A plain failure changed nothing: either the balance is short or the database
+		-- refused the write.
+		if player:getTibiaCoins() < cost then
+			return false, "Not enough Tibia Coins."
+		end
+		return false, "The Tibia Coins could not be charged. Try again later."
 	end
 
 	local delivered, err, deliveryOutcome = deliver(player)

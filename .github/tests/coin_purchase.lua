@@ -20,6 +20,7 @@ end
 local function newPlayer(debit, refund)
 	local player = { balance = 100, debits = 0, credits = 0 }
 	function player:getName() return "Tester" end
+	function player:getTibiaCoins() return self.balance end
 	function player:removeTibiaCoins(amount)
 		self.debits = self.debits + 1
 		if debit == true then
@@ -60,7 +61,12 @@ check("a confirmed payment is delivered", ok and p.balance == 70 and p.credits =
 logged = {}
 p = newPlayer(false, true)
 ok, msg = CoinPurchase.pay(p, 30, delivers(true), "test")
-check("a refused payment is not delivered", not ok and msg == "Not enough Tibia Coins." and p.credits == 0)
+check("a refused payment is not delivered", not ok and msg:find("could not be charged", 1, true) ~= nil
+	and p.credits == 0)
+p = newPlayer(false, true)
+p.balance = 10
+ok, msg = CoinPurchase.pay(p, 30, delivers(true), "test")
+check("a short balance is reported as such", not ok and msg == "Not enough Tibia Coins.")
 
 logged = {}
 p = newPlayer(true, true)
