@@ -177,6 +177,8 @@ inline constexpr int32_t DUAL_WIELD_DAMAGE_BOOST_STORAGE = 50001;
 
 class Spell;
 
+struct WorldInfo;
+
 class Player final : public Creature, public Cylinder
 {
 friend class Item;
@@ -2087,8 +2089,14 @@ private:
 
 	// Account Manager multi-world character creation helpers (implemented in player.cpp)
 	bool accountManagerNeedsWorldStep() const;
-	std::string accountManagerWorldPrompt() const;
+	std::string accountManagerWorldPrompt(
+	    std::string_view question = "In which world should this character be created?") const;
+	const WorldInfo* accountManagerParseWorld(const std::string& text) const;
+	// A name is checked in the chosen world once the world step has run; before it, only
+	// when there is no world to choose.
+	bool accountManagerNameTaken(const std::string& name) const;
 	void accountManagerCreateCharacter();
+	void accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream& msg);
 
 	void updateItemsLight(bool internal = false);
 

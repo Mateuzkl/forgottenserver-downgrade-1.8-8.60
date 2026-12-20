@@ -1,3 +1,18 @@
+-- true/false, or nil when the query fails.
+local function primaryKeyHasWorld(tableName)
+	local resultId = db.storeQuery(
+		"SELECT COUNT(*) AS `count` FROM `information_schema`.`STATISTICS`"
+		.. " WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = " .. db.escapeString(tableName)
+		.. " AND `INDEX_NAME` = 'PRIMARY' AND `COLUMN_NAME` = 'world_id'"
+	)
+	if not resultId then
+		return nil
+	end
+	local found = result.getNumber(resultId, "count") == 1
+	result.free(resultId)
+	return found
+end
+
 function onUpdateDatabase()
 	logMigration("> Updating database to version 72 (optional multi-world isolation)")
 
@@ -178,7 +193,14 @@ function onUpdateDatabase()
 			logMigration("Failed to convert houses primary key to (`id`, `world_id`)")
 			return false
 		end
-		if tableExists("house_guests") and not db.query("ALTER TABLE `house_guests` DROP PRIMARY KEY, ADD PRIMARY KEY (`house_id`, `player_id`, `world_id`)") then
+	end
+	-- Its own step: a retry after a failure here finds the houses key already converted.
+	if tableExists("house_guests") then
+		local hasWorldKey = primaryKeyHasWorld("house_guests")
+		if hasWorldKey == nil then
+			return false
+		end
+		if not hasWorldKey and not db.query("ALTER TABLE `house_guests` DROP PRIMARY KEY, ADD PRIMARY KEY (`house_id`, `player_id`, `world_id`)") then
 			logMigration("Failed to convert house_guests primary key to include world_id")
 			return false
 		end
@@ -205,16 +227,10 @@ function onUpdateDatabase()
 	-- Market statistics are rebuilt per world from that world's history; the key must
 	-- hold the world or the worlds overwrite each other's rows.
 	if tableExists("market_statistics") then
-		local resultId = db.storeQuery(
-			"SELECT COUNT(*) AS `count` FROM `information_schema`.`STATISTICS`"
-			.. " WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'market_statistics'"
-			.. " AND `INDEX_NAME` = 'PRIMARY' AND `COLUMN_NAME` = 'world_id'"
-		)
-		if not resultId then
+		local hasWorldKey = primaryKeyHasWorld("market_statistics")
+		if hasWorldKey == nil then
 			return false
 		end
-		local hasWorldKey = result.getNumber(resultId, "count") == 1
-		result.free(resultId)
 		if not hasWorldKey and not db.query("ALTER TABLE `market_statistics` DROP PRIMARY KEY, ADD PRIMARY KEY (`itemtype`, `world_id`, `sale`, `day`)") then
 			logMigration("Failed to add world_id to the market_statistics primary key")
 			return false
@@ -242,18 +258,6 @@ function onUpdateDatabase()
 		end
 	end
 
-	-- Existing installations use these single-column unique keys. They must be
-	-- replaced before equal character/guild names can exist in separate worlds.
-	if indexExists("players", "name") then
-		if not db.query("ALTER TABLE `players` DROP INDEX `name`") then return false end
-	end
-	if indexExists("guilds", "name") then
-		if not db.query("ALTER TABLE `guilds` DROP INDEX `name`") then return false end
-	end
-	if indexExists("account_viplist", "account_player_index") then
-		if not db.query("ALTER TABLE `account_viplist` DROP INDEX `account_player_index`") then return false end
-	end
-
 	local uniqueIndexes = {
 		{ "players", "players_name_world_unique", "UNIQUE KEY `players_name_world_unique` (`name`, `world_id`)" },
 		{ "guilds", "guilds_name_world_unique", "UNIQUE KEY `guilds_name_world_unique` (`name`, `world_id`)" },
@@ -263,6 +267,19 @@ function onUpdateDatabase()
 		if not ensureIndex(index[1], index[2], index[3]) then
 			return false
 		end
+	end
+
+	-- Existing installations use these single-column unique keys. They are dropped only
+	-- after the per-world keys above exist: account_player_index also backs the
+	-- account_id foreign key, and names must stay unique if a later step fails.
+	if indexExists("players", "name") then
+		if not db.query("ALTER TABLE `players` DROP INDEX `name`") then return false end
+	end
+	if indexExists("guilds", "name") then
+		if not db.query("ALTER TABLE `guilds` DROP INDEX `name`") then return false end
+	end
+	if indexExists("account_viplist", "account_player_index") then
+		if not db.query("ALTER TABLE `account_viplist` DROP INDEX `account_player_index`") then return false end
 	end
 
 	-- Do not add a FK to the MEMORY players_online table: MariaDB/MySQL do not support it.

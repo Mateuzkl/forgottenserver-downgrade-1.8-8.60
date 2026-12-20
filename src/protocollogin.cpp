@@ -722,8 +722,14 @@ void ProtocolLogin::getAstraCastList()
 	output->addByte(ASTRA_LOGIN_CAST_LIST_MARKER);
 	output->addByte(ASTRA_LOGIN_CAST_LIST_VERSION);
 	output->addString(getString(ConfigManager::SERVER_NAME));
-	output->add<uint32_t>(getIP(getString(ConfigManager::IP)));
-	output->add<uint16_t>(getInteger(ConfigManager::GAME_PORT));
+	// Spectators connect to the game port of this world, as in the classic cast list.
+	if (const auto* world = g_game.getCurrentWorld()) {
+		output->add<uint32_t>(getIP(world->ip));
+		output->add<uint16_t>(world->gamePort);
+	} else {
+		output->add<uint32_t>(getIP(getString(ConfigManager::IP)));
+		output->add<uint16_t>(getInteger(ConfigManager::GAME_PORT));
+	}
 	output->add<uint16_t>(static_cast<uint16_t>(entries.size()));
 	output->add<uint32_t>(totalViewers);
 

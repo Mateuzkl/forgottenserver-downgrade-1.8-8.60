@@ -84,7 +84,8 @@ function HousePurchase.loadPendingAuctions(callback)
 end
 
 local function hasPendingAuction(houseId)
-    local row = db.storeQuery("SELECT " .. auctionCondition .. " AS `pending` FROM `houses` WHERE `id` = " .. houseId .. MultiWorld.sqlFilter())
+    -- The aggregate returns one row even without a houses row, so nil means a failed query.
+    local row = db.storeQuery("SELECT COALESCE(MAX(" .. auctionCondition .. "), 0) AS `pending` FROM `houses` WHERE `id` = " .. houseId .. MultiWorld.sqlFilter())
     if not row then return nil end
     local pending = result.getDataInt(row, "pending") == 1
     result.free(row)

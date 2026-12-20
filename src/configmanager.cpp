@@ -388,6 +388,10 @@ bool ConfigManager::load()
 		}
 
 		integers[Integer::STATUS_PORT] = getGlobalInteger(L, "statusProtocolPort", 7171);
+		// The world is selected and its ports bound at startup; a reload must not change
+		// the SQL scope of the running world (an unscoped house save deletes every world's items).
+		booleans[Boolean::MULTI_WORLD_ENABLED] = getGlobalBoolean(L, "multiWorld", false);
+		booleans[Boolean::MULTI_WORLD_LOGIN_SERVER] = getGlobalBoolean(L, "multiWorldLoginServer", true);
 		integers[Integer::WORLD_ID] = std::clamp<int64_t>(getGlobalInteger(L, "worldId", 1), 1, std::numeric_limits<uint16_t>::max());
 		integers[Integer::WORLD_GAME_PORT] = std::clamp<int64_t>(getGlobalInteger(L, "worldGamePort", integers[Integer::GAME_PORT]), 1, std::numeric_limits<uint16_t>::max());
 		integers[Integer::WORLD_STATUS_PORT] = std::clamp<int64_t>(getGlobalInteger(L, "worldStatusPort", integers[Integer::STATUS_PORT]), 1, std::numeric_limits<uint16_t>::max());
@@ -427,8 +431,6 @@ bool ConfigManager::load()
 	booleans[Boolean::PREMIUM_TO_SEND_PRIVATE] = getGlobalBoolean(L, "premiumToSendPrivate", false);
 	booleans[Boolean::FORCE_MONSTERTYPE_LOAD] = getGlobalBoolean(L, "forceMonsterTypesOnLoad", true);
 	booleans[Boolean::DEFAULT_WORLD_LIGHT] = getGlobalBoolean(L, "defaultWorldLight", true);
-	booleans[Boolean::MULTI_WORLD_ENABLED] = getGlobalBoolean(L, "multiWorld", false);
-	booleans[Boolean::MULTI_WORLD_LOGIN_SERVER] = getGlobalBoolean(L, "multiWorldLoginServer", true);
 	booleans[Boolean::HOUSE_OWNED_BY_ACCOUNT] = getGlobalBoolean(L, "houseOwnedByAccount", false);
 	booleans[Boolean::CLEAN_PROTECTION_ZONES] = getGlobalBoolean(L, "cleanProtectionZones", false);
 	booleans[Boolean::HOUSE_DOOR_SHOW_PRICE] = getGlobalBoolean(L, "houseDoorShowPrice", true);

@@ -111,6 +111,17 @@ world 2 alone. Each check prints PASS or FAIL; the exit code is the result.
 tools/loadbot/multiworld_lab.sh ./tfs
 ```
 
-It needs `mysqld` and `mysql` on the PATH and the ports 7170-7172 and
-7271-7272 free. Everything it creates lives under `/tmp/mwlab-*` and is removed
-on exit.
+It needs MySQL or MariaDB (`mysqld`/`mysql` or `mariadbd`/`mariadb`) and the
+ports 7170-7172 and 7271-7272 free. Everything it creates lives under
+`/tmp/mwlab-*` and is removed on exit.
+
+`multiworld_upgrade_check.sh` checks the migration on an existing database: it
+loads an older `schema.sql` with a character, VIP entry, guild and a house with
+items, access list and guest, starts the server once and checks that the
+database reached the current version with all of it in world 1.
+
+```bash
+git show <older commit>:schema.sql > /tmp/old-schema.sql
+tools/loadbot/multiworld_upgrade_check.sh /tmp/old-schema.sql ./tfs false
+tools/loadbot/multiworld_upgrade_check.sh /tmp/old-schema.sql ./tfs true
+```

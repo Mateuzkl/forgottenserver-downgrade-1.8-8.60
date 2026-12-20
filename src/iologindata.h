@@ -131,7 +131,11 @@ public:
 	                         uint16_t worldId = 0);
 	static bool deletePlayer(uint32_t playerId, uint32_t accountId);
 	static std::vector<std::string> getPlayersByAccountId(uint32_t accountId);
-	static bool playerNameExists(const std::string& name);
+	// worldId 0: the world of this process.
+	static bool playerNameExists(const std::string& name, uint16_t worldId = 0);
+	// Characters of the account with this name in any world: (guid, world id).
+	static std::vector<std::pair<uint32_t, uint16_t>> getAccountCharactersByName(uint32_t accountId,
+	                                                                             std::string_view name);
 	static bool accountNameExists(const std::string& name);
 	// Resolves a login identifier (account name or email) to the stored account name.
 	static std::optional<std::string> resolveAccountNameByIdentifier(std::string_view identifier);

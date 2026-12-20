@@ -323,7 +323,7 @@ uint32_t IOLoginData::getAccountIdByPlayerId(uint32_t playerId)
 {
 	Database& db = Database::getInstance();
 
-	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `account_id` FROM `players` WHERE `id` = {:d}{:s}", playerId, worldFilter()));
+	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `account_id` FROM `players` WHERE `id` = {:d}", playerId));
 	if (!result) {
 		return 0;
 	}
@@ -2428,6 +2428,7 @@ bool IOLoginData::deletePlayer(uint32_t playerId, uint32_t accountId)
 	if (!db.executeQuery(fmt::format(
 	        "UPDATE `players` SET `deletion` = {:d} "
 	        "WHERE `id` = {:d} AND `account_id` = {:d} AND `deletion` = 0 AND `name` != 'Account Manager' "
+	        "AND NOT EXISTS (SELECT 1 FROM `players_online` WHERE `players_online`.`player_id` = `players`.`id`) "
 	        "AND NOT EXISTS (SELECT 1 FROM `character_auctions` "
 	        "WHERE `character_auctions`.`player_id` = `players`.`id` AND `character_auctions`.`status` = {:d})",
 	        static_cast<uint64_t>(time(nullptr) + 86400), playerId, accountId,
@@ -2466,11 +2467,30 @@ std::vector<std::string> IOLoginData::getPlayersByAccountId(uint32_t accountId)
 	return players;
 }
 
-bool IOLoginData::playerNameExists(const std::string& name)
+bool IOLoginData::playerNameExists(const std::string& name, uint16_t worldId)
 {
 	Database& db = Database::getInstance();
-	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `id` FROM `players` WHERE `name` = {:s}{:s}", db.escapeString(name), worldFilter()));
+	const std::string world = worldId != 0 && g_game.isMultiWorldEnabled()
+	                              ? fmt::format(" AND `world_id` = {:d}", worldId)
+	                              : worldFilter();
+	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `id` FROM `players` WHERE `name` = {:s}{:s}", db.escapeString(name), world));
 	return result != nullptr;
+}
+
+std::vector<std::pair<uint32_t, uint16_t>> IOLoginData::getAccountCharactersByName(uint32_t accountId,
+                                                                                   std::string_view name)
+{
+	std::vector<std::pair<uint32_t, uint16_t>> characters;
+	Database& db = Database::getInstance();
+	DBResult_ptr result = db.storeQuery(fmt::format(
+	    "SELECT `id`, `world_id` FROM `players` WHERE `account_id` = {:d} AND `name` = {:s}{:s} ORDER BY `world_id`",
+	    accountId, db.escapeString(name), g_game.isMultiWorldEnabled() ? "" : worldFilter()));
+	if (result) {
+		do {
+			characters.emplace_back(result->getNumber<uint32_t>("id"), result->getNumber<uint16_t>("world_id"));
+		} while (result->next());
+	}
+	return characters;
 }
 
 bool IOLoginData::accountNameExists(const std::string& name)

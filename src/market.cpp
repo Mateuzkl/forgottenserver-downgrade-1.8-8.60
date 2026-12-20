@@ -692,8 +692,12 @@ std::optional<bool> Market::settleOffer(Player* actor, uint32_t offerId, uint32_
 			if (state == 3 || db.getLastErrno() != 0) {
 				return false;
 			}
+			// The recipient belongs to the offer's world: another world's completed return
+			// with the same offer id must not count as this one.
 			auto prior = db.storeQuery(fmt::format(
-			    "SELECT `id`, `depot_id` FROM `market_delivery_pending` WHERE `event_key` = {}", db.escapeString(key)));
+			    "SELECT d.`id`, d.`depot_id` FROM `market_delivery_pending` AS d "
+			    "INNER JOIN `players` AS p ON p.`id` = d.`player_id` WHERE d.`event_key` = {}{}",
+			    db.escapeString(key), worldAnd("p")));
 			if (prior) {
 				destination = prior->getNumber<uint32_t>("depot_id");
 			}

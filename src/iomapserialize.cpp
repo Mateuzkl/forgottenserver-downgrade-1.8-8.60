@@ -587,6 +587,12 @@ bool IOMapSerialize::loadHouseInfo()
 
 	DBResult_ptr result = db.storeQuery("SELECT `id`, CAST(`type` as UNSIGNED) AS `type`, `owner`, `paid`, `warnings`, `is_protected` FROM `houses`" + houseWorldWhere());
 	if (!result) {
+		// A new database or a new world has no house rows until its first save, and a
+		// purchase locks the house row: write them now so the houses can be bought.
+		if (db.getLastErrno() == 0 && !g_game.map.houses.getHouses().empty()) {
+			LOG_INFO(">> No saved houses for this world; writing the map's houses.");
+			return saveHouseInfo();
+		}
 		return false;
 	}
 

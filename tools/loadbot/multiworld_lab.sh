@@ -25,12 +25,27 @@ check() { # name expected actual
     if [[ "$2" == "$3" ]]; then echo "PASS  $1"; else echo "FAIL  $1"; echo "      expected: $2"; echo "      actual:   $3"; fails=$((fails+1)); fi
 }
 
-mysqld --no-defaults --initialize-insecure --user="$(id -un)" --datadir="$fixture/data" >/dev/null 2>&1
-mysqld --no-defaults --user="$(id -un)" --datadir="$fixture/data" --socket="$socket" --skip-networking \
-    --secure-file-priv="$fixture" --mysqlx=OFF --pid-file="$fixture/server.pid" --log-error="$fixture/server.log" &
+# MariaDB and MySQL take different initialization and server options.
+if command -v mariadb-install-db >/dev/null && command -v mariadbd >/dev/null; then
+    mariadb-install-db --no-defaults --user="$(id -un)" --datadir="$fixture/data" \
+        --auth-root-authentication-method=normal > "$fixture/init.log" 2>&1 || { cat "$fixture/init.log"; exit 1; }
+    mariadbd --no-defaults --user="$(id -un)" --datadir="$fixture/data" --socket="$socket" --skip-networking \
+        --pid-file="$fixture/server.pid" --log-error="$fixture/server.log" &
+    client=$(command -v mariadb || command -v mysql)
+else
+    mysqld --no-defaults --initialize-insecure --user="$(id -un)" --datadir="$fixture/data" \
+        > "$fixture/init.log" 2>&1 || { cat "$fixture/init.log"; exit 1; }
+    mysqld --no-defaults --user="$(id -un)" --datadir="$fixture/data" --socket="$socket" --skip-networking \
+        --secure-file-priv="$fixture" --mysqlx=OFF --pid-file="$fixture/server.pid" --log-error="$fixture/server.log" &
+    client=$(command -v mysql)
+fi
 mpid=$!
-sql=(mysql --no-defaults --protocol=SOCKET --socket="$socket" --user=root)
-for ((i=0; i<300; i++)); do "${sql[@]}" -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.1; done
+sql=("$client" --no-defaults --protocol=SOCKET --socket="$socket" --user=root)
+for ((i=0; i<300; i++)); do
+    "${sql[@]}" -e 'SELECT 1' >/dev/null 2>&1 && break
+    kill -0 "$mpid" 2>/dev/null || { echo "database did not start:"; cat "$fixture/server.log"; exit 1; }
+    sleep 0.1
+done
 "${sql[@]}" -e "CREATE DATABASE mwlab"
 "${sql[@]}" mwlab < "$src/schema.sql" || { echo "schema import failed"; exit 1; }
 q() { "${sql[@]}" -N -B mwlab -e "$1"; }
@@ -98,6 +113,7 @@ check "world 2 banner shows its own ports" "1" "$(grep -c 'Ports *- / 7272' "$ru
 check "world 2 listens on 7272/7271 and not on 7171" "7271 7272" "$(ss -ltnp | grep "pid=$p2," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
 check "world 1 listens on admin 7170 and 7171/7172" "7170 7171 7172" "$(ss -ltnp | grep "pid=$p1," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
 
+check "world 2 wrote its house rows at startup" "1" "$(q "SELECT COUNT(*) > 0 FROM houses WHERE world_id = 2")"
 check "world 2 statistics count only its own sales" "1 900 900" "$(q "SELECT transactions, highest_price, lowest_price FROM market_statistics WHERE world_id = 2 AND itemtype = 2160" | tr '\t' ' ')"
 check "world 1 statistics survive a world 2 refresh" "7 555" "$(q "SELECT transactions, highest_price FROM market_statistics WHERE world_id = 1 AND itemtype = 2160" | tr '\t' ' ')"
 
@@ -123,7 +139,8 @@ echo "== house data stays per world =="
 # House 1 of world 2: owner, an access list and an item row (position 0,0,0 is skipped
 # on load). World 1 saving its own house 1 must not touch any of them.
 hid=1
-q "INSERT INTO houses (id, world_id, owner, name, town_id) VALUES ($hid, 2, (SELECT id FROM players WHERE name = 'Nexa Knight'), 'Nexa House', 1)"
+q "INSERT INTO houses (id, world_id, owner, name, town_id) VALUES ($hid, 2, (SELECT id FROM players WHERE name = 'Nexa Knight'), 'Nexa House', 1)
+   ON DUPLICATE KEY UPDATE owner = VALUES(owner), name = VALUES(name)"
 q "INSERT INTO tile_store (house_id, world_id, data) VALUES ($hid, 2, UNHEX('000000000000000000'))"
 q "INSERT INTO house_lists (house_id, world_id, listid, list) VALUES ($hid, 2, 256, 'Nexa Knight')"
 kill -TERM "$p1"; wait "$p1"; p1=

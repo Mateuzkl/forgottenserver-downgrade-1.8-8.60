@@ -16,7 +16,8 @@ public:
 	static bool isMarketSchemaReady();
 
 	static bool optimizeTables();
-	static void updateDatabase();
+	// False when a migration failed: the database is left at the last completed version.
+	static bool updateDatabase();
 
 	static bool getDatabaseConfig(std::string_view config, int32_t& value);
 	static void registerDatabaseConfig(std::string_view config, int32_t value);

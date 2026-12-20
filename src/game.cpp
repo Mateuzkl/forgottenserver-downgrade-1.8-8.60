@@ -949,15 +949,8 @@ GameState_t Game::getGameState() const { return gameState.load(std::memory_order
 
 void Game::setWorldType(WorldType_t type) { worldType = type; }
 
-WorldType_t Game::getWorldType() const
-{
-	if (isMultiWorldEnabled()) {
-		if (const auto* world = worlds.getCurrentWorld()) {
-			return world->type;
-		}
-	}
-	return worldType;
-}
+// Startup sets the type from the selected world's row; Game.setWorldType can change it later.
+WorldType_t Game::getWorldType() const { return worldType; }
 
 const WorldInfo* Game::getCurrentWorld() const
 {

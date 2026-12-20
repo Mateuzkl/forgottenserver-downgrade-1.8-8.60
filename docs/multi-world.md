@@ -11,7 +11,10 @@ scoped to a world. Character and guild names are unique per world, so the same
 name can exist once in every world.
 
 The database migration (71) is global and runs once, on the first start of any
-process after the update.
+process after the update. Back up the database first, and start that first
+process alone: two processes migrating at once can make one of them fail. A
+process whose migration fails stops with the error instead of running on a
+partly migrated database; fix the cause and start it again.
 
 ## World 1
 
@@ -93,6 +96,17 @@ without the login service).
   characters.
 - Stopping world 1 stops the login service; characters already logged in on
   other worlds keep playing.
+- `multiWorld`, `multiWorldLoginServer` and `worldId` are read only at startup;
+  `/reload config` does not change them.
+- A world without house rows (a new world) writes the rows of its map's houses
+  at startup, so its houses can be bought right away.
+
+## Limitations
+
+- Casts are listed per world: the cast list of the login service (world 1)
+  shows only world 1's casts.
+- The Account Manager lists every world when it creates a character, and asks
+  for the world when an account has the same character name in more than one.
 
 ## Web client (AstraClient)
 

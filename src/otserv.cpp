@@ -477,7 +477,11 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	runtimeState.databaseTasksStarted = true;
 	startupProgress().update(3, 5, "database worker started");
 
-	DatabaseManager::updateDatabase();
+	if (!DatabaseManager::updateDatabase()) {
+		startupErrorMessage("A database migration failed (see the error above). Fix it and restart; "
+		                    "the server does not run on a partly migrated database.");
+		return false;
+	}
 	if (!DatabaseManager::isMarketSchemaReady()) {
 		startupErrorMessage(
 		    "The Market database schema is incomplete. Deploy data/migrations/68.lua and 69.lua and restart. "
