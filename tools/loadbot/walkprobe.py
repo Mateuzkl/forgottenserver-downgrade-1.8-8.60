@@ -131,7 +131,9 @@ class Probe:
         while self.pos is None:
             data = self.decrypt(await self.read_raw(reader))
             if data[:1] == b"\x14":
-                raise SystemExit("login refused: " + data[3:3 + data[1]].decode("latin1", "replace"))
+                # 0x14 carries the reason as a u16-length string
+                size = struct.unpack_from("<H", data, 1)[0] if len(data) >= 3 else 0
+                raise SystemExit("login refused: " + data[3:3 + size].decode("latin1", "replace"))
             # the login message (8 bytes) is followed by the map description of the player
             if data[:1] == b"\x0A" and data[8:9] == b"\x64":
                 self.pos = struct.unpack("<HHB", data[9:14])
