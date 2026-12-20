@@ -90,10 +90,6 @@ bool ScriptingManager::loadScriptSystems()
 		LOG_WARN("[Warning - ScriptingManager::loadScriptSystems] Can not load " "data/lib/lib.lua");
 	}
 
-	if (g_luaEnvironment.loadFile("data/anti_advertising.lua") == -1) {
-		LOG_WARN("[Warning - ScriptingManager::loadScriptSystems] Can not load " "data/anti_advertising.lua");
-	}
-
 #if defined(LUAJIT_VERSION)
 	LOG_INFO(fmt::format(">> Using {}", LUAJIT_VERSION));
 #else
