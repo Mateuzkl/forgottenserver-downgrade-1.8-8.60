@@ -5274,7 +5274,18 @@ const luaL_Reg LuaScriptInterface::luaDatabaseTable[] = {
 
 int LuaScriptInterface::luaDatabaseExecute(lua_State* L)
 {
-	Lua::pushBoolean(L, Database::getInstance().executeQuery(Lua::getString(L, -1)));
+	// db.query(query): true, false, or false, "indeterminate" when the connection dropped
+	// during a write that may have been applied.
+	Database& db = Database::getInstance();
+	if (db.executeQuery(Lua::getString(L, -1))) {
+		Lua::pushBoolean(L, true);
+		return 1;
+	}
+	Lua::pushBoolean(L, false);
+	if (db.lastFailureIndeterminate()) {
+		Lua::pushString(L, "indeterminate");
+		return 2;
+	}
 	return 1;
 }
 

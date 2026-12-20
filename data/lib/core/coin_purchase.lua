@@ -65,13 +65,19 @@ function CoinPurchase.pay(player, cost, deliver, label)
 	return false, err .. " The refund failed. Contact the staff to get your Tibia Coins back."
 end
 
--- Runs an idempotent write and, when it reports a failure, checks whether it was applied
--- anyway (the acknowledgement may have been lost). countQuery must return one row with a
--- column `n`, greater than 0 when the write is in place.
+-- Runs an idempotent write. A plain failure means it was not applied. A failure with an
+-- unknown outcome (the connection dropped: db.query returns false, "indeterminate") is
+-- checked by reading the row back: a row in place proves the write applied, but a missing
+-- row proves nothing, since the original write may still commit after the read. countQuery
+-- must return one row with a column `n`, greater than 0 when the write is in place.
 -- Returns true (applied), false (not applied) or false, "indeterminate" (unknown).
 function CoinPurchase.confirmedWrite(query, countQuery)
-	if db.query(query) then
+	local ok, outcome = db.query(query)
+	if ok then
 		return true
+	end
+	if outcome ~= "indeterminate" then
+		return false
 	end
 	local resultId = db.storeQuery(countQuery)
 	if not resultId then
@@ -79,5 +85,8 @@ function CoinPurchase.confirmedWrite(query, countQuery)
 	end
 	local applied = result.getNumber(resultId, "n") > 0
 	result.free(resultId)
-	return applied
+	if applied then
+		return true
+	end
+	return false, "indeterminate"
 end

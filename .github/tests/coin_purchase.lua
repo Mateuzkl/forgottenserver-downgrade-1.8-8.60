@@ -101,39 +101,74 @@ ok, msg = CoinPurchase.pay(p, 30, function() return false, "Write failed.", "ind
 check("a confirmed payment with an unconfirmed delivery is not refunded", not ok and p.credits == 0
 	and #logged == 1 and msg:find("delivery could not be confirmed", 1, true) ~= nil)
 
--- confirmedWrite: the write reports a failure, the row tells what happened.
-local function stubDb(writeOk, count)
-	db = { query = function() return writeOk end, storeQuery = function()
-		if count == nil then return false end
-		return 1
-	end }
+-- confirmedWrite. writeResult: true | false | "indeterminate"; count: rows the read-back
+-- sees (nil: the read-back fails too).
+local function stubDb(writeResult, count)
+	db = {
+		query = function()
+			if writeResult == "indeterminate" then return false, "indeterminate" end
+			return writeResult
+		end,
+		storeQuery = function()
+			if count == nil then return false end
+			return 1
+		end,
+	}
 	result = { getNumber = function() return count end, free = function() end }
 end
 
 stubDb(true, 0)
 check("a confirmed write is applied", CoinPurchase.confirmedWrite("w", "c") == true)
-stubDb(false, 1)
-check("a write that lost its acknowledgement but is in place counts as applied",
-	CoinPurchase.confirmedWrite("w", "c") == true)
 stubDb(false, 0)
 local applied, outcome = CoinPurchase.confirmedWrite("w", "c")
-check("a write that is not in place is a known failure", applied == false and outcome == nil)
-stubDb(false, nil)
+check("a plain write failure is a known failure", applied == false and outcome == nil)
+stubDb("indeterminate", 1)
+check("a write that lost its acknowledgement but is in place counts as applied",
+	CoinPurchase.confirmedWrite("w", "c") == true)
+stubDb("indeterminate", 0)
 applied, outcome = CoinPurchase.confirmedWrite("w", "c")
-check("a write whose check fails too is indeterminate", applied == false and outcome == "indeterminate")
+check("a missing row after an unknown write is indeterminate (the write may still commit)",
+	applied == false and outcome == "indeterminate")
+stubDb("indeterminate", nil)
+applied, outcome = CoinPurchase.confirmedWrite("w", "c")
+check("an unknown write whose read-back fails is indeterminate", applied == false and outcome == "indeterminate")
 
--- The Prey slot delivery through both: a slot write that succeeds but loses its
--- acknowledgement is delivered, and the payment is not refunded.
-stubDb(false, 1)
-logged = {}
-p = newPlayer(true, true)
-ok = CoinPurchase.pay(p, 30, function()
+local function slotDelivery()
 	local saved, how = CoinPurchase.confirmedWrite("w", "c")
 	if not saved then return false, "Write failed.", how end
 	return true
-end, "test")
+end
+
+-- The Prey slot write that committed but lost its acknowledgement: delivered, no refund.
+stubDb("indeterminate", 1)
+logged = {}
+p = newPlayer(true, true)
+ok = CoinPurchase.pay(p, 30, slotDelivery, "test")
 check("a slot write that lost its acknowledgement is delivered without a refund", ok and p.credits == 0
 	and p.balance == 70)
+
+-- The slot write still running when the read-back looks (it commits later): no refund.
+local committedLater = false
+db = {
+	query = function() return false, "indeterminate" end,
+	storeQuery = function() return 1 end,
+}
+result = {
+	getNumber = function() return 0 end, -- the read-back runs before the write commits
+	free = function() committedLater = true end, -- ... and the write commits afterwards
+}
+logged = {}
+p = newPlayer(true, true)
+ok, msg = CoinPurchase.pay(p, 30, slotDelivery, "test")
+check("a slot write that commits after the read-back is never refunded", not ok and committedLater
+	and p.credits == 0 and p.balance == 70 and #logged == 1 and msg:find("could not be confirmed", 1, true) ~= nil)
+
+-- A plain slot write failure after a confirmed payment is refunded.
+stubDb(false, 0)
+logged = {}
+p = newPlayer(true, true)
+ok = CoinPurchase.pay(p, 30, slotDelivery, "test")
+check("a plain slot write failure is refunded", not ok and p.credits == 1 and p.balance == 100)
 
 if failures > 0 then
 	print(failures .. " failure(s)")
