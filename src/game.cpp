@@ -941,6 +941,9 @@ void Game::start(const std::shared_ptr<ServiceManager>& manager)
 	}
 	g_scheduler.addEvent(createSchedulerTask(EVENT_CREATURE_THINK_INTERVAL, [this]() { checkCreatures(0); }));
 	g_scheduler.addEvent(createSchedulerTask(1000, [this]() { checkSereneStatus(); }));
+	if (isMultiWorldEnabled()) {
+		g_scheduler.addEvent(createSchedulerTask(GameWorlds::WORLD_CLAIM_REFRESH_MS, [this]() { refreshWorldClaim(); }));
+	}
 	CharacterBazaar::finalizeExpiredAuctions();
 	CharacterBazaar::scheduleFinalization();
 }
@@ -9220,6 +9223,15 @@ int64_t shutdownWatchdogNowMs() noexcept
 int64_t shutdownWatchdogLastBeatMs() noexcept { return g_shutdownHeartbeatMs.load(std::memory_order_relaxed); }
 void shutdownWatchdogBeat() noexcept { g_shutdownHeartbeatMs.store(shutdownWatchdogNowMs(), std::memory_order_relaxed); }
 
+void Game::refreshWorldClaim()
+{
+	if (gameState == GAME_STATE_SHUTDOWN) {
+		return;
+	}
+	worlds.refreshCurrentWorldClaim();
+	g_scheduler.addEvent(createSchedulerTask(GameWorlds::WORLD_CLAIM_REFRESH_MS, [this]() { refreshWorldClaim(); }));
+}
+
 void Game::shutdown()
 {
 	LOG_INFO(">> Shutting down...");
@@ -9330,6 +9342,9 @@ void Game::shutdown()
 	OutputMessagePool::drainPool();
 
 	LOG_INFO(">> Shutdown complete.");
+
+	// Let the next process of this world start at once.
+	worlds.releaseCurrentWorldClaim();
 }
 
 void Game::cleanup()
@@ -10381,12 +10396,16 @@ bool Game::reload(ReloadTypes_t reloadType)
 	return true;
 }
 
+uint16_t Game::storageWorldId() const { return isMultiWorldEnabled() ? getCurrentWorldId() : 1; }
+
 void Game::loadGameStorageValues()
 {
 	Database& db = Database::getInstance();
 
 	DBResult_ptr result;
-	if ((result = db.storeQuery("SELECT `key`, `value` FROM `game_storage`"))) {
+	// Global storages belong to one world (world 1 when multi-world is off).
+	if ((result = db.storeQuery(fmt::format("SELECT `key`, `value` FROM `game_storage` WHERE `world_id` = {:d}",
+	                                        storageWorldId())))) {
 		do {
 			g_game.setStorageValue(result->getNumber<uint32_t>("key"), result->getNumber<int32_t>("value"));
 		} while (result->next());
@@ -10402,13 +10421,15 @@ bool Game::saveGameStorageValues() const
 		return false;
 	}
 
-	if (!db.executeQuery("DELETE FROM `game_storage`")) {
+	// Only this world's rows: the other worlds keep their own global storages.
+	const uint16_t worldId = storageWorldId();
+	if (!db.executeQuery(fmt::format("DELETE FROM `game_storage` WHERE `world_id` = {:d}", worldId))) {
 		return false;
 	}
 
-	DBInsert gameStorageQuery("INSERT INTO `game_storage` (`key`, `value`) VALUES");
+	DBInsert gameStorageQuery("INSERT INTO `game_storage` (`key`, `value`, `world_id`) VALUES");
 	for (const auto& [key, value] : g_game.storageMap) {
-		if (!gameStorageQuery.addRow(fmt::format("{:d}, {:d}", key, value))) {
+		if (!gameStorageQuery.addRow(fmt::format("{:d}, {:d}, {:d}", key, value, worldId))) {
 			return false;
 		}
 	}

@@ -42,12 +42,26 @@ public:
 	void setCurrentWorld(uint16_t id) { currentWorldId = id; }
 	uint16_t getCurrentWorldId() const { return currentWorldId; }
 
+	// One process per world: the running process keeps a heartbeat row
+	// (`world_lock_<id>` in server_config). claimCurrentWorld refuses to start while
+	// another live process holds it; a dead process on the same host is taken over.
+	bool claimCurrentWorld(std::string& error);
+	void refreshCurrentWorldClaim();
+	void releaseCurrentWorldClaim();
+	static constexpr uint32_t WORLD_CLAIM_REFRESH_MS = 30 * 1000;
+	static constexpr int64_t WORLD_CLAIM_STALE_SECONDS = 90;
+
+	// Every world has its own Account Manager row (account 1). A world other than 1
+	// copies world 1's row into its own world on startup.
+	bool ensureAccountManager(uint16_t worldId) const;
+
 	static WorldType_t parseWorldType(std::string_view type);
 	static const char* getWorldTypeName(WorldType_t type);
 
 private:
 	std::vector<WorldInfo> worlds;
 	uint16_t currentWorldId = 1;
+	std::string claimOwner; // "host|pid", set once claimed
 };
 
 #endif // FS_WORLD_H

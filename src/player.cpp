@@ -9176,9 +9176,9 @@ void Player::handleNamelockManager(const std::string& text, std::ostringstream& 
 
 bool Player::accountManagerNeedsWorldStep() const
 {
-	// Only prompt for a world when multi-world is enabled and there is an actual
-	// choice to make. With a single world the legacy flow (current world) is kept.
-	return g_game.isMultiWorldEnabled() && g_game.getWorlds().getWorlds().size() > 1;
+	// Every world serves its own Account Manager, which creates and manages the
+	// characters of its world only: there is no world to choose.
+	return false;
 }
 
 std::string Player::accountManagerWorldPrompt(std::string_view question) const

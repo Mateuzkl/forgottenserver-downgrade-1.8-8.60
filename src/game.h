@@ -842,6 +842,8 @@ private:
 	bool saveGlobalEventsInProgress = false;
 	WorldType_t worldType = WORLD_TYPE_PVP;
 	GameWorlds worlds;
+	void refreshWorldClaim();
+	uint16_t storageWorldId() const;
 
 	// Atomic counters for thread-safe reads from protocol/status threads
 	std::atomic<size_t> playersOnline{0};

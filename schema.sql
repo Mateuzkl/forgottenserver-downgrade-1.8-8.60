@@ -200,7 +200,8 @@ CREATE TABLE IF NOT EXISTS `account_viplist` (
 CREATE TABLE IF NOT EXISTS `game_storage` (
   `key` int UNSIGNED NOT NULL DEFAULT '0',
   `value` int NOT NULL DEFAULT '0',
-  PRIMARY KEY (`key`)
+  `world_id` smallint unsigned NOT NULL DEFAULT 1,
+  PRIMARY KEY (`key`, `world_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3;
 
 CREATE TABLE IF NOT EXISTS `guilds` (

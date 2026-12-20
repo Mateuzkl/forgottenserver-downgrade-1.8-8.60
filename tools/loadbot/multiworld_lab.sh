@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Two-world lab: one disposable MariaDB/MySQL, two TFS processes that share it.
-#   world 1 "Astra Server"  login 7171, game 7172 (login server)
-#   world 2 "NexaServer 2"  game 7272, status 7271 (no login port)
+#   world 1 "Astra Server"  login/status 7171, game 7172, admin 7170 (login server)
+#   world 2 "NexaServer 2"  game 7272, status 7271, admin 7270 (no login port)
+# It checks the character list, game logins per world, one Account Manager per world,
+# that two worlds never see each other's players at the same position, the world lock,
+# per-world house data and world 2 running alone.
 # For a local machine you own: it starts and stops its own database and servers.
 # usage: tools/loadbot/multiworld_lab.sh [tfs binary, default ./tfs]
 set -uo pipefail
@@ -12,13 +15,15 @@ bin=$(realpath "${1:-$src/tfs}")
 fixture=$(mktemp -d /tmp/mwlab-mysql.XXXXXXXX)
 run1=$(mktemp -d /tmp/mwlab-w1.XXXXXXXX)
 run2=$(mktemp -d /tmp/mwlab-w2.XXXXXXXX)
-socket="$fixture/mysql.sock"; mpid=; p1=; p2=
+run3=$(mktemp -d /tmp/mwlab-w3.XXXXXXXX)
+socket="$fixture/mysql.sock"; mpid=; p1=; p2=; hold=
 fails=0
 cleanup() {
+    [[ -n "$hold" ]] && kill "$hold" 2>/dev/null && wait "$hold" 2>/dev/null
     [[ -n "$p2" ]] && kill -TERM "$p2" 2>/dev/null && wait "$p2" 2>/dev/null
     [[ -n "$p1" ]] && kill -TERM "$p1" 2>/dev/null && wait "$p1" 2>/dev/null
     [[ -n "$mpid" ]] && kill "$mpid" 2>/dev/null && wait "$mpid" 2>/dev/null
-    for d in "$fixture" "$run1" "$run2"; do [[ "$d" =~ ^/tmp/mwlab-[a-z0-9]+\.[[:alnum:]]{8}$ ]] && rm -rf -- "$d"; done
+    for d in "$fixture" "$run1" "$run2" "$run3"; do [[ "$d" =~ ^/tmp/mwlab-[a-z0-9]+\.[[:alnum:]]{8}$ ]] && rm -rf -- "$d"; done
 }
 trap cleanup EXIT
 check() { # name expected actual
@@ -80,7 +85,7 @@ mkconf "$run1" 1 true "Astra Server" 7170
 (cd "$run1" && exec ./tfs > server.log 2>&1) & p1=$!
 wait_online "$run1/server.log" "$p1" || exit 1
 check "world 1 row filled from config.lua" "Astra Server 127.0.0.1 7172" "$(q "SELECT name, ip, port FROM worlds WHERE id = 1" | tr '\t' ' ')"
-check "db_version after migrations" "72" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
+check "db_version after migrations" "73" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
 check "no duplicate house foreign keys" "1 1 1" "$(q "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME IN ('fk_house_lists_house_world') UNION ALL SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'house_guests' AND REFERENCED_TABLE_NAME = 'houses' UNION ALL SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'tile_store' AND REFERENCED_TABLE_NAME = 'houses'" | tr '\n' ' ' | sed 's/ $//')"
 
 echo "== world 2 row, accounts and characters =="
@@ -106,11 +111,11 @@ q "INSERT INTO market_statistics (itemtype, world_id, sale, day, transactions, t
    VALUES (2160, 1, 1, FLOOR($now / 86400) * 86400, 7, 3885, 555, 555)"
 
 echo "== world 2 =="
-mkconf "$run2" 2 false "NexaServer 2" 0
+mkconf "$run2" 2 false "NexaServer 2" 7270
 (cd "$run2" && exec ./tfs > server.log 2>&1) & p2=$!
 wait_online "$run2/server.log" "$p2" || exit 1
 check "world 2 banner shows its own ports" "1" "$(grep -c 'Ports *- / 7272' "$run2/server.log")"
-check "world 2 listens on 7272/7271 and not on 7171" "7271 7272" "$(ss -ltnp | grep "pid=$p2," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
+check "world 2 listens on 7270/7271/7272 and not on 7171" "7270 7271 7272" "$(ss -ltnp | grep "pid=$p2," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
 check "world 1 listens on admin 7170 and 7171/7172" "7170 7171 7172" "$(ss -ltnp | grep "pid=$p1," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
 
 check "world 2 wrote its house rows at startup" "1" "$(q "SELECT COUNT(*) > 0 FROM houses WHERE world_id = 2")"
@@ -122,7 +127,7 @@ echo "== character list from the login server (7171) =="
 list=$(probe charlist --port 7171)
 echo "$list" | python3 -c 'import json,sys; [print("      ", c) for c in json.load(sys.stdin)]'
 check "character list carries the world of each character" \
-  '[["Account Manager", "Astra Server", 7172], ["Astra Knight", "Astra Server", 7172], ["Twin Name", "Astra Server", 7172], ["Nexa Knight", "NexaServer 2", 7272], ["Twin Name", "NexaServer 2", 7272]]' \
+  '[["Account Manager", "Astra Server", 7172], ["Account Manager", "NexaServer 2", 7272], ["Astra Knight", "Astra Server", 7172], ["Twin Name", "Astra Server", 7172], ["Nexa Knight", "NexaServer 2", 7272], ["Twin Name", "NexaServer 2", 7272]]' \
   "$(echo "$list" | python3 -c 'import json,sys; print(json.dumps([[c["name"], c["world"], c["port"]] for c in json.load(sys.stdin)]))')"
 
 echo "== game logins =="
@@ -135,6 +140,43 @@ check "Twin Name on world 2" "OK" "$(probe game --port 7272 --character 'Twin Na
 sleep 2
 check "only the world 2 Twin Name logged in" "1:0 2:1" "$(q "SELECT world_id, lastlogin > 0 FROM players WHERE name = 'Twin Name' ORDER BY world_id" | tr '\t' ':' | tr '\n' ' ' | sed 's/ $//')"
 
+echo "== one Account Manager per world =="
+check "each world has its own Account Manager row" "1 2" "$(q "SELECT world_id FROM players WHERE account_id = 1 AND name = 'Account Manager' ORDER BY world_id" | tr '\n' ' ' | sed 's/ $//')"
+create="character|%s|yes|male|yes|knight|yes"
+r=$(probe game --port 7272 --character 'Account Manager' --say "$(printf "$create" 'Nexa Made')" --hold 1)
+echo "$r" | sed -n 's/^HEARD: /      heard: /p' | cut -c1-300
+check "Account Manager of world 2 logs in on world 2" "OK" "$(echo "$r" | head -1)"
+check "a character made by the Account Manager of world 2 is in world 2" "2" "$(q "SELECT world_id FROM players WHERE name = 'Nexa Made'")"
+r=$(probe game --port 7172 --character 'Account Manager' --say "$(printf "$create" 'Astra Made')" --hold 1)
+check "a character made by the Account Manager of world 1 is in world 1" "1" "$(q "SELECT world_id FROM players WHERE name = 'Astra Made'")"
+check "Nexa Made logs in on world 2" "OK" "$(probe game --port 7272 --character 'Nexa Made')"
+r=$(probe game --port 7172 --character 'Nexa Made'); check "Nexa Made refused on world 1" "REFUSED" "${r%%:*}"
+probe game --port 7272 --character 'Account Manager' --say "delete|Astra Made|yes" --hold 1 > /dev/null
+check "the Account Manager of world 2 cannot delete a world 1 character" "0" "$(q "SELECT deletion FROM players WHERE name = 'Astra Made'")"
+
+echo "== the worlds do not see each other at the same position =="
+# Astra Knight stands on world 1 where the Account Manager appears. The Account Manager
+# of world 2 and Nexa Knight (world 2, same position) must not see it; the Account Manager
+# of world 1 (the control) must.
+q "UPDATE players p JOIN (SELECT posx, posy, posz FROM players WHERE account_id = 1 AND name = 'Account Manager' AND world_id = 1) am
+   SET p.posx = am.posx, p.posy = am.posy, p.posz = am.posz WHERE p.name IN ('Astra Knight', 'Nexa Knight')"
+probe game --port 7172 --character 'Astra Knight' --hold 25 > "$run1/hold.log" 2>&1 & hold=$!
+sleep 3
+check "Astra Knight is online on world 1" "1" "$(q "SELECT COUNT(*) FROM players_online o JOIN players p ON p.id = o.player_id WHERE p.name = 'Astra Knight' AND o.world_id = 1")"
+r=$(probe game --port 7172 --character 'Account Manager' --look 'Astra Knight' --hold 2)
+check "control: the Account Manager of world 1 sees Astra Knight" "SEEN: Astra Knight" "$(echo "$r" | grep '^SEEN')"
+r=$(probe game --port 7272 --character 'Account Manager' --look 'Astra Knight' --hold 2)
+check "the Account Manager of world 2 does not see Astra Knight" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
+r=$(probe game --port 7272 --character 'Nexa Knight' --look 'Astra Knight' --hold 2)
+check "Nexa Knight (world 2, same position) does not see Astra Knight" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
+wait "$hold"; hold=
+
+echo "== one process per world =="
+check "world 1 and world 2 hold their locks" "2" "$(q "SELECT COUNT(*) FROM server_config WHERE config IN ('world_lock_1', 'world_lock_2')")"
+mkconf "$run3" 2 false "NexaServer 2" 0
+(cd "$run3" && timeout 120 ./tfs > server.log 2>&1); rc=$?
+check "a second process for world 2 refuses to start" "1 1" "$(( rc != 0 )) $(grep -c 'world 2 is already running' "$run3/server.log")"
+
 echo "== house data stays per world =="
 # House 1 of world 2: owner, an access list and an item row (position 0,0,0 is skipped
 # on load). World 1 saving its own house 1 must not touch any of them.
@@ -144,6 +186,7 @@ q "INSERT INTO houses (id, world_id, owner, name, town_id) VALUES ($hid, 2, (SEL
 q "INSERT INTO tile_store (house_id, world_id, data) VALUES ($hid, 2, UNHEX('000000000000000000'))"
 q "INSERT INTO house_lists (house_id, world_id, listid, list) VALUES ($hid, 2, 256, 'Nexa Knight')"
 kill -TERM "$p1"; wait "$p1"; p1=
+check "world 1 released its lock on shutdown" "0" "$(q "SELECT COUNT(*) FROM server_config WHERE config = 'world_lock_1'")"
 check "world 1 saved its houses on shutdown" "1" "$(q "SELECT COUNT(*) > 0 FROM houses WHERE world_id = 1")"
 check "world 2 house row untouched" "Nexa House" "$(q "SELECT name FROM houses WHERE world_id = 2 AND id = $hid AND owner > 0")"
 check "world 2 house items survive a world 1 save" "1" "$(q "SELECT COUNT(*) FROM tile_store WHERE world_id = 2 AND house_id = $hid")"
@@ -152,6 +195,17 @@ check "world 2 house lists survive a world 1 save" "1" "$(q "SELECT COUNT(*) FRO
 echo "== world 2 alone (world 1 down) =="
 check "world 2 still serves its character" "OK" "$(probe game --port 7272 --character 'Nexa Knight')"
 r=$(probe charlist --port 7171 2>&1 | tail -1); check "no login service without world 1" "1" "$(echo "$r" | grep -c 'ConnectionRefusedError')"
+
+echo "== world 2 stops, world 1 starts again on its own =="
+# Each world saves its global storages by rewriting its own rows: a world 2 shutdown
+# must leave world 1's global storages alone.
+q "INSERT INTO game_storage (\`key\`, value, world_id) VALUES (91001, 777, 1)"
+kill -TERM "$p2"; wait "$p2"; p2=
+check "world 1 global storage survives a world 2 save" "777" "$(q "SELECT value FROM game_storage WHERE \`key\` = 91001 AND world_id = 1")"
+check "world 2 released its lock on shutdown" "0" "$(q "SELECT COUNT(*) FROM server_config WHERE config = 'world_lock_2'")"
+(cd "$run1" && exec ./tfs > server2.log 2>&1) & p1=$!
+wait_online "$run1/server2.log" "$p1" || exit 1
+check "world 1 restarts alone and serves its character" "OK" "$(probe game --port 7172 --character 'Astra Knight')"
 
 grep -iE "error|warn" "$run1/server.log" "$run2/server.log" | grep -viE "warning - |0 errors" | head -20 | sed 's/^/LOG /'
 echo "fails=$fails"

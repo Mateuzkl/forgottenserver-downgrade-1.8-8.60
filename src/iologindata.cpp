@@ -2506,7 +2506,7 @@ std::vector<std::pair<uint32_t, uint16_t>> IOLoginData::getAccountCharactersByNa
 	Database& db = Database::getInstance();
 	DBResult_ptr result = db.storeQuery(fmt::format(
 	    "SELECT `id`, `world_id` FROM `players` WHERE `account_id` = {:d} AND `name` = {:s}{:s} ORDER BY `world_id`",
-	    accountId, db.escapeString(name), g_game.isMultiWorldEnabled() ? "" : worldFilter()));
+	    accountId, db.escapeString(name), worldFilter()));
 	if (result) {
 		do {
 			characters.emplace_back(result->getNumber<uint32_t>("id"), result->getNumber<uint16_t>("world_id"));

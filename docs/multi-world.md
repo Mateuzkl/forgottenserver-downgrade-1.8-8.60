@@ -3,14 +3,18 @@
 Multi-world is disabled by default. With `multiWorld = false`, the server keeps
 the legacy single-world login packet, ports, configuration and SQL paths.
 
-When enabled, several server processes share one database and each process
-selects one row from `worlds` through `worldId`. Accounts remain global while
+When enabled, several independent server processes share one database and each
+process selects one row from `worlds` through `worldId`. Every process has its own
+map, creatures, NPCs, players, scripts, events, dispatcher and saves: two worlds
+never see each other, even at the same position. Only the login service is shared
+(world 1 by default), and it sends each character with the address and game port
+of its own world, so the game session always goes to that world's process. Accounts remain global while
 characters, VIP entries, houses (with their items and access lists), guilds and
 guild wars, market offers/history/statistics, deaths, casts and highscores are
 scoped to a world. Character and guild names are unique per world, so the same
 name can exist once in every world.
 
-The database migration (71) is global and runs once, on the first start of any
+The database migrations (71 and 72) are global and runs once, on the first start of any
 process after the update. Back up the database first, and start that first
 process alone: two processes migrating at once can make one of them fail. A
 process whose migration fails stops with the error instead of running on a
@@ -27,34 +31,56 @@ houses and guilds have a world. The first start with `multiWorld = true` and
 `worldIp` must be the address players connect to (the public IP of the VPS),
 because the character list sends it to the client.
 
-## Add a second world
+## Add a world (2, 3, 4, ...)
 
-Insert the world row (the process of an absent world refuses to start):
+No code change is needed. For world N:
 
-```sql
-INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation)
-VALUES (2, 'NexaServer 2', 'pvp', 'Welcome to NexaServer 2', 'South America', '203.0.113.10', 7272, 7271, UNIX_TIMESTAMP());
-```
+1. Insert its row (a process whose world has no row refuses to start):
 
-Characters assigned to that server need `world_id = 2`. Character IDs remain
-globally unique, so child tables such as `player_items`, depot and inbox data
-continue to be isolated through `player_id`.
+   ```sql
+   INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation)
+   VALUES (3, 'Third World', 'pvp', 'Welcome to Third World', 'South America', '203.0.113.10', 7372, 7371, UNIX_TIMESTAMP());
+   ```
 
-### Choosing the world in the Account Manager
+   `ip` is the address players connect to, `port` the game port and `port_status`
+   the status port. Pick ports no other process uses (a pattern such as 7N72/7N71
+   keeps them apart).
+2. Copy the server folder (binary, `data/`, `key.pem`) to a new folder, and write
+   its `config.lua` from world 1's with:
 
-When `multiWorld = true` and more than one row exists in `worlds`, the in-game
-Account Manager adds an extra step to character creation: after the name, sex
-and (optional) vocation are confirmed it asks *"In which world should this
-character be created?"* and lists the available worlds by id and name. The
-answer (id number or world name) is stored as the new character's `world_id`,
-so a player connected to the world 1 login service can create a character
-directly on world 2, 3, etc. With a single world (or `multiWorld = false`) the
-step is skipped and the legacy flow is preserved.
+   ```lua
+   multiWorld = true
+   multiWorldLoginServer = false
+   worldId = 3
+   serverName = "Third World"
+   adminPort = 7370 -- or 0; never the port of another process
+   ```
 
-The per-account character limit and the name-availability prompt during name
-entry are still evaluated against the world hosting the Account Manager; the
-authoritative per-world name check happens at creation time, so a duplicate
-name in the chosen world fails the creation safely.
+3. Start it once world 1 has migrated the database. On its first start it creates
+   its Account Manager and the rows of its houses.
+4. Web client: add a bridge for its game port and a `websocketOverrides` entry
+   (see below). Desktop clients need nothing: the character list carries the
+   endpoint. In AstraClient's `init.lua`, an entry with `world = "Third World"`
+   lists only that world's characters.
+
+Character IDs are unique across all worlds, so tables keyed by `player_id`
+(items, depot, inbox, storages, bestiary, prey, outfits...) stay with their
+character and need no `world_id`.
+
+## Account Manager
+
+Every world serves its own Account Manager: a row of account 1 named "Account
+Manager" with its `world_id`. World 1's comes from the schema; any other world
+copies it into its own world on its first start. The login service lists one
+Account Manager per world, each with the address and game port of its world, so:
+
+- choosing the Account Manager of world 2 opens a session on world 2's process;
+- it creates characters in world 2 only, with names checked in world 2;
+- it lists, deletes and counts (15-character limit) world 2's characters only:
+  it cannot see or touch the characters of another world;
+- account changes (password, recovery key) are account-wide, as before.
+
+A world that has not started yet has no Account Manager in the list.
 
 ## Example configurations
 
@@ -82,12 +108,20 @@ adminPort = 0 -- or another free port: two processes cannot share one
 ```
 
 `gameProtocolPort` and `statusProtocolPort` are not used for a multi-world
-instance; their effective values come from the selected `worlds` row. The
+instance; their effective values come from the selected `worlds` row (`port`,
+`port_status`). The status protocol can share a port with the login protocol, as
+classic TFS does (7171 for both), but not with the game port: world 1 answers
+status on 7171, world 2 on 7271. The
 startup banner shows the ports the process really binds (`- / 7272` for a world
 without the login service).
 
 ## Running the processes
 
+- One process per world: a running process keeps a lock row `world_lock_<id>` in
+  `server_config` (host, pid, last refresh every 30 s) and deletes it on shutdown.
+  A second process with the same `worldId` refuses to start while the lock is
+  fresh. A restart on the same host after a crash takes it over at once (the old
+  pid is gone); a process on another host waits until it is 90 s old.
 - Run every world from its own folder (its own copy of the server, or at least
   of `data/`): crash-recovery files (`data/save-quarantine`) and logs are local
   to the process.
@@ -108,20 +142,43 @@ without the login service).
 - A world without house rows (a new world) writes the rows of its map's houses
   at startup, so its houses can be bought right away.
 
+## What is per world and what is per account
+
+| Data | Scope |
+| --- | --- |
+| `accounts`: password, premium, Tibia Coins, `account_storage`, bans | account (every world) |
+| Store purchases and `shop_history` | account; items go to the buying character |
+| `players` and every `player_*` table, `player_storage` (Daily Reward, Battle Pass and quest storages) | character, so its world |
+| `players_online`, `player_deaths` | world |
+| `houses`, `house_lists`, `house_guests`, `tile_store` | world |
+| `guilds`, `guild_wars`, `guild_war_kills` (ranks, members, invites through the guild id) | world |
+| `account_viplist` | world |
+| `market_offers`, `market_history`, `market_statistics` | world |
+| `game_storage` (global storages) | world (migration 72) |
+| Character Bazaar | character (moves the character with its world) |
+| `kv_store` | `player.<id>` keys follow the character; other keys are shared by every world (no script uses them today) |
+| Highscores, online lists, casts | world |
+
+Coins are account-wide on purpose (like premium): an account spends the same
+balance in every world. Coin transfers and `/coins` find the target character by
+name in the world of the sender (or of the gamemaster).
+
 ## Limitations
 
 - Casts are listed per world: the cast list of the login service (world 1)
   shows only world 1's casts.
-- The Account Manager lists every world when it creates a character, and asks
-  for the world when an account has the same character name in more than one.
-  The 15-character limit counts the world the character is created in.
 - `onePlayerOnlinePerAccount` applies per world: an account can have one
   character online in each world at the same time.
-- With `allowClones = true`, the Account Manager deletes only characters of its
-  own world: another world keeps no online row for clones, so it cannot tell
-  whether that character is online there.
-- Tibia Coin transfers and `/coins` find the character by name in the world of
-  the sender (or of the gamemaster).
+
+## Website (MyAAC and others)
+
+The game server owns the schema: start it once so the migrations run, and add
+worlds as above. A website reads `worlds` for the list of worlds and each world's
+status (`ip`, `port_status`), and filters by `players.world_id` for online lists,
+highscores, character pages and character creation; `houses`, `guilds` and
+`players_online` carry `world_id` too. A character created by a website must get
+the `world_id` the player chose and a name unique in that world
+(`UNIQUE (name, world_id)`).
 
 ## Web client (AstraClient)
 
@@ -138,3 +195,7 @@ window.ASTRA_CONFIG = {
   }
 };
 ```
+
+Do not set a global `game.host`: it would send every world's game session to the
+same server. Each bridge forwards to one TCP port (`/game` to 7172, `/game2` to
+7272).

@@ -512,6 +512,20 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 			startupErrorMessage(fmt::format("multiWorld enabled but worldId {} was not found in table worlds", worldId));
 			return false;
 		}
+
+		if (std::string claimError; !g_game.getWorlds().claimCurrentWorld(claimError)) {
+			startupErrorMessage(fmt::format("Cannot start world {}: {}", worldId, claimError));
+			return false;
+		}
+
+		// Each world serves its own Account Manager: the login list sends it with this
+		// world's address, and it creates and manages characters of this world only.
+		if (ConfigManager::getBoolean(ConfigManager::ACCOUNT_MANAGER) && worldId != 1 &&
+		    !g_game.getWorlds().ensureAccountManager(worldId)) {
+			LOG_WARN("[World] Could not create the Account Manager of world {} (world 1 has none?). Its Account "
+			         "Manager is unavailable.",
+			         worldId);
+		}
 	} else {
 		// Single-world SQL is not scoped by world: on a database that holds other worlds a
 		// house save would delete their house items. Run each world with multiWorld = true.

@@ -11,6 +11,171 @@
 #include "tools.h"
 
 #include <algorithm>
+#include <ctime>
+#include <fmt/format.h>
+#include <fstream>
+
+#ifdef _WIN32
+#include <process.h>
+#include <winsock2.h>
+#else
+#include <csignal>
+#include <unistd.h>
+#endif
+
+namespace {
+
+std::string worldClaimKey(uint16_t worldId) { return fmt::format("world_lock_{:d}", worldId); }
+
+std::string localHostName()
+{
+	char name[256] = {};
+	if (gethostname(name, sizeof(name) - 1) != 0) {
+		return "unknown";
+	}
+	return name;
+}
+
+int64_t localProcessId()
+{
+#ifdef _WIN32
+	return _getpid();
+#else
+	return static_cast<int64_t>(getpid());
+#endif
+}
+
+// Whether a process with this id runs this same executable on this host. Linux only;
+// elsewhere a same-host claim is judged by its age like a remote one.
+bool sameExecutableAlive([[maybe_unused]] int64_t pid)
+{
+#ifdef __linux__
+	if (pid <= 0 || kill(static_cast<pid_t>(pid), 0) != 0) {
+		return false;
+	}
+	auto readComm = [](const std::string& path) {
+		std::ifstream file(path);
+		std::string comm;
+		std::getline(file, comm);
+		return comm;
+	};
+	return readComm(fmt::format("/proc/{:d}/comm", pid)) == readComm("/proc/self/comm");
+#else
+	return true;
+#endif
+}
+
+} // namespace
+
+bool GameWorlds::claimCurrentWorld(std::string& error)
+{
+	Database& db = Database::getInstance();
+	const std::string key = worldClaimKey(currentWorldId);
+	const std::string host = localHostName();
+	const int64_t pid = localProcessId();
+	const std::string owner = fmt::format("{}|{:d}", host, pid);
+	const auto now = static_cast<int64_t>(std::time(nullptr));
+	const std::string value = fmt::format("{}|{:d}", owner, now);
+
+	auto current = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}", db.escapeString(key)));
+	if (!current && db.getLastErrno() != 0) {
+		error = "could not read the world lock";
+		return false;
+	}
+
+	bool claimed = false;
+	if (!current) {
+		claimed = db.executeQuery(fmt::format("INSERT IGNORE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})",
+		                                      db.escapeString(key), db.escapeString(value))) &&
+		          db.getAffectedRows() == 1;
+	} else {
+		const std::string previous{current->getString("value")};
+		const auto parts = explodeString(previous, "|");
+		const std::string prevHost = parts.size() >= 3 ? std::string{parts[0]} : std::string{};
+		const int64_t prevPid = parts.size() >= 3 ? std::strtoll(std::string{parts[1]}.c_str(), nullptr, 10) : 0;
+		const int64_t prevTime = parts.size() >= 3 ? std::strtoll(std::string{parts[2]}.c_str(), nullptr, 10) : 0;
+
+		bool stale = parts.size() < 3 || now - prevTime >= WORLD_CLAIM_STALE_SECONDS;
+		if (!stale && prevHost == host) {
+			stale = prevPid == pid || !sameExecutableAlive(prevPid);
+		}
+		if (!stale) {
+			error = fmt::format("world {:d} is already running (host {}, pid {:d}, last seen {:d}s ago). Stop it, or "
+			                    "wait {:d}s if it crashed on another host.",
+			                    currentWorldId, prevHost, prevPid, now - prevTime, WORLD_CLAIM_STALE_SECONDS);
+			return false;
+		}
+		// Compare-and-swap: two processes starting together cannot both take it over.
+		claimed = db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` = {:s}",
+		                                      db.escapeString(value), db.escapeString(key), db.escapeString(previous))) &&
+		          db.getAffectedRows() == 1;
+	}
+
+	if (!claimed) {
+		error = fmt::format("another process claimed world {:d} at the same time", currentWorldId);
+		return false;
+	}
+	claimOwner = owner;
+	return true;
+}
+
+void GameWorlds::refreshCurrentWorldClaim()
+{
+	if (claimOwner.empty()) {
+		return;
+	}
+	Database& db = Database::getInstance();
+	const std::string key = worldClaimKey(currentWorldId);
+	const auto now = static_cast<int64_t>(std::time(nullptr));
+	if (!db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = {:s} WHERE `config` = {:s} AND `value` LIKE {:s}",
+	                                 db.escapeString(fmt::format("{}|{:d}", claimOwner, now)), db.escapeString(key),
+	                                 db.escapeString(claimOwner + "|%")))) {
+		return; // database trouble: the next refresh retries
+	}
+	if (db.getAffectedRows() == 0) {
+		LOG_ERROR("[World] The lock of world {} is no longer held by this process. Is a second process running it?",
+		          currentWorldId);
+	}
+}
+
+void GameWorlds::releaseCurrentWorldClaim()
+{
+	if (claimOwner.empty()) {
+		return;
+	}
+	Database& db = Database::getInstance();
+	db.executeQuery(fmt::format("DELETE FROM `server_config` WHERE `config` = {:s} AND `value` LIKE {:s}",
+	                            db.escapeString(worldClaimKey(currentWorldId)), db.escapeString(claimOwner + "|%")));
+	claimOwner.clear();
+}
+
+bool GameWorlds::ensureAccountManager(uint16_t worldId) const
+{
+	Database& db = Database::getInstance();
+	const std::string where = "`account_id` = 1 AND `name` = 'Account Manager'";
+	if (db.storeQuery(fmt::format("SELECT `id` FROM `players` WHERE {} AND `world_id` = {:d}", where, worldId))) {
+		return true;
+	}
+	if (db.getLastErrno() != 0) {
+		return false;
+	}
+	// Copy every column of world 1's row (outfit, position, town...) under a new id.
+	const bool copied =
+	    db.executeQuery("DROP TEMPORARY TABLE IF EXISTS `tmp_account_manager`") &&
+	    db.executeQuery(fmt::format("CREATE TEMPORARY TABLE `tmp_account_manager` AS SELECT * FROM `players` WHERE {} "
+	                                "AND `world_id` = 1 LIMIT 1",
+	                                where)) &&
+	    db.executeQuery("ALTER TABLE `tmp_account_manager` MODIFY `id` INT NULL") &&
+	    db.executeQuery(fmt::format("UPDATE `tmp_account_manager` SET `id` = NULL, `world_id` = {:d}, `lastlogin` = 0, "
+	                                "`lastlogout` = 0, `lastip` = 0",
+	                                worldId)) &&
+	    db.executeQuery("INSERT INTO `players` SELECT * FROM `tmp_account_manager`");
+	db.executeQuery("DROP TEMPORARY TABLE IF EXISTS `tmp_account_manager`");
+	if (!copied) {
+		return false;
+	}
+	return db.storeQuery(fmt::format("SELECT `id` FROM `players` WHERE {} AND `world_id` = {:d}", where, worldId)) != nullptr;
+}
 
 WorldType_t GameWorlds::parseWorldType(std::string_view value)
 {

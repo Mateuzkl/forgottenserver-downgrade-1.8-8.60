@@ -4,6 +4,10 @@
 charlist: logs in to the login service and prints the character list as JSON:
           [{"name", "world", "ip", "port"}, ...] (the classic 0x64 list).
 game:     logs a character in on a game port and prints "OK" or "REFUSED: <text>".
+          --hold S keeps the session S seconds; --say "a|b|c" says each line (one per
+          second, e.g. to talk to the Account Manager); --look "Name|Name" reports which
+          of these creature names the client received. With these options the extra
+          lines "SEEN: ...", "HEARD: ..." follow "OK".
 """
 import argparse
 import asyncio
@@ -32,6 +36,42 @@ def decrypt(body, key):
 def rsa(block, modulus):
     block += os.urandom(128 - len(block))
     return pow(int.from_bytes(block, "big"), 65537, modulus).to_bytes(128, "big")
+
+
+def send_game(writer, key, payload):
+    inner = struct.pack("<H", len(payload)) + payload
+    inner += b"\x00" * ((8 - len(inner) % 8) % 8)
+    writer.write(frame(xtea_encrypt(inner, key)))
+
+
+async def collect(reader, key, seconds, sink):
+    """Decrypts every message received for `seconds` into sink (a bytearray)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    while True:
+        left = end - loop.time()
+        if left <= 0:
+            return
+        try:
+            sink += decrypt(await read_raw(reader, timeout=left), key)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+            return
+
+
+def text_messages(data):
+    """Server text messages (0xB4 type string) found in the received bytes."""
+    found, i = [], 0
+    while True:
+        i = data.find(b"\xB4", i)
+        if i < 0 or i + 4 > len(data):
+            return found
+        size = struct.unpack_from("<H", data, i + 2)[0]
+        raw = data[i + 4:i + 4 + size]
+        if 0 < size < 1024 and len(raw) == size and raw.startswith(b"Account Manager"):
+            found.append(raw.decode("latin1"))
+            i += 4 + size
+        else:
+            i += 1
 
 
 def read_string(data, i):
@@ -89,10 +129,20 @@ async def game(a, modulus):
     # a refusal (0x14 / 0x16) is a login too.
     data = decrypt(await read_raw(reader), key)
     if (data[:1] == b"\x0A" and len(data) > 8) or (data[:1] not in (b"\x14", b"\x16") and len(data) > 1000):
-        print("OK")
-        inner = struct.pack("<H", 1) + b"\x14"  # logout
-        inner += b"\x00" * ((8 - len(inner) % 8) % 8)
-        writer.write(frame(xtea_encrypt(inner, key)))
+        print("OK", flush=True)
+        if a.hold or a.say or a.look:
+            received = bytearray(data)
+            for line in [s for s in a.say.split("|") if s]:
+                send_game(writer, key, b"\x96\x01" + ot_string(line))  # say
+                await writer.drain()
+                await collect(reader, key, 1.0, received)
+            await collect(reader, key, max(a.hold, 1.0), received)
+            if a.look:
+                seen = [n for n in a.look.split("|") if n and n.encode("latin1") in received]
+                print("SEEN: " + ("|".join(seen) if seen else "-"))
+            if a.say:
+                print("HEARD: " + " / ".join(text_messages(bytes(received))))
+        send_game(writer, key, b"\x14")  # logout
         await writer.drain()
         await asyncio.sleep(1.5)
     elif data[:1] in (b"\x14", b"\x16"):
@@ -112,6 +162,9 @@ def main():
     p.add_argument("--account", required=True)
     p.add_argument("--password", required=True)
     p.add_argument("--character", default="")
+    p.add_argument("--hold", type=float, default=0)
+    p.add_argument("--say", default="")
+    p.add_argument("--look", default="")
     a = p.parse_args()
     modulus = load_modulus(a.key)
     asyncio.run(charlist(a, modulus) if a.mode == "charlist" else game(a, modulus))

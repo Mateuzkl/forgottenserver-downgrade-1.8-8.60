@@ -482,23 +482,33 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 	};
 
 	std::vector<CharacterListEntry> characters;
-	bool hasAccountManager = ConfigManager::getBoolean(ConfigManager::ACCOUNT_MANAGER);
-	if (g_game.isMultiWorldEnabled() && g_game.getCurrentWorldId() != 1) {
-		// The default schema seeds Account Manager in world 1 only.
-		hasAccountManager = false;
-	}
+	const bool hasAccountManager = ConfigManager::getBoolean(ConfigManager::ACCOUNT_MANAGER);
 
 	if (hasAccountManager && account.id != 1) {
-		CharacterListEntry accountManager;
-		accountManager.name = "Account Manager";
-		accountManager.vocation = "Account Manager";
-		if (const auto* world = g_game.getCurrentWorld()) {
-			accountManager.worldId = world->id;
-			accountManager.worldName = world->name;
-			accountManager.worldIp = world->ip;
-			accountManager.worldPort = world->gamePort;
+		if (g_game.isMultiWorldEnabled()) {
+			// One Account Manager per world, each with the address of its own world: it
+			// creates and manages that world's characters, and the session goes to that
+			// world's process. A world without its row (not started yet) is left out.
+			if (DBResult_ptr managers = Database::getInstance().storeQuery(
+			        "SELECT w.`id`, w.`name`, w.`ip`, w.`port` FROM `players` p INNER JOIN `worlds` w ON w.`id` = p.`world_id` "
+			        "WHERE p.`account_id` = 1 AND p.`name` = 'Account Manager' AND p.`deletion` = 0 ORDER BY w.`id` ASC")) {
+				do {
+					CharacterListEntry accountManager;
+					accountManager.name = "Account Manager";
+					accountManager.vocation = "Account Manager";
+					accountManager.worldId = managers->getNumber<uint16_t>("id");
+					accountManager.worldName = managers->getString("name");
+					accountManager.worldIp = managers->getString("ip");
+					accountManager.worldPort = managers->getNumber<uint16_t>("port");
+					characters.push_back(std::move(accountManager));
+				} while (managers->next());
+			}
+		} else {
+			CharacterListEntry accountManager;
+			accountManager.name = "Account Manager";
+			accountManager.vocation = "Account Manager";
+			characters.push_back(std::move(accountManager));
 		}
-		characters.push_back(std::move(accountManager));
 	}
 
 	Database& db = Database::getInstance();
