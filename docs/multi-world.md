@@ -182,6 +182,9 @@ in two worlds at the same time keeps the last save.
 
 - Casts are listed per world: the cast list of the login service (world 1)
   shows only world 1's casts.
+- The Account Manager limits failed recovery key attempts per process: with an
+  Account Manager in each world, each world counts its own attempts. The recovery
+  key is still required.
 - `onePlayerOnlinePerAccount` applies per world: an account can have one
   character online in each world at the same time.
 
