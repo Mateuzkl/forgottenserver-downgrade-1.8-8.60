@@ -81,3 +81,17 @@ It measures a steady-state window (after the ramp plus 15 s), and writes the res
 With `PERF=1` (needs `perf`), `perf_report.sh ~/loadres/LABEL TITLE` writes `flamegraph.svg`, `self.txt` and `children.txt`. It needs [FlameGraph](https://github.com/brendangregg/FlameGraph) in `$FLAMEGRAPH_DIR`, by default `~/FlameGraph`.
 
 Compare two binaries with the same `BOTS`, `MONSTERS` and duration, one after the other on an otherwise idle machine. The scenario uses a fixed random seed, but the bots' moves are random, so repeat a run before trusting a difference of a few percent.
+
+## 5. Walk timing under latency (Linux, root)
+
+`walkprobe.py` logs one character in and walks it back and forth (`--pattern E,W` by default, so the path stays free). It decrypts every packet and records, per step, when the step was sent and when the server confirmed it (creature move `0x6D` with the exact old and new position).
+
+- `--mode client` behaves like the 8.60 clients (CIP, OTClient and AstraClient without `GameNewWalking`): the next step leaves only when the previous local step is over **and** the server confirmed it. `stall_ms` is how long the character stands still waiting for that confirmation. Clients show the idle frame after about 50 ms stopped, so stalls above that look like jumps.
+- `--mode calibrate` sends the next step as soon as the previous one is confirmed. On a fast link the confirmations then arrive at the server's real step cadence.
+- `--step-ms` is the client's orthogonal step: `1000 * groundSpeed / stepSpeed`, at least 50 ms; diagonal steps use `--diagonal-factor` (3 for 8.60).
+
+`walklab.sh` runs the probe against a throwaway server on loopback for several levels and `tc netem` delays (one-way, so RTT is twice the value; `D/J/L` adds jitter and loss). The level `god` seeds a character in the god group, which steps at `maxGodSpeed`.
+
+```bash
+sudo GROUND=100 tools/loadbot/walklab.sh ./tfs . ~/walkres/run "8 300 600 god" "0 30 75 150 75/20" --steps 40
+```
