@@ -489,6 +489,27 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	}
 	startupProgress().update(4, 5, "migrations checked");
 
+	// Select the world before anything reads it: crash recovery below and the scripts
+	// (market statistics, house purchase, name lookups) scope their SQL by world.
+	if (ConfigManager::getBoolean(ConfigManager::MULTI_WORLD_ENABLED)) {
+		const auto worldId = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::WORLD_ID));
+		if (worldId == 1 && !g_game.getWorlds().ensureDefaultWorld()) {
+			startupErrorMessage("multiWorld enabled but failed to bootstrap default world 1.");
+			return false;
+		}
+
+		if (!g_game.getWorlds().load()) {
+			startupErrorMessage("multiWorld enabled but the worlds table could not be loaded. Run database migrations first.");
+			return false;
+		}
+
+		g_game.getWorlds().setCurrentWorld(worldId);
+		if (!g_game.getCurrentWorld()) {
+			startupErrorMessage(fmt::format("multiWorld enabled but worldId {} was not found in table worlds", worldId));
+			return false;
+		}
+	}
+
 	if (const auto guildCountResult = Database::getInstance().storeQuery(
 	        "SELECT COUNT(*) AS `count` FROM `guilds`")) {
 		runtimeState.guildCount = guildCountResult->getNumber<uint64_t>("count");
@@ -623,24 +644,8 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	LOG_INFO(">> Checking world type... ");
 	std::string worldType;
 	if (ConfigManager::getBoolean(ConfigManager::MULTI_WORLD_ENABLED)) {
-		const auto worldId = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::WORLD_ID));
-		if (worldId == 1 && !g_game.getWorlds().ensureDefaultWorld()) {
-			startupErrorMessage("multiWorld enabled but failed to bootstrap default world 1.");
-			return false;
-		}
-
-		if (!g_game.getWorlds().load()) {
-			startupErrorMessage("multiWorld enabled but the worlds table could not be loaded. Run database migrations first.");
-			return false;
-		}
-
-		g_game.getWorlds().setCurrentWorld(worldId);
+		// The world was selected right after the database migrations.
 		const auto* currentWorld = g_game.getCurrentWorld();
-		if (!currentWorld) {
-			startupErrorMessage(fmt::format("multiWorld enabled but worldId {} was not found in table worlds", worldId));
-			return false;
-		}
-
 		g_game.setWorldType(currentWorld->type);
 		worldType = GameWorlds::getWorldTypeName(currentWorld->type);
 		LOG_INFO(fmt::format(">> World {} ({})", currentWorld->id, currentWorld->name));

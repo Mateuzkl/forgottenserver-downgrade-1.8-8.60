@@ -45,6 +45,7 @@ mkconf() { # dir worldId loginServer name
         -e "s|^serverName = .*|serverName = \"$4\"|" \
         -e "s|^multiWorld = .*|multiWorld = true|" -e "s|^worldId = .*|worldId = $2|" \
         -e "s|^multiWorldLoginServer = .*|multiWorldLoginServer = $3|" -e "s|^adminPort = .*|adminPort = $5|" \
+        -e "s|^marketSystemEnabled = .*|marketSystemEnabled = true|" \
         -e "s|^connectionRateLimitAllowed = .*|connectionRateLimitAllowed = 100000|" \
         -e "s|^bruteForceIpFailures = .*|bruteForceIpFailures = 100000|" \
         "$src/config.lua.dist" > "$1/config.lua"
@@ -77,6 +78,18 @@ for c in "Astra Knight:1" "Nexa Knight:2" "Twin Name:1" "Twin Name:2"; do
 done
 check "same name allowed in two worlds" "2" "$(q "SELECT COUNT(*) FROM players WHERE name = 'Twin Name'")"
 
+echo "== market statistics, seeded before world 2 refreshes its own =="
+# market.lua rebuilds the statistics of its world at startup: world 2 must count only
+# its own accepted sales and leave the statistics of world 1 alone.
+now=$(date +%s)
+for h in "Astra Knight:1:100" "Nexa Knight:2:900"; do
+    IFS=: read -r who w price <<< "$h"
+    q "INSERT INTO market_history (player_id, world_id, sale, itemtype, amount, price, expires_at, inserted, state)
+       VALUES ((SELECT id FROM players WHERE name = '$who'), $w, 1, 2160, 1, $price, $now, $now, 3)"
+done
+q "INSERT INTO market_statistics (itemtype, world_id, sale, day, transactions, total_price, highest_price, lowest_price)
+   VALUES (2160, 1, 1, FLOOR($now / 86400) * 86400, 7, 3885, 555, 555)"
+
 echo "== world 2 =="
 mkconf "$run2" 2 false "NexaServer 2" 0
 (cd "$run2" && exec ./tfs > server.log 2>&1) & p2=$!
@@ -84,6 +97,9 @@ wait_online "$run2/server.log" "$p2" || exit 1
 check "world 2 banner shows its own ports" "1" "$(grep -c 'Ports *- / 7272' "$run2/server.log")"
 check "world 2 listens on 7272/7271 and not on 7171" "7271 7272" "$(ss -ltnp | grep "pid=$p2," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
 check "world 1 listens on admin 7170 and 7171/7172" "7170 7171 7172" "$(ss -ltnp | grep "pid=$p1," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
+
+check "world 2 statistics count only its own sales" "1 900 900" "$(q "SELECT transactions, highest_price, lowest_price FROM market_statistics WHERE world_id = 2 AND itemtype = 2160" | tr '\t' ' ')"
+check "world 1 statistics survive a world 2 refresh" "7 555" "$(q "SELECT transactions, highest_price FROM market_statistics WHERE world_id = 1 AND itemtype = 2160" | tr '\t' ' ')"
 
 probe() { python3 "$here/multiworld_probe.py" "$here" "$@" --key "$src/key.pem" --account mwacc --password mwpass; }
 echo "== character list from the login server (7171) =="
