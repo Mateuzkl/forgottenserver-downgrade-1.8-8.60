@@ -1334,7 +1334,13 @@ void SaveManager::recoverPendingFlushes()
 	// Controlled recovery only. Never replay into a live session or while workers
 	// can still apply an earlier generation for that GUID.
 	Database& db = Database::getInstance();
-	auto rows = db.storeQuery("SELECT `guid`,`query_index`,`query_text` FROM `player_save_async_pending` ORDER BY `guid`,`query_index`");
+	// With multi-world another process may be flushing its own players right now:
+	// only recover the characters of this world.
+	const std::string worldScope = g_game.isMultiWorldEnabled()
+	    ? fmt::format(" WHERE `guid` IN (SELECT `id` FROM `players` WHERE `world_id` = {:d})", g_game.getCurrentWorldId())
+	    : std::string{};
+	auto rows = db.storeQuery(fmt::format(
+	    "SELECT `guid`,`query_index`,`query_text` FROM `player_save_async_pending`{} ORDER BY `guid`,`query_index`", worldScope));
 	if (!rows) {
 		return;
 	}

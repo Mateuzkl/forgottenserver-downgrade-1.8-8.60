@@ -311,7 +311,7 @@ CREATE TABLE IF NOT EXISTS `house_lists` (
   `listid` int NOT NULL,
   `list` text NOT NULL,
   KEY `idx_house_lists_world_id` (`world_id`),
-  FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE
+  CONSTRAINT `fk_house_lists_house_world` FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8;
 
 CREATE TABLE IF NOT EXISTS `house_guests` (
@@ -320,7 +320,7 @@ CREATE TABLE IF NOT EXISTS `house_guests` (
   `world_id` smallint unsigned NOT NULL DEFAULT 1,
   PRIMARY KEY (`house_id`, `player_id`, `world_id`),
   KEY `idx_house_guests_world_id` (`world_id`),
-  FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_house_guests_house_world` FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE,
   FOREIGN KEY (`player_id`) REFERENCES `players` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8;
 
@@ -840,7 +840,7 @@ CREATE TABLE IF NOT EXISTS `tile_store` (
   `house_id` int NOT NULL,
   `world_id` smallint unsigned NOT NULL DEFAULT 1,
   `data` longblob NOT NULL,
-  FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE
+  CONSTRAINT `fk_tile_store_house_world` FOREIGN KEY (`house_id`, `world_id`) REFERENCES `houses` (`id`, `world_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8;
 
 CREATE TABLE IF NOT EXISTS `towns` (
