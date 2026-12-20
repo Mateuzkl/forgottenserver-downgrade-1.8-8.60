@@ -7,6 +7,7 @@
 
 #include "configmanager.h"
 #include "database.h"
+#include "logger.h"
 #include "tools.h"
 
 #include <algorithm>
@@ -17,10 +18,12 @@ WorldType_t GameWorlds::parseWorldType(std::string_view value)
 	if (type == "no-pvp" || type == "nopvp" || type == "optional") {
 		return WORLD_TYPE_NO_PVP;
 	}
-	if (type == "pvp-enforced" || type == "hardcore") {
+	if (type == "pvp-enforced" || type == "hardcore" || type == "retro-hardcore") {
 		return WORLD_TYPE_PVP_ENFORCED;
 	}
-	std::cout << "[Warning] Unknown world type '" << value << "', falling back to PVP." << std::endl;
+	if (type != "pvp" && type != "open" && type != "open-pvp" && type != "retro-pvp") {
+		LOG_WARN("[World] Unknown world type '{}', falling back to PVP.", value);
+	}
 	return WORLD_TYPE_PVP;
 }
 
@@ -45,17 +48,29 @@ bool GameWorlds::ensureDefaultWorld()
 	// mistakes creating a second server with the wrong endpoint.
 	constexpr uint16_t worldId = 1;
 
+	const auto name = db.escapeString(ConfigManager::getString(ConfigManager::WORLD_NAME));
+	const auto type = db.escapeString(
+	    GameWorlds::getWorldTypeName(GameWorlds::parseWorldType(ConfigManager::getString(ConfigManager::WORLD_TYPE))));
+	const auto motd = db.escapeString(ConfigManager::getString(ConfigManager::MOTD));
+	const auto location = db.escapeString(ConfigManager::getString(ConfigManager::WORLD_LOCATION));
+	const auto ip = db.escapeString(ConfigManager::getString(ConfigManager::WORLD_IP));
+	const auto gamePort = ConfigManager::getInteger(ConfigManager::WORLD_GAME_PORT);
+	const auto statusPort = ConfigManager::getInteger(ConfigManager::WORLD_STATUS_PORT);
+
+	// The schema and the migration seed world 1 as a placeholder (`creation` = 0) so that
+	// existing rows have a world to point at. Fill it from config.lua once; after that the
+	// row belongs to the operator and config.lua no longer overrides it.
+	if (!db.executeQuery(fmt::format(
+	        "UPDATE `worlds` SET `name` = {:s}, `type` = {:s}, `motd` = {:s}, `location` = {:s}, `ip` = {:s}, "
+	        "`port` = {:d}, `port_status` = {:d}, `creation` = UNIX_TIMESTAMP() WHERE `id` = {:d} AND `creation` = 0",
+	        name, type, motd, location, ip, gamePort, statusPort, worldId))) {
+		return false;
+	}
+
 	return db.executeQuery(fmt::format(
 	    "INSERT IGNORE INTO `worlds` (`id`, `name`, `type`, `motd`, `location`, `ip`, `port`, `port_status`, `creation`) "
 	    "VALUES ({:d}, {:s}, {:s}, {:s}, {:s}, {:s}, {:d}, {:d}, UNIX_TIMESTAMP())",
-	    worldId, db.escapeString(ConfigManager::getString(ConfigManager::WORLD_NAME)),
-	    db.escapeString(GameWorlds::getWorldTypeName(
-	        GameWorlds::parseWorldType(ConfigManager::getString(ConfigManager::WORLD_TYPE)))),
-	    db.escapeString(ConfigManager::getString(ConfigManager::MOTD)),
-	    db.escapeString(ConfigManager::getString(ConfigManager::WORLD_LOCATION)),
-	    db.escapeString(ConfigManager::getString(ConfigManager::WORLD_IP)),
-	    ConfigManager::getInteger(ConfigManager::WORLD_GAME_PORT),
-	    ConfigManager::getInteger(ConfigManager::WORLD_STATUS_PORT)));
+	    worldId, name, type, motd, location, ip, gamePort, statusPort));
 }
 
 bool GameWorlds::load()

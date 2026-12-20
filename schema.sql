@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS `worlds` (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8;
 
 INSERT INTO `worlds` (`id`, `name`, `type`, `motd`, `location`, `ip`, `port`, `port_status`, `creation`) VALUES
-(1, 'Forgotten', 'pvp', '', 'South America', '127.0.0.1', 7172, 7171, UNIX_TIMESTAMP());
+-- creation = 0 marks a placeholder: the first multi-world start fills it from config.lua.
+(1, 'Forgotten', 'pvp', '', 'South America', '127.0.0.1', 7172, 7171, 0);
 
 CREATE TABLE IF NOT EXISTS `players` (
   `id` int NOT NULL AUTO_INCREMENT,

@@ -95,3 +95,22 @@ Compare two binaries with the same `BOTS`, `MONSTERS` and duration, one after th
 ```bash
 sudo GROUND=100 tools/loadbot/walklab.sh ./tfs . ~/walkres/run "8 300 600 god" "0 30 75 150 75/20" --steps 40
 ```
+
+## 6. Two worlds on one database (Linux)
+
+`multiworld_lab.sh` starts a disposable MySQL/MariaDB and two servers that share
+it: world 1 "Astra Server" (login 7171, game 7172) and world 2 "NexaServer 2"
+(game 7272, status 7271, no login port). It checks the migration, the character
+list of the login service (each character with the name and port of its world),
+game logins on the right and the wrong world, equal names in two worlds, and that
+a house save of world 1 leaves the houses, house items and access lists of
+world 2 alone. Each check prints PASS or FAIL; the exit code is the result.
+
+```bash
+./build.sh --non-interactive --skip-deps --profile balanced --target tfs
+tools/loadbot/multiworld_lab.sh ./tfs
+```
+
+It needs `mysqld` and `mysql` on the PATH and the ports 7170-7172 and
+7271-7272 free. Everything it creates lives under `/tmp/mwlab-*` and is removed
+on exit.

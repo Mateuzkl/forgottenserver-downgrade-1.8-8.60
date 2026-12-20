@@ -151,8 +151,10 @@ function onUpdateDatabase()
 		return false
 	end
 
+	-- Existing rows default to world 1. `creation` = 0 marks this row as a placeholder:
+	-- the first start with multiWorld = true fills it from config.lua (worldName, worldIp...).
 	if not db.query([[INSERT IGNORE INTO `worlds` (`id`, `name`, `type`, `motd`, `location`, `ip`, `port`, `port_status`, `creation`)
-		VALUES (1, 'Forgotten', 'pvp', '', 'South America', '127.0.0.1', 7172, 7171, UNIX_TIMESTAMP())]]) then
+		VALUES (1, 'Forgotten', 'pvp', '', 'South America', '127.0.0.1', 7172, 7171, 0)]]) then
 		return false
 	end
 

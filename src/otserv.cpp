@@ -992,9 +992,19 @@ int startServer()
 		consolePrint(gray, "    {:<16}", "IP Address");
 		consolePrint(white_b, "{:<14}", getString(ConfigManager::IP));
 		consolePrint(gray, "{:<12}", "Ports");
-		consolePrint(white_b, "{} / {}\n\n",
-		             getInteger(ConfigManager::LOGIN_PORT),
-		             getInteger(ConfigManager::GAME_PORT));
+		if (const auto* world = g_game.isMultiWorldEnabled() ? g_game.getCurrentWorld() : nullptr) {
+			// A world process binds the game port of its `worlds` row; only the login
+			// server also binds the login port.
+			const bool loginServer = getBoolean(ConfigManager::MULTI_WORLD_LOGIN_SERVER);
+			consolePrint(white_b, "{} / {}\n", loginServer ? fmt::format("{}", getInteger(ConfigManager::LOGIN_PORT)) : "-",
+			             world->gamePort);
+			consolePrint(gray, "    {:<16}", "World");
+			consolePrint(white_b, "{} {} ({})\n\n", world->id, world->name, world->ip);
+		} else {
+			consolePrint(white_b, "{} / {}\n\n",
+			             getInteger(ConfigManager::LOGIN_PORT),
+			             getInteger(ConfigManager::GAME_PORT));
+		}
 
 		// ── Online ──
 		consolePrint(dark_gray, "    ─────────────────────────────────────────────────────────\n");

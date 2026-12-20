@@ -3,19 +3,34 @@
 Multi-world is disabled by default. With `multiWorld = false`, the server keeps
 the legacy single-world login packet, ports, configuration and SQL paths.
 
-When enabled, each server process selects one row from `worlds` through
-`worldId`. Accounts remain global while characters, VIP entries, houses,
-market offers/history, casts and highscores are scoped to a world. The database
-migration is global and must run successfully before starting a multi-world
-process.
+When enabled, several server processes share one database and each process
+selects one row from `worlds` through `worldId`. Accounts remain global while
+characters, VIP entries, houses (with their items and access lists), guilds and
+guild wars, market offers/history/statistics, deaths, casts and highscores are
+scoped to a world. Character and guild names are unique per world, so the same
+name can exist once in every world.
+
+The database migration (71) is global and runs once, on the first start of any
+process after the update.
+
+## World 1
+
+The migration creates world 1 as a placeholder, so that existing characters,
+houses and guilds have a world. The first start with `multiWorld = true` and
+`worldId = 1` fills that row from config.lua (`worldName`, `worldType`, `motd`,
+`worldLocation`, `worldIp`, `worldGamePort`, `worldStatusPort`). After that the
+`worlds` row is the source of truth: change it in the table, not in config.lua.
+
+`worldIp` must be the address players connect to (the public IP of the VPS),
+because the character list sends it to the client.
 
 ## Add a second world
 
-Run the migration by starting the server once, then add the world row:
+Insert the world row (the process of an absent world refuses to start):
 
 ```sql
 INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation)
-VALUES (2, 'Pex World 2', 'pvp', 'Welcome to World 2', 'South America', '127.0.0.1', 7173, 7174, UNIX_TIMESTAMP());
+VALUES (2, 'NexaServer 2', 'pvp', 'Welcome to NexaServer 2', 'South America', '203.0.113.10', 7272, 7271, UNIX_TIMESTAMP());
 ```
 
 Characters assigned to that server need `world_id = 2`. Character IDs remain
@@ -40,13 +55,17 @@ name in the chosen world fails the creation safely.
 
 ## Example configurations
 
-World 1 owns the shared login service:
+World 1 owns the shared login service and lists the characters of every world,
+each with the name, IP and game port of its own world:
 
 ```lua
 multiWorld = true
 multiWorldLoginServer = true
 worldId = 1
+worldName = "Astra Server"
+worldIp = "203.0.113.10"
 loginProtocolPort = 7171
+adminPort = 7170
 ```
 
 World 2 uses a distinct game/status endpoint and does not bind the shared
@@ -56,9 +75,37 @@ login port:
 multiWorld = true
 multiWorldLoginServer = false
 worldId = 2
+adminPort = 0 -- or another free port: two processes cannot share one
 ```
 
 `gameProtocolPort` and `statusProtocolPort` are not used for a multi-world
 instance; their effective values come from the selected `worlds` row. The
-`worldGamePort` and `worldStatusPort` config values only seed an absent world
-row during first startup.
+startup banner shows the ports the process really binds (`- / 7272` for a world
+without the login service).
+
+## Running the processes
+
+- Run every world from its own folder (its own copy of the server, or at least
+  of `data/`): crash-recovery files (`data/save-quarantine`) and logs are local
+  to the process.
+- Each process keeps its own houses: a house save only writes and deletes the
+  rows of its world, and crash recovery only replays pending saves of its own
+  characters.
+- Stopping world 1 stops the login service; characters already logged in on
+  other worlds keep playing.
+
+## Web client (AstraClient)
+
+The browser client reaches the game through a WebSocket-to-TCP bridge, one per
+TCP port. Every world needs its own bridge and an entry in `websocketOverrides`
+of `config.js`, keyed by the IP and game port the character list sends:
+
+```js
+window.ASTRA_CONFIG = {
+  websocketOverrides: {
+    '203.0.113.10:7171': '/login', // login service (world 1)
+    '203.0.113.10:7172': '/game',  // Astra Server
+    '203.0.113.10:7272': '/game2'  // NexaServer 2
+  }
+};
+```

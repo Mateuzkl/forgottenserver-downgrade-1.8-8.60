@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Two-world lab: one disposable MariaDB/MySQL, two TFS processes that share it.
+#   world 1 "Astra Server"  login 7171, game 7172 (login server)
+#   world 2 "NexaServer 2"  game 7272, status 7271 (no login port)
+# For a local machine you own: it starts and stops its own database and servers.
+# usage: tools/loadbot/multiworld_lab.sh [tfs binary, default ./tfs]
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(cd "$here/../.." && pwd)
+bin=$(realpath "${1:-$src/tfs}")
+[[ -x "$bin" ]] || { echo "no tfs binary at $bin" >&2; exit 2; }
+fixture=$(mktemp -d /tmp/mwlab-mysql.XXXXXXXX)
+run1=$(mktemp -d /tmp/mwlab-w1.XXXXXXXX)
+run2=$(mktemp -d /tmp/mwlab-w2.XXXXXXXX)
+socket="$fixture/mysql.sock"; mpid=; p1=; p2=
+fails=0
+cleanup() {
+    [[ -n "$p2" ]] && kill -TERM "$p2" 2>/dev/null && wait "$p2" 2>/dev/null
+    [[ -n "$p1" ]] && kill -TERM "$p1" 2>/dev/null && wait "$p1" 2>/dev/null
+    [[ -n "$mpid" ]] && kill "$mpid" 2>/dev/null && wait "$mpid" 2>/dev/null
+    for d in "$fixture" "$run1" "$run2"; do [[ "$d" =~ ^/tmp/mwlab-[a-z0-9]+\.[[:alnum:]]{8}$ ]] && rm -rf -- "$d"; done
+}
+trap cleanup EXIT
+check() { # name expected actual
+    if [[ "$2" == "$3" ]]; then echo "PASS  $1"; else echo "FAIL  $1"; echo "      expected: $2"; echo "      actual:   $3"; fails=$((fails+1)); fi
+}
+
+mysqld --no-defaults --initialize-insecure --user="$(id -un)" --datadir="$fixture/data" >/dev/null 2>&1
+mysqld --no-defaults --user="$(id -un)" --datadir="$fixture/data" --socket="$socket" --skip-networking \
+    --secure-file-priv="$fixture" --mysqlx=OFF --pid-file="$fixture/server.pid" --log-error="$fixture/server.log" &
+mpid=$!
+sql=(mysql --no-defaults --protocol=SOCKET --socket="$socket" --user=root)
+for ((i=0; i<300; i++)); do "${sql[@]}" -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.1; done
+"${sql[@]}" -e "CREATE DATABASE mwlab"
+"${sql[@]}" mwlab < "$src/schema.sql" || { echo "schema import failed"; exit 1; }
+q() { "${sql[@]}" -N -B mwlab -e "$1"; }
+
+mkconf() { # dir worldId loginServer name
+    cp -r "$src/data" "$1/data"; cp "$src/key.pem" "$1/"; cp "$bin" "$1/tfs"
+    sed -e "s|^mysqlDatabase = .*|mysqlDatabase = \"mwlab\"|" \
+        -e "s|^mysqlSock = .*|mysqlSock = \"$socket\"|" \
+        -e "s|^mysqlUser = .*|mysqlUser = \"root\"|" -e "s|^mysqlHost = .*|mysqlHost = \"localhost\"|" \
+        -e "s|^mysqlPass = .*|mysqlPass = \"\"|" \
+        -e "s|^ip = .*|ip = \"127.0.0.1\"|" -e "s|^bindOnlyGlobalAddress = .*|bindOnlyGlobalAddress = true|" \
+        -e "s|^serverName = .*|serverName = \"$4\"|" \
+        -e "s|^multiWorld = .*|multiWorld = true|" -e "s|^worldId = .*|worldId = $2|" \
+        -e "s|^multiWorldLoginServer = .*|multiWorldLoginServer = $3|" -e "s|^adminPort = .*|adminPort = $5|" \
+        -e "s|^connectionRateLimitAllowed = .*|connectionRateLimitAllowed = 100000|" \
+        -e "s|^bruteForceIpFailures = .*|bruteForceIpFailures = 100000|" \
+        "$src/config.lua.dist" > "$1/config.lua"
+    grep -q '^multiWorld = true$' "$1/config.lua" || { echo "config edit failed"; exit 1; }
+}
+wait_online() { # log pid
+    for ((i=0; i<900; i++)); do
+        grep -q "SERVER ONLINE" "$1" && return 0
+        kill -0 "$2" 2>/dev/null || { echo "server exited:"; tail -30 "$1"; return 1; }
+        sleep 0.2
+    done
+    echo "server not online in 180s"; tail -30 "$1"; return 1
+}
+
+echo "== world 1 (runs the migration) =="
+mkconf "$run1" 1 true "Astra Server" 7170
+(cd "$run1" && exec ./tfs > server.log 2>&1) & p1=$!
+wait_online "$run1/server.log" "$p1" || exit 1
+check "world 1 row filled from config.lua" "Astra Server 127.0.0.1 7172" "$(q "SELECT name, ip, port FROM worlds WHERE id = 1" | tr '\t' ' ')"
+check "db_version after migrations" "72" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
+check "no duplicate house foreign keys" "1 1 1" "$(q "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME IN ('fk_house_lists_house_world') UNION ALL SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'house_guests' AND REFERENCED_TABLE_NAME = 'houses' UNION ALL SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'tile_store' AND REFERENCED_TABLE_NAME = 'houses'" | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== world 2 row, accounts and characters =="
+q "INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation)
+   VALUES (2, 'NexaServer 2', 'pvp', 'Welcome to NexaServer 2', 'South America', '127.0.0.1', 7272, 7271, UNIX_TIMESTAMP())"
+q "INSERT INTO accounts (id, name, password, type) VALUES (900001, 'mwacc', SHA1('mwpass'), 1)"
+for c in "Astra Knight:1" "Nexa Knight:2" "Twin Name:1" "Twin Name:2"; do
+    q "INSERT INTO players (name, account_id, level, vocation, health, healthmax, experience, mana, manamax, cap, town_id, conditions, world_id)
+       VALUES ('${c%%:*}', 900001, 8, 4, 185, 185, 4200, 90, 90, 470, 1, '', ${c##*:})"
+done
+check "same name allowed in two worlds" "2" "$(q "SELECT COUNT(*) FROM players WHERE name = 'Twin Name'")"
+
+echo "== world 2 =="
+mkconf "$run2" 2 false "NexaServer 2" 0
+(cd "$run2" && exec ./tfs > server.log 2>&1) & p2=$!
+wait_online "$run2/server.log" "$p2" || exit 1
+check "world 2 banner shows its own ports" "1" "$(grep -c 'Ports *- / 7272' "$run2/server.log")"
+check "world 2 listens on 7272/7271 and not on 7171" "7271 7272" "$(ss -ltnp | grep "pid=$p2," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
+check "world 1 listens on admin 7170 and 7171/7172" "7170 7171 7172" "$(ss -ltnp | grep "pid=$p1," | grep -oE '127\.0\.0\.1:[0-9]+' | cut -d: -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
+
+probe() { python3 "$here/multiworld_probe.py" "$here" "$@" --key "$src/key.pem" --account mwacc --password mwpass; }
+echo "== character list from the login server (7171) =="
+list=$(probe charlist --port 7171)
+echo "$list" | python3 -c 'import json,sys; [print("      ", c) for c in json.load(sys.stdin)]'
+check "character list carries the world of each character" \
+  '[["Account Manager", "Astra Server", 7172], ["Astra Knight", "Astra Server", 7172], ["Twin Name", "Astra Server", 7172], ["Nexa Knight", "NexaServer 2", 7272], ["Twin Name", "NexaServer 2", 7272]]' \
+  "$(echo "$list" | python3 -c 'import json,sys; print(json.dumps([[c["name"], c["world"], c["port"]] for c in json.load(sys.stdin)]))')"
+
+echo "== game logins =="
+check "Astra Knight on world 1" "OK" "$(probe game --port 7172 --character 'Astra Knight')"
+check "Nexa Knight on world 2" "OK" "$(probe game --port 7272 --character 'Nexa Knight')"
+r=$(probe game --port 7172 --character 'Nexa Knight'); check "Nexa Knight refused on world 1" "REFUSED" "${r%%:*}"
+r=$(probe game --port 7272 --character 'Astra Knight'); check "Astra Knight refused on world 2" "REFUSED" "${r%%:*}"
+q "UPDATE players SET lastlogin = 0 WHERE name = 'Twin Name'"
+check "Twin Name on world 2" "OK" "$(probe game --port 7272 --character 'Twin Name')"
+sleep 2
+check "only the world 2 Twin Name logged in" "1:0 2:1" "$(q "SELECT world_id, lastlogin > 0 FROM players WHERE name = 'Twin Name' ORDER BY world_id" | tr '\t' ':' | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== house data stays per world =="
+# House 1 of world 2: owner, an access list and an item row (position 0,0,0 is skipped
+# on load). World 1 saving its own house 1 must not touch any of them.
+hid=1
+q "INSERT INTO houses (id, world_id, owner, name, town_id) VALUES ($hid, 2, (SELECT id FROM players WHERE name = 'Nexa Knight'), 'Nexa House', 1)"
+q "INSERT INTO tile_store (house_id, world_id, data) VALUES ($hid, 2, UNHEX('000000000000000000'))"
+q "INSERT INTO house_lists (house_id, world_id, listid, list) VALUES ($hid, 2, 256, 'Nexa Knight')"
+kill -TERM "$p1"; wait "$p1"; p1=
+check "world 1 saved its houses on shutdown" "1" "$(q "SELECT COUNT(*) > 0 FROM houses WHERE world_id = 1")"
+check "world 2 house row untouched" "Nexa House" "$(q "SELECT name FROM houses WHERE world_id = 2 AND id = $hid AND owner > 0")"
+check "world 2 house items survive a world 1 save" "1" "$(q "SELECT COUNT(*) FROM tile_store WHERE world_id = 2 AND house_id = $hid")"
+check "world 2 house lists survive a world 1 save" "1" "$(q "SELECT COUNT(*) FROM house_lists WHERE world_id = 2 AND house_id = $hid")"
+
+echo "== world 2 alone (world 1 down) =="
+check "world 2 still serves its character" "OK" "$(probe game --port 7272 --character 'Nexa Knight')"
+r=$(probe charlist --port 7171 2>&1 | tail -1); check "no login service without world 1" "1" "$(echo "$r" | grep -c 'ConnectionRefusedError')"
+
+grep -iE "error|warn" "$run1/server.log" "$run2/server.log" | grep -viE "warning - |0 errors" | head -20 | sed 's/^/LOG /'
+echo "fails=$fails"
+exit $(( fails > 0 ))
