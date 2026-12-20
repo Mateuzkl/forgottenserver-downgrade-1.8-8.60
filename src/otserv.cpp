@@ -621,19 +621,44 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	}
 
 	LOG_INFO(">> Checking world type... ");
-	auto worldType = asLowerCaseString(std::string{getString(ConfigManager::WORLD_TYPE)});
-	if (worldType == "pvp") {
-		g_game.setWorldType(WORLD_TYPE_PVP);
-	} else if (worldType == "no-pvp") {
-		g_game.setWorldType(WORLD_TYPE_NO_PVP);
-	} else if (worldType == "pvp-enforced") {
-		g_game.setWorldType(WORLD_TYPE_PVP_ENFORCED);
+	std::string worldType;
+	if (ConfigManager::getBoolean(ConfigManager::MULTI_WORLD_ENABLED)) {
+		const auto worldId = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::WORLD_ID));
+		if (worldId == 1 && !g_game.getWorlds().ensureDefaultWorld()) {
+			startupErrorMessage("multiWorld enabled but failed to bootstrap default world 1.");
+			return false;
+		}
+
+		if (!g_game.getWorlds().load()) {
+			startupErrorMessage("multiWorld enabled but the worlds table could not be loaded. Run database migrations first.");
+			return false;
+		}
+
+		g_game.getWorlds().setCurrentWorld(worldId);
+		const auto* currentWorld = g_game.getCurrentWorld();
+		if (!currentWorld) {
+			startupErrorMessage(fmt::format("multiWorld enabled but worldId {} was not found in table worlds", worldId));
+			return false;
+		}
+
+		g_game.setWorldType(currentWorld->type);
+		worldType = GameWorlds::getWorldTypeName(currentWorld->type);
+		LOG_INFO(fmt::format(">> World {} ({})", currentWorld->id, currentWorld->name));
 	} else {
-		LOG_INFO("\n");
-		startupErrorMessage(
-		    fmt::format("Unknown world type: {:s}, valid world types are: pvp, no-pvp and pvp-enforced.",
-		                getString(ConfigManager::WORLD_TYPE)));
-		return false;
+		worldType = asLowerCaseString(std::string{getString(ConfigManager::WORLD_TYPE)});
+		if (worldType == "pvp" || worldType == "open" || worldType == "open-pvp") {
+			g_game.setWorldType(WORLD_TYPE_PVP);
+		} else if (worldType == "no-pvp" || worldType == "nopvp" || worldType == "optional") {
+			g_game.setWorldType(WORLD_TYPE_NO_PVP);
+		} else if (worldType == "pvp-enforced" || worldType == "hardcore") {
+			g_game.setWorldType(WORLD_TYPE_PVP_ENFORCED);
+		} else {
+			LOG_INFO("\n");
+			startupErrorMessage(
+			    fmt::format("Unknown world type: {:s}, valid world types are: pvp, no-pvp and pvp-enforced.",
+			                getString(ConfigManager::WORLD_TYPE)));
+			return false;
+		}
 	}
 	LOG_INFO(fmt::format(">> {}", asUpperCaseString(worldType)));
 	startupProgress().update(2, 2, "world type");
@@ -659,14 +684,23 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	startupProgress().begin(StartupStage::SERVICES, "binding ports");
 
 	// Game client protocols
-	if (!services->add<ProtocolGame>(static_cast<uint16_t>(getInteger(ConfigManager::GAME_PORT))) ||
-	    !services->add<ProtocolLogin>(static_cast<uint16_t>(getInteger(ConfigManager::LOGIN_PORT)))) {
+	// In multi-world mode each process serves the game and status ports of its own world;
+	// only the process marked as login server answers the character list.
+	auto gamePort = static_cast<uint16_t>(getInteger(ConfigManager::GAME_PORT));
+	auto statusPort = static_cast<uint16_t>(getInteger(ConfigManager::STATUS_PORT));
+	if (const auto* currentWorld = g_game.getCurrentWorld()) {
+		gamePort = currentWorld->gamePort;
+		statusPort = currentWorld->statusPort;
+	}
+	const bool loginServer = !g_game.isMultiWorldEnabled() || getBoolean(ConfigManager::MULTI_WORLD_LOGIN_SERVER);
+	if (!services->add<ProtocolGame>(gamePort) ||
+	    (loginServer && !services->add<ProtocolLogin>(static_cast<uint16_t>(getInteger(ConfigManager::LOGIN_PORT))))) {
 		startupErrorMessage("Failed to bind required game/login service ports.");
 		return false;
 	}
 
 	// OT protocols
-	if (!services->add<ProtocolStatus>(static_cast<uint16_t>(getInteger(ConfigManager::STATUS_PORT)))) {
+	if (!services->add<ProtocolStatus>(statusPort)) {
 		startupErrorMessage("Failed to bind the required status service port.");
 		return false;
 	}

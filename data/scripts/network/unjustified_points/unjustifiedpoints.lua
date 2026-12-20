@@ -13,6 +13,13 @@ local UNJUSTIFIED_KILLS_INDEX = "idx_player_deaths_unjustified_kills"
 local countsCache = {}
 local indexChecked = false
 
+local function worldWhere()
+	if configManager and configKeys and configKeys.MULTI_WORLD_ENABLED and configManager.getBoolean(configKeys.MULTI_WORLD_ENABLED) then
+		return " AND `world_id` = " .. math.max(1, tonumber(configManager.getNumber(configKeys.WORLD_ID)) or 1)
+	end
+	return ""
+end
+
 local function supportsCustomNetwork(player)
 	return player and player.isUsingOtClient and player:isUsingOtClient()
 end
@@ -120,7 +127,7 @@ local function refreshUnjustifiedKillCaches(players)
 			"SUM(CASE WHEN `time` >= " .. weekStart .. " THEN 1 ELSE 0 END) AS `week_kills`, " ..
 			"COUNT(*) AS `month_kills` " ..
 		"FROM `player_deaths` WHERE `killed_by` IN (" .. table.concat(escapedNames, ", ") ..
-		") AND `is_player` = 1 AND `unjustified` = 1 AND `time` >= " .. monthStart .. " GROUP BY `killed_by`"
+		") AND `is_player` = 1 AND `unjustified` = 1 AND `time` >= " .. monthStart .. worldWhere() .. " GROUP BY `killed_by`"
 	)
 	if not resultId then
 		return

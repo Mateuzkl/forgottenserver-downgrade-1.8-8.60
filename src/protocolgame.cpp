@@ -6034,8 +6034,11 @@ void ProtocolGame::sendCyclopediaRecentPvPKills(uint16_t entriesPerPage, uint16_
 	entriesPerPage = std::clamp<uint16_t>(entriesPerPage, 1, 100);
 	page = std::max<uint16_t>(page, 1);
 	const std::string escapedName = db.escapeString(player->getName());
+	// Killer names are unique only within a world.
+	const std::string worldClause =
+	    g_game.isMultiWorldEnabled() ? fmt::format(" AND d.`world_id` = {:d}", g_game.getCurrentWorldId()) : std::string{};
 	const std::string where = fmt::format(
-	    "FROM `player_deaths` AS d WHERE d.`killed_by` = {:s} AND d.`is_player` = 1", escapedName);
+	    "FROM `player_deaths` AS d WHERE d.`killed_by` = {:s} AND d.`is_player` = 1{:s}", escapedName, worldClause);
 	const auto totalResult = db.storeQuery(fmt::format(
 	    "SELECT COUNT(*) AS `total` {:s}", where));
 	if (!totalResult) {
@@ -6052,9 +6055,9 @@ void ProtocolGame::sendCyclopediaRecentPvPKills(uint16_t entriesPerPage, uint16_
 	const uint32_t offset = static_cast<uint32_t>(page - 1) * entriesPerPage;
 	const auto result = db.storeQuery(fmt::format(
 	    "SELECT d.`time`, d.`level`, d.`unjustified`, p.`name` AS `victim_name` FROM `player_deaths` AS d "
-	    "LEFT JOIN `players` AS p ON p.`id` = d.`player_id` WHERE d.`killed_by` = {:s} AND d.`is_player` = 1 "
+	    "LEFT JOIN `players` AS p ON p.`id` = d.`player_id` WHERE d.`killed_by` = {:s} AND d.`is_player` = 1{:s} "
 	    "ORDER BY d.`time` DESC LIMIT {:d} OFFSET {:d}",
-	    escapedName, entriesPerPage, offset));
+	    escapedName, worldClause, entriesPerPage, offset));
 	struct RecentKill {
 		uint32_t timestamp;
 		std::string description;

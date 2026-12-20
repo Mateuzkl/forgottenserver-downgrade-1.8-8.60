@@ -68,7 +68,8 @@ local auctionCondition = "(`bid_end` <> 0 OR `highest_bidder` <> 0 OR `bid` <> 0
 
 function HousePurchase.loadPendingAuctions(callback)
     -- The marker distinguishes an empty set from a failed query.
-    local query = "SELECT `id`, 1 AS `pending` FROM `houses` WHERE " .. auctionCondition .. " UNION ALL SELECT 0, 0"
+    local query = "SELECT `id`, 1 AS `pending` FROM `houses` WHERE " .. auctionCondition .. MultiWorld.sqlFilter() ..
+        " UNION ALL SELECT 0, 0"
     db.asyncStoreQuery(query, function(rows)
         if not rows then return callback(nil) end
         local auctions = {}
@@ -83,7 +84,7 @@ function HousePurchase.loadPendingAuctions(callback)
 end
 
 local function hasPendingAuction(houseId)
-    local row = db.storeQuery("SELECT " .. auctionCondition .. " AS `pending` FROM `houses` WHERE `id` = " .. houseId)
+    local row = db.storeQuery("SELECT " .. auctionCondition .. " AS `pending` FROM `houses` WHERE `id` = " .. houseId .. MultiWorld.sqlFilter())
     if not row then return nil end
     local pending = result.getDataInt(row, "pending") == 1
     result.free(row)

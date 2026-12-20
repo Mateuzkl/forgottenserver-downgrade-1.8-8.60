@@ -64,6 +64,24 @@ bool affectedExactlyOne(Database& db, std::string query)
 	return db.executeQuery(query) && db.getAffectedRows() == 1;
 }
 
+// With multi-world every world keeps its own market in the shared tables.
+bool marketPerWorld() { return g_game.isMultiWorldEnabled(); }
+
+std::string worldAnd(std::string_view alias = {})
+{
+	if (!marketPerWorld()) {
+		return {};
+	}
+	if (alias.empty()) {
+		return fmt::format(" AND `world_id` = {:d}", g_game.getCurrentWorldId());
+	}
+	return fmt::format(" AND {}.`world_id` = {:d}", alias, g_game.getCurrentWorldId());
+}
+
+std::string_view worldColumn() { return marketPerWorld() ? ", `world_id`" : ""; }
+
+std::string worldValue() { return marketPerWorld() ? fmt::format(", {:d}", g_game.getCurrentWorldId()) : std::string{}; }
+
 } // namespace
 
 uint8_t Market::normalizeTier(uint32_t tier)
@@ -74,7 +92,7 @@ uint8_t Market::normalizeTier(uint32_t tier)
 uint32_t Market::getOfferCount(uint32_t playerId)
 {
 	const DBResult_ptr result = Database::getInstance().storeQuery(fmt::format(
-		"SELECT COUNT(*) AS `total` FROM `market_offers` WHERE `player_id` = {:d}", playerId));
+		"SELECT COUNT(*) AS `total` FROM `market_offers` WHERE `player_id` = {:d}{}", playerId, worldAnd()));
 	return result ? result->getNumber<uint32_t>("total") : 0;
 }
 
@@ -82,8 +100,8 @@ std::optional<MarketOfferRecord> Market::getOffer(uint32_t offerId)
 {
 	const DBResult_ptr result = Database::getInstance().storeQuery(fmt::format(
 		"SELECT {:s} FROM `market_offers` AS mo INNER JOIN `players` AS p ON p.`id` = mo.`player_id` "
-		"WHERE mo.`id` = {:d} LIMIT 1",
-		OFFER_COLUMNS, offerId));
+		"WHERE mo.`id` = {:d}{} LIMIT 1",
+		OFFER_COLUMNS, offerId, worldAnd("mo")));
 	if (!result) {
 		return std::nullopt;
 	}
@@ -110,8 +128,8 @@ std::vector<MarketOfferRecord> Market::getOwnOffers(uint32_t playerId, uint32_t 
 	limit = clampLimit(limit, MAX_PACKET_OFFERS);
 	return fetchOffers(fmt::format(
 		"SELECT {:s} FROM `market_offers` AS mo INNER JOIN `players` AS p ON p.`id` = mo.`player_id` "
-		"WHERE mo.`player_id` = {:d} ORDER BY mo.`created` DESC LIMIT {:d}",
-		OFFER_COLUMNS, playerId, limit), limit);
+		"WHERE mo.`player_id` = {:d}{} ORDER BY mo.`created` DESC LIMIT {:d}",
+		OFFER_COLUMNS, playerId, worldAnd("mo"), limit), limit);
 }
 
 std::vector<MarketOfferRecord> Market::getItemOffers(uint16_t itemId, uint8_t sale, uint32_t limit)
@@ -124,8 +142,8 @@ std::vector<MarketOfferRecord> Market::getItemOffers(uint16_t itemId, uint8_t sa
 	const std::string_view priceOrder = sale == 0 ? "DESC" : "ASC";
 	return fetchOffers(fmt::format(
 		"SELECT {:s} FROM `market_offers` AS mo INNER JOIN `players` AS p ON p.`id` = mo.`player_id` "
-		"WHERE mo.`itemtype` = {:d} AND mo.`sale` = {:d} ORDER BY mo.`price` {:s}, mo.`created` ASC LIMIT {:d}",
-		OFFER_COLUMNS, itemId, sale, priceOrder, limit), limit);
+		"WHERE mo.`itemtype` = {:d} AND mo.`sale` = {:d}{} ORDER BY mo.`price` {:s}, mo.`created` ASC LIMIT {:d}",
+		OFFER_COLUMNS, itemId, sale, worldAnd("mo"), priceOrder, limit), limit);
 }
 
 std::vector<MarketOfferRecord> Market::getExpiredOffers(uint32_t createdBefore, uint32_t limit)
@@ -133,8 +151,8 @@ std::vector<MarketOfferRecord> Market::getExpiredOffers(uint32_t createdBefore, 
 	limit = clampLimit(limit, MAX_EXPIRED_OFFERS);
 	return fetchOffers(fmt::format(
 		"SELECT {:s} FROM `market_offers` AS mo INNER JOIN `players` AS p ON p.`id` = mo.`player_id` "
-		"WHERE mo.`created` <= {:d} ORDER BY mo.`created` ASC LIMIT {:d}",
-		OFFER_COLUMNS, createdBefore, limit), limit);
+		"WHERE mo.`created` <= {:d}{} ORDER BY mo.`created` ASC LIMIT {:d}",
+		OFFER_COLUMNS, createdBefore, worldAnd("mo"), limit), limit);
 }
 
 std::vector<MarketOfferRecord> Market::getHistory(uint32_t playerId, uint32_t limit)
@@ -143,8 +161,8 @@ std::vector<MarketOfferRecord> Market::getHistory(uint32_t playerId, uint32_t li
 	std::vector<MarketOfferRecord> offers;
 	const DBResult_ptr result = Database::getInstance().storeQuery(fmt::format(
 		"SELECT `id`, `player_id`, `sale`, `itemtype`, `amount`, `price`, `tier`, `inserted`, `state` "
-		"FROM `market_history` WHERE `player_id` = {:d} ORDER BY `inserted` DESC LIMIT {:d}",
-		playerId, limit));
+		"FROM `market_history` WHERE `player_id` = {:d}{} ORDER BY `inserted` DESC LIMIT {:d}",
+		playerId, worldAnd(), limit));
 	if (!result) {
 		return offers;
 	}
@@ -177,8 +195,8 @@ std::vector<MarketStatisticRecord> Market::getStatistics(uint16_t itemId, uint8_
 	std::vector<MarketStatisticRecord> statistics;
 	const DBResult_ptr result = Database::getInstance().storeQuery(fmt::format(
 		"SELECT `day`, `transactions`, `total_price`, `highest_price`, `lowest_price` FROM `market_statistics` "
-		"WHERE `itemtype` = {:d} AND `sale` = {:d} AND `day` >= {:d} ORDER BY `day` ASC LIMIT {:d}",
-		itemId, sale, firstDay, limit));
+		"WHERE `itemtype` = {:d} AND `sale` = {:d} AND `day` >= {:d}{} ORDER BY `day` ASC LIMIT {:d}",
+		itemId, sale, firstDay, worldAnd(), limit));
 	if (!result) {
 		return statistics;
 	}
@@ -206,10 +224,10 @@ bool Market::createOffer(const MarketOfferRecord& offer)
 	Database& db = Database::getInstance();
 	return db.executeQuery(fmt::format(
 		"INSERT INTO `market_offers` (`player_id`, `sale`, `itemtype`, `amount`, `created`, `anonymous`, "
-		"`price`, `tier`, `attributes`, `delivery_depot_id`) VALUES ({:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:s}, {})",
-		offer.playerId, offer.sale, offer.itemId, offer.amount, offer.created, offer.anonymous ? 1 : 0,
+		"`price`, `tier`, `attributes`, `delivery_depot_id`{}) VALUES ({:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:s}, {}{})",
+		worldColumn(), offer.playerId, offer.sale, offer.itemId, offer.amount, offer.created, offer.anonymous ? 1 : 0,
 		offer.price, normalizeTier(offer.tier), escapedAttributes(db, offer.attributes),
-		offer.deliveryDepotId ? std::to_string(*offer.deliveryDepotId) : "NULL"));
+		offer.deliveryDepotId ? std::to_string(*offer.deliveryDepotId) : "NULL", worldValue()));
 }
 
 bool Market::claimOffer(uint32_t offerId, uint32_t expectedAmount, uint32_t acceptedAmount,
@@ -220,7 +238,8 @@ bool Market::claimOffer(uint32_t offerId, uint32_t expectedAmount, uint32_t acce
 	}
 
 	Database& db = Database::getInstance();
-	const std::string ownerGuard = ownerId == 0 ? std::string() : fmt::format(" AND `player_id` = {:d}", ownerId);
+	const std::string ownerGuard =
+	    (ownerId == 0 ? std::string() : fmt::format(" AND `player_id` = {:d}", ownerId)) + worldAnd();
 	if (acceptedAmount == expectedAmount) {
 		return affectedExactlyOne(db, fmt::format(
 			"DELETE FROM `market_offers` WHERE `id` = {:d} AND `amount` = {:d}{:s}",
@@ -243,22 +262,23 @@ bool Market::addHistory(uint32_t playerId, uint8_t sale, uint16_t itemId, uint32
 
 	return Database::getInstance().executeQuery(fmt::format(
 		"INSERT INTO `market_history` (`player_id`, `sale`, `itemtype`, `amount`, `price`, `tier`, "
-		"`expires_at`, `inserted`, `state`) VALUES ({:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d})",
-		playerId, sale, itemId, amount, price, normalizeTier(tier), expiresAt, inserted, state));
+		"`expires_at`, `inserted`, `state`{}) VALUES ({:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:d}{})",
+		worldColumn(), playerId, sale, itemId, amount, price, normalizeTier(tier), expiresAt, inserted, state, worldValue()));
 }
 
 bool Market::refreshStatistics(uint32_t firstDay, uint8_t acceptedState)
 {
 	return DBTransaction::executeWithinTransactionRollbackOnFailure([=]() {
 		Database& db = Database::getInstance();
-		return db.executeQuery("DELETE FROM `market_statistics`") && db.executeQuery(fmt::format(
+		return db.executeQuery(fmt::format("DELETE FROM `market_statistics` WHERE 1 = 1{}", worldAnd())) &&
+		       db.executeQuery(fmt::format(
 			"INSERT INTO `market_statistics` (`itemtype`, `sale`, `day`, `transactions`, `total_price`, "
-			"`highest_price`, `lowest_price`) "
+			"`highest_price`, `lowest_price`{}) "
 			"SELECT `itemtype`, `sale`, FLOOR(`inserted` / 86400) * 86400, COUNT(*), "
 			"CASE WHEN SUM(`amount`) > 0 THEN FLOOR((SUM(`price` * `amount`) / SUM(`amount`)) * COUNT(*)) ELSE 0 END, "
-			"MAX(`price`), MIN(`price`) FROM `market_history` WHERE `state` = {:d} AND `inserted` >= {:d} "
+			"MAX(`price`), MIN(`price`){} FROM `market_history` WHERE `state` = {:d} AND `inserted` >= {:d}{} "
 			"GROUP BY `itemtype`, `sale`, FLOOR(`inserted` / 86400) * 86400",
-			acceptedState, firstDay));
+			worldColumn(), worldValue(), acceptedState, firstDay, worldAnd()));
 	});
 }
 
@@ -665,7 +685,7 @@ std::optional<bool> Market::settleOffer(Player* actor, uint32_t offerId, uint32_
 		Database& db = Database::getInstance();
 		auto row = db.storeQuery(fmt::format(
 		    "SELECT {} FROM `market_offers` AS mo INNER JOIN `players` AS p ON p.`id` = mo.`player_id` "
-		    "WHERE mo.`id` = {} FOR UPDATE", OFFER_COLUMNS, offerId));
+		    "WHERE mo.`id` = {}{} FOR UPDATE", OFFER_COLUMNS, offerId, worldAnd("mo")));
 		if (!row) {
 			// Repeating a completed return is harmless. Acceptors have already reserved
 			// resources in Lua, so a stale accept must fail and undo that new reservation.

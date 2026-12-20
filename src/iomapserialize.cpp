@@ -148,13 +148,36 @@ bool IOMapSerialize::isSamePersistentFixtureFamily(const ItemType& mapType, cons
 	return false;
 }
 
+namespace {
+// House ids come from the map and repeat in every world that shares the database, so
+// rows of `houses`, `house_lists`, `house_guests` and `tile_store` carry a `world_id`.
+bool houseRowsPerWorld() { return g_game.isMultiWorldEnabled(); }
+
+std::string houseWorldAnd()
+{
+	return houseRowsPerWorld() ? fmt::format(" AND `world_id` = {:d}", g_game.getCurrentWorldId()) : std::string{};
+}
+
+std::string houseWorldWhere()
+{
+	return houseRowsPerWorld() ? fmt::format(" WHERE `world_id` = {:d}", g_game.getCurrentWorldId()) : std::string{};
+}
+
+std::string_view houseWorldColumn() { return houseRowsPerWorld() ? ", `world_id`" : ""; }
+
+std::string houseWorldValue()
+{
+	return houseRowsPerWorld() ? fmt::format(", {:d}", g_game.getCurrentWorldId()) : std::string{};
+}
+} // namespace
+
 void IOMapSerialize::loadHouseItems(Map* map)
 {
     AutoStat stat("loadHouseItems", "full");
     int64_t start = OTSYS_TIME();
     
     DBResult_ptr result = Database::getInstance().storeQuery(
-        "SELECT `house_id`, `data` FROM `tile_store` ORDER BY `house_id`"
+        fmt::format("SELECT `house_id`, `data` FROM `tile_store`{} ORDER BY `house_id`", houseWorldWhere())
     );
     
     if (!result) {
@@ -204,8 +227,8 @@ void IOMapSerialize::loadHouseItems(Map* map)
 
 static bool clearSavedHouseRows(Database& db, std::string_view table)
 {
-	std::string query = fmt::format("DELETE FROM `{}`", table);
-	std::string_view separator = " WHERE `house_id` NOT IN (";
+	std::string query = fmt::format("DELETE FROM `{}` WHERE 1 = 1{}", table, houseWorldAnd());
+	std::string_view separator = " AND `house_id` NOT IN (";
 	for (const auto& [id, house] : g_game.map.houses.getHouses()) {
 		if (house->isPersistenceBlocked()) {
 			query += fmt::format("{}{}", separator, id);
@@ -235,7 +258,7 @@ bool IOMapSerialize::saveHouseItems()
 		return false;
 	}
 
-	DBInsert stmt("INSERT INTO `tile_store` (`house_id`, `data`) VALUES ");
+	DBInsert stmt(fmt::format("INSERT INTO `tile_store` (`house_id`, `data`{}) VALUES ", houseWorldColumn()));
 	{
 		AutoStat statBuild("saveHouseItems", "build_query");
 		PropWriteStream stream;
@@ -251,7 +274,7 @@ bool IOMapSerialize::saveHouseItems()
 					saveTile(stream, tile.get());
 
 					if (auto attributes = stream.getStream(); !attributes.empty()) {
-						if (!stmt.addRow(fmt::format("{:d}, {:s}", house->getId(), db.escapeString(attributes)))) {
+						if (!stmt.addRow(fmt::format("{:d}, {:s}{}", house->getId(), db.escapeString(attributes), houseWorldValue()))) {
 							return false;
 						}
 						stream.clear();
@@ -562,7 +585,7 @@ bool IOMapSerialize::loadHouseInfo()
 {
 	Database& db = Database::getInstance();
 
-	DBResult_ptr result = db.storeQuery("SELECT `id`, CAST(`type` as UNSIGNED) AS `type`, `owner`, `paid`, `warnings`, `is_protected` FROM `houses`");
+	DBResult_ptr result = db.storeQuery("SELECT `id`, CAST(`type` as UNSIGNED) AS `type`, `owner`, `paid`, `warnings`, `is_protected` FROM `houses`" + houseWorldWhere());
 	if (!result) {
 		return false;
 	}
@@ -592,7 +615,7 @@ bool IOMapSerialize::loadHouseInfo()
 		}
 	} while (result->next());
 
-	result = db.storeQuery("SELECT `house_id`, `listid`, `list` FROM `house_lists`");
+	result = db.storeQuery("SELECT `house_id`, `listid`, `list` FROM `house_lists`" + houseWorldWhere());
 	if (result) {
 		do {
 			auto house = g_game.map.houses.getHouse(result->getNumber<uint32_t>("house_id"));
@@ -603,7 +626,7 @@ bool IOMapSerialize::loadHouseInfo()
 	}
 
 	// Load house protection guests
-	result = db.storeQuery("SELECT `house_id`, `player_id` FROM `house_guests`");
+	result = db.storeQuery("SELECT `house_id`, `player_id` FROM `house_guests`" + houseWorldWhere());
 	if (result) {
 		do {
 			auto house = g_game.map.houses.getHouse(result->getNumber<uint32_t>("house_id"));
@@ -628,7 +651,7 @@ bool IOMapSerialize::saveHouseInfo()
 		return false;
 	}
 
-	DBInsert housesQuery("INSERT INTO `houses` (`id`, `type`, `owner`, `paid`, `warnings`, `is_protected`, `name`, `town_id`, `rent`, `size`, `beds`) VALUES ");
+	DBInsert housesQuery(fmt::format("INSERT INTO `houses` (`id`, `type`, `owner`, `paid`, `warnings`, `is_protected`, `name`, `town_id`, `rent`, `size`, `beds`{}) VALUES ", houseWorldColumn()));
 	housesQuery.upsert({"owner", "type", "paid", "warnings", "is_protected", "name", "town_id", "rent", "size", "beds"});
 
 	for (const auto& it : g_game.map.houses.getHouses()) {
@@ -636,12 +659,12 @@ bool IOMapSerialize::saveHouseInfo()
 		if (house->isPersistenceBlocked()) {
 			continue;
 		}
-		if (!housesQuery.addRow(fmt::format("{:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:s}, {:d}, {:d}, {:d}, {:d}",
+		if (!housesQuery.addRow(fmt::format("{:d}, {:d}, {:d}, {:d}, {:d}, {:d}, {:s}, {:d}, {:d}, {:d}, {:d}{}",
 		                                    house->getId(), static_cast<uint32_t>(house->getType()), house->getOwner(),
 		                                    house->getPaidUntil(), house->getPayRentWarnings(),
 		                                    (house->getProtected() ? 1 : 0), db.escapeString(house->getName()),
 		                                    house->getTownId(), house->getRent(), house->getTileCount(),
-		                                    house->getBedCount()))) {
+		                                    house->getBedCount(), houseWorldValue()))) {
 			return false;
 		}
 	}
@@ -650,7 +673,7 @@ bool IOMapSerialize::saveHouseInfo()
 		return false;
 	}
 
-	DBInsert stmt("INSERT INTO `house_lists` (`house_id`, `listid` , `list`) VALUES ");
+	DBInsert stmt(fmt::format("INSERT INTO `house_lists` (`house_id`, `listid`, `list`{}) VALUES ", houseWorldColumn()));
 
 	for (const auto& it : g_game.map.houses.getHouses()) {
 		House* house = it.second.get();
@@ -661,16 +684,16 @@ bool IOMapSerialize::saveHouseInfo()
 		auto listText = house->getAccessList(GUEST_LIST).value_or("");
 
 		if (!listText.empty()) {
-			if (!stmt.addRow(fmt::format("{:d}, {}, {:s}", house->getId(), tfs::to_underlying(GUEST_LIST),
-			                             db.escapeString(listText)))) {
+			if (!stmt.addRow(fmt::format("{:d}, {}, {:s}{}", house->getId(), tfs::to_underlying(GUEST_LIST),
+			                             db.escapeString(listText), houseWorldValue()))) {
 				return false;
 			}
 		}
 
 		listText = house->getAccessList(SUBOWNER_LIST).value_or("");
 		if (!listText.empty()) {
-			if (!stmt.addRow(fmt::format("{:d}, {}, {:s}", house->getId(), tfs::to_underlying(SUBOWNER_LIST),
-			                             db.escapeString(listText)))) {
+			if (!stmt.addRow(fmt::format("{:d}, {}, {:s}{}", house->getId(), tfs::to_underlying(SUBOWNER_LIST),
+			                             db.escapeString(listText), houseWorldValue()))) {
 				return false;
 			}
 		}
@@ -678,8 +701,8 @@ bool IOMapSerialize::saveHouseInfo()
 		for (const auto& door : house->getDoors()) {
 			listText = door->getAccessList().value_or("");
 			if (!listText.empty()) {
-				if (!stmt.addRow(fmt::format("{:d}, {:d}, {:s}", house->getId(), door->getDoorId(),
-				                             db.escapeString(listText)))) {
+				if (!stmt.addRow(fmt::format("{:d}, {:d}, {:s}{}", house->getId(), door->getDoorId(),
+				                             db.escapeString(listText), houseWorldValue()))) {
 					return false;
 				}
 			}
@@ -711,11 +734,11 @@ bool IOMapSerialize::saveHouseInTransaction(const House* house,
 	uint32_t houseId = house->getId();
 
 	// clear old tile data
-	if (!db.executeQuery(fmt::format("DELETE FROM `tile_store` WHERE `house_id` = {:d}", houseId))) {
+	if (!db.executeQuery(fmt::format("DELETE FROM `tile_store` WHERE `house_id` = {:d}{}", houseId, houseWorldAnd()))) {
 		return false;
 	}
 
-	DBInsert stmt("INSERT INTO `tile_store` (`house_id`, `data`) VALUES ");
+	DBInsert stmt(fmt::format("INSERT INTO `tile_store` (`house_id`, `data`{}) VALUES ", houseWorldColumn()));
 
 	PropWriteStream stream;
 	for (const auto& weakTile : house->getTiles()) {
@@ -723,7 +746,7 @@ bool IOMapSerialize::saveHouseInTransaction(const House* house,
 			saveTile(stream, tile.get(), &releasedBeds);
 
 			if (auto attributes = stream.getStream(); !attributes.empty()) {
-				if (!stmt.addRow(fmt::format("{:d}, {:s}", houseId, db.escapeString(attributes)))) {
+				if (!stmt.addRow(fmt::format("{:d}, {:s}{}", houseId, db.escapeString(attributes), houseWorldValue()))) {
 					return false;
 				}
 				stream.clear();

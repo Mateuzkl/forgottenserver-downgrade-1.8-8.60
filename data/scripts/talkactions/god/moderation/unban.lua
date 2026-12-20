@@ -3,7 +3,7 @@ local talkaction = TalkAction("/unban")
 function talkaction.onSay(player, words, param)
 	local resultId = db.storeQuery(
 		                 "SELECT `account_id`, `lastip` FROM `players` WHERE `name` = " ..
-			                 db.escapeString(param))
+			                 db.escapeString(param) .. MultiWorld.sqlFilter())
 	if resultId == false then return false end
 
 	db.asyncQuery("DELETE FROM `account_bans` WHERE `account_id` = " ..

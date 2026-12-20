@@ -83,6 +83,7 @@
     <ClCompile Include="..\src\vocation.cpp" />
     <ClCompile Include="..\src\weapons.cpp" />
     <ClCompile Include="..\src\wildcardtree.cpp" />
+    <ClCompile Include="..\src\world.cpp" />
     <ClCompile Include="..\src\xtea.cpp" />
     <ClCompile Include="..\src\zoneweather.cpp" />
     <ClCompile Include="..\src\main.cpp" />
@@ -323,6 +324,7 @@
     <ClInclude Include="..\src\vocation.h" />
     <ClInclude Include="..\src\weapons.h" />
     <ClInclude Include="..\src\wildcardtree.h" />
+    <ClInclude Include="..\src\world.h" />
     <ClInclude Include="..\src\xtea.h" />
     <ClInclude Include="..\src\zoneweather.h" />
     <ClInclude Include="..\src\mounts.h" />

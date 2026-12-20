@@ -1,3 +1,4 @@
+dofile(CORE_DIRECTORY .. "/lib/core/world.lua")
 dofile(CORE_DIRECTORY .. "/lib/core/achievements.lua")
 dofile(CORE_DIRECTORY .. "/lib/core/actionids.lua")
 dofile(CORE_DIRECTORY .. "/lib/core/class.lua")

@@ -3,7 +3,7 @@ local talkaction = TalkAction("/removetutor")
 function talkaction.onSay(player, words, param)
 	local resultId = db.storeQuery(
 		                 "SELECT `name`, `account_id`, (SELECT `type` FROM `accounts` WHERE `accounts`.`id` = `account_id`) AS `account_type` FROM `players` WHERE `name` = " ..
-			                 db.escapeString(param))
+			                 db.escapeString(param) .. MultiWorld.sqlFilter())
 	if resultId == false then
 		player:sendCancelMessage("A player with that name does not exist.")
 		return false
