@@ -126,6 +126,9 @@ public:
 	const WorldInfo* getCurrentWorld() const;
 	uint16_t getCurrentWorldId() const;
 	bool isMultiWorldEnabled() const;
+	// Multi-world with one Account Manager for every world (accountManagerWorld > 0): the
+	// id of the world that serves it. 0 when each world serves its own, or single world.
+	uint16_t getSharedAccountManagerWorldId() const;
 	// False once another process took this world's lock: its world data must not be saved.
 	bool ownsWorldData() const { return !worldClaimLost.load(std::memory_order_acquire); }
 

@@ -4108,6 +4108,7 @@ void LuaScriptInterface::registerFunctions()
 	registerEnumIn("configKeys", ConfigManager::WORLD_ID);
 	registerEnumIn("configKeys", ConfigManager::WORLD_GAME_PORT);
 	registerEnumIn("configKeys", ConfigManager::WORLD_STATUS_PORT);
+	registerEnumIn("configKeys", ConfigManager::ACCOUNT_MANAGER_WORLD);
 	registerEnumIn("configKeys", ConfigManager::STAIRHOP_DELAY);
 	registerEnumIn("configKeys", ConfigManager::MARKET_OFFER_DURATION);
 	registerEnumIn("configKeys", ConfigManager::EXP_SHARE_RANGE);

@@ -970,6 +970,14 @@ bool Game::isMultiWorldEnabled() const
 	return ConfigManager::getBoolean(ConfigManager::MULTI_WORLD_ENABLED);
 }
 
+uint16_t Game::getSharedAccountManagerWorldId() const
+{
+	if (!isMultiWorldEnabled()) {
+		return 0;
+	}
+	return static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::ACCOUNT_MANAGER_WORLD));
+}
+
 void Game::registerInstanceArea(uint32_t instanceId, const Position& fromPos, const Position& toPos)
 {
 	if (instanceId == 0) {

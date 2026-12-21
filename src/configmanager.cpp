@@ -395,6 +395,9 @@ bool ConfigManager::load()
 		integers[Integer::WORLD_ID] = std::clamp<int64_t>(getGlobalInteger(L, "worldId", 1), 1, std::numeric_limits<uint16_t>::max());
 		integers[Integer::WORLD_GAME_PORT] = std::clamp<int64_t>(getGlobalInteger(L, "worldGamePort", integers[Integer::GAME_PORT]), 1, std::numeric_limits<uint16_t>::max());
 		integers[Integer::WORLD_STATUS_PORT] = std::clamp<int64_t>(getGlobalInteger(L, "worldStatusPort", integers[Integer::STATUS_PORT]), 1, std::numeric_limits<uint16_t>::max());
+		// Multi-world: 0 = every world serves its own Account Manager; otherwise a single
+		// Account Manager, served by this world id, asks in which world a new character goes.
+		integers[Integer::ACCOUNT_MANAGER_WORLD] = std::clamp<int64_t>(getGlobalInteger(L, "accountManagerWorld", 1), 0, std::numeric_limits<uint16_t>::max());
 		integers[Integer::ADMIN_PORT] = getGlobalInteger(L, "adminPort", 7170); // Default admin port to 7170
 
 		integers[Integer::MARKET_OFFER_DURATION] = getGlobalInteger(L, "marketOfferDuration", 30 * 24 * 60 * 60);

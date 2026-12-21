@@ -128,6 +128,27 @@ public:
 	static bool setPassword(uint32_t accountId, const std::string& newPassword);
 	static bool setRecoveryKey(uint32_t accountId, const std::string& recoveryKey);
 	static bool resetPasswordWithRecoveryKey(uint32_t accountId, std::string_view verifiedHash, std::string_view password);
+	// Starting town, position, level and stats of a new character (newPlayer* in config.lua).
+	struct NewPlayerDefaults
+	{
+		uint16_t level = 1;
+		uint16_t magicLevel = 0;
+		uint32_t townId = 1;
+		int32_t posX = 0;
+		int32_t posY = 0;
+		int32_t posZ = 0;
+		uint32_t health = 150;
+		uint32_t mana = 0;
+		uint32_t cap = 400;
+	};
+	static NewPlayerDefaults getLocalNewPlayerDefaults();
+	// Multi-world: every world publishes its own at startup (server_config `new_player_<id>`),
+	// so a character created from another world's process starts with its world's settings.
+	static bool publishNewPlayerDefaults(uint16_t worldId);
+	// nullopt when the world has not published them (never started with this version).
+	static std::optional<NewPlayerDefaults> getNewPlayerDefaults(uint16_t worldId);
+	// worldId 0: this process's world. Another world's character uses that world's
+	// published NewPlayerDefaults, and is not created while it has none.
 	static bool createPlayer(uint32_t accountId, const std::string& name, uint16_t vocationId, PlayerSex_t sex,
 	                         uint16_t worldId = 0);
 	// expectedName: delete only while the character still has the name the owner confirmed.
@@ -137,9 +158,11 @@ public:
 	static std::vector<std::string> getPlayersByAccountId(uint32_t accountId);
 	// worldId 0: the world of this process.
 	static bool playerNameExists(const std::string& name, uint16_t worldId = 0);
-	// Characters of the account with this name in the world of this process: (guid, world id).
+	// Characters of the account with this name in the world of this process (every world with
+	// everyWorld): (guid, world id).
 	static std::vector<std::pair<uint32_t, uint16_t>> getAccountCharactersByName(uint32_t accountId,
-	                                                                             std::string_view name);
+	                                                                             std::string_view name,
+	                                                                             bool everyWorld = false);
 	static bool accountNameExists(const std::string& name);
 	// Resolves a login identifier (account name or email) to the stored account name.
 	static std::optional<std::string> resolveAccountNameByIdentifier(std::string_view identifier);

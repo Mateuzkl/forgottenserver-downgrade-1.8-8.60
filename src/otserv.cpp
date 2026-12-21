@@ -12,6 +12,7 @@
 #include "databasetasks.h"
 #include "game.h"
 #include "imbuement.h"
+#include "iologindata.h"
 #include "outfit.h"
 #include "store/store_catalog.h"
 #include "logger.h"
@@ -516,6 +517,14 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 		if (std::string claimError; !g_game.getWorlds().claimCurrentWorld(claimError)) {
 			startupErrorMessage(fmt::format("Cannot start world {}: {}", worldId, claimError));
 			return false;
+		}
+
+		// A shared Account Manager in another world creates this world's characters with
+		// these settings (this world's config.lua and map).
+		if (!IOLoginData::publishNewPlayerDefaults(worldId)) {
+			LOG_WARN("[World] Could not publish the new character settings of world {}: another world cannot "
+			         "create characters for it.",
+			         worldId);
 		}
 
 		// Each world serves its own Account Manager: the login list sends it with this

@@ -907,6 +907,12 @@ void ProtocolGame::finishLogin(uint32_t reservedGuid, uint32_t accountId, bool l
 			return;
 		}
 		player->accountNumber = accountId;
+		// Each Account Manager session gets an instance of its own: it sees no player,
+		// monster or NPC of the world that hosts it, and nobody sees it, whatever its position.
+		static std::atomic<uint32_t> nextAccountManagerInstance{0};
+		player->setInstanceID(ACCOUNT_MANAGER_INSTANCE_BASE |
+		                      (nextAccountManagerInstance.fetch_add(1, std::memory_order_relaxed) &
+		                       ~ACCOUNT_MANAGER_INSTANCE_BASE));
 	} else if (accountId == 1 || player->getAccount() != accountId) {
 		g_game.releaseLogin(reservedGuid);
 		disconnectClient("Your character could not be loaded.");

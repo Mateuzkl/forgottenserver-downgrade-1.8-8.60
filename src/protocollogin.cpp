@@ -485,20 +485,28 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 	std::vector<CharacterListEntry> accountManagers;
 	const bool hasAccountManager = ConfigManager::getBoolean(ConfigManager::ACCOUNT_MANAGER);
 
+	// Multi-world with one shared Account Manager: it is served by accountManagerWorld but
+	// listed under "Account Manager", not under the name of the world that hosts it (it
+	// asks in which world each new character goes).
+	const uint16_t sharedManagerWorld = g_game.getSharedAccountManagerWorldId();
+	const std::string sharedManagerLabel{"Account Manager"};
+
 	if (hasAccountManager && account.id != 1) {
 		if (g_game.isMultiWorldEnabled()) {
-			// One Account Manager per world, each with the address of its own world: it
-			// creates and manages that world's characters, and the session goes to that
-			// world's process. A world without its row (not started yet) is left out.
-			if (DBResult_ptr managers = Database::getInstance().storeQuery(
+			// Without a shared one, one Account Manager per world, each with the address of
+			// its own world: it creates and manages that world's characters, and the session
+			// goes to that world's process. A world without its row (not started yet) is left out.
+			if (DBResult_ptr managers = Database::getInstance().storeQuery(fmt::format(
 			        "SELECT w.`id`, w.`name`, w.`ip`, w.`port` FROM `players` p INNER JOIN `worlds` w ON w.`id` = p.`world_id` "
-			        "WHERE p.`account_id` = 1 AND p.`name` = 'Account Manager' AND p.`deletion` = 0 ORDER BY w.`id` ASC")) {
+			        "WHERE p.`account_id` = 1 AND p.`name` = 'Account Manager' AND p.`deletion` = 0{} ORDER BY w.`id` ASC",
+			        sharedManagerWorld != 0 ? fmt::format(" AND w.`id` = {:d}", sharedManagerWorld) : std::string{}))) {
 				do {
 					CharacterListEntry accountManager;
 					accountManager.name = "Account Manager";
 					accountManager.vocation = "Account Manager";
 					accountManager.worldId = managers->getNumber<uint16_t>("id");
-					accountManager.worldName = managers->getString("name");
+					accountManager.worldName =
+					    sharedManagerWorld != 0 ? sharedManagerLabel : std::string{managers->getString("name")};
 					accountManager.worldIp = managers->getString("ip");
 					accountManager.worldPort = managers->getNumber<uint16_t>("port");
 					accountManagers.push_back(std::move(accountManager));
@@ -523,13 +531,14 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 	    "COALESCE(s.`value`, 0) AS `daily_storage`{} "
 	    "FROM `players` p {}"
 	    "LEFT JOIN `player_storage` s ON s.`player_id` = p.`id` AND s.`key` = {:d} "
-	    "WHERE p.`account_id` = {:d} AND p.`deletion` = 0 AND (p.`account_id` <> 1 OR p.`name` = 'Account Manager') "
+	    "WHERE p.`account_id` = {:d} AND p.`deletion` = 0 AND (p.`account_id` <> 1 OR (p.`name` = 'Account Manager'{})) "
 	    "AND NOT EXISTS (SELECT 1 FROM `character_auctions` a WHERE a.`player_id` = p.`id` AND a.`status` = {}) "
 	    "ORDER BY {}p.`name` ASC",
 	    multiWorld ? ", p.`world_id`, w.`name` AS `world_name`, w.`ip` AS `world_ip`, w.`port` AS `world_port`" : "",
 	    multiWorld ? "INNER JOIN `worlds` w ON w.`id` = p.`world_id` " : "",
-	    STORAGE_DAILY_REWARD_LAST_DAY, account.id, CharacterBazaar::AUCTION_STATUS_ACTIVE,
-	    multiWorld ? "w.`id` ASC, " : ""));
+	    STORAGE_DAILY_REWARD_LAST_DAY, account.id,
+	    sharedManagerWorld != 0 ? fmt::format(" AND p.`world_id` = {:d}", sharedManagerWorld) : std::string{},
+	    CharacterBazaar::AUCTION_STATUS_ACTIVE, multiWorld ? "w.`id` ASC, " : ""));
 	if (result) {
 		do {
 			CharacterListEntry character;
@@ -546,6 +555,9 @@ void ProtocolLogin::getCharacterList(std::string_view accountName, std::string_v
 				character.worldName = result->getString("world_name");
 				character.worldIp = result->getString("world_ip");
 				character.worldPort = result->getNumber<uint16_t>("world_port");
+				if (account.id == 1 && sharedManagerWorld != 0) {
+					character.worldName = sharedManagerLabel;
+				}
 			}
 
 			int64_t lastClaimDay = result->getNumber<int64_t>("daily_storage");

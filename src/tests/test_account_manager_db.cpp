@@ -187,11 +187,15 @@ TEST_CASE(account_manager_multi_world_names_and_deletion)
 	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_LEVEL, 1);
 	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_TOWN_ID, 1);
 	ConfigManager::setBoolean(ConfigManager::MULTI_WORLD_ENABLED, true);
+	ConfigManager::setInteger(ConfigManager::ACCOUNT_MANAGER_WORLD, 0);
 	CHECK(db.executeQuery("INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation) VALUES "
 	                      "(1, 'Astra Server', 'pvp', '', '', '127.0.0.1', 7172, 7171, 1), "
 	                      "(2, 'NexaServer 2', 'pvp', '', '', '127.0.0.1', 7272, 7271, 1) "
 	                      "ON DUPLICATE KEY UPDATE name = VALUES(name), creation = VALUES(creation)"));
 	CHECK(g_game.getWorlds().load());
+	// Every world publishes its new character settings at startup.
+	CHECK(IOLoginData::publishNewPlayerDefaults(1));
+	CHECK(IOLoginData::publishNewPlayerDefaults(2));
 	g_game.getWorlds().setCurrentWorld(1);
 
 	Player owner(nullptr);
@@ -255,6 +259,93 @@ TEST_CASE(account_manager_multi_world_names_and_deletion)
 	CHECK(field(fmt::format("SELECT deletion AS value FROM players WHERE id = {}", busyHero)) == "0");
 	CHECK(say({"delete", "Busy Hero", "yes"}).find("has been deleted") != std::string::npos);
 
+	ConfigManager::setBoolean(ConfigManager::MULTI_WORLD_ENABLED, false);
+	g_game.getWorlds().setCurrentWorld(1);
+}
+
+TEST_CASE(account_manager_shared_world_choice)
+{
+	// One Account Manager for every world (accountManagerWorld = 1), served by world 1: it
+	// asks the world of each new character and manages the characters of every world.
+	connectDisposableDatabase();
+	DBTransaction fixture;
+	CHECK(fixture.begin());
+	auto& db = Database::getInstance();
+	ConfigManager::setBoolean(ConfigManager::ACCOUNT_MANAGER, true);
+	ConfigManager::setBoolean(ConfigManager::GENERATE_ACCOUNT_NUMBER, false);
+	ConfigManager::setBoolean(ConfigManager::START_CHOOSEVOC, false);
+	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_TOWN_ID, 1);
+	ConfigManager::setBoolean(ConfigManager::MULTI_WORLD_ENABLED, true);
+	ConfigManager::setInteger(ConfigManager::ACCOUNT_MANAGER_WORLD, 1);
+	CHECK(db.executeQuery("INSERT INTO worlds (id, name, type, motd, location, ip, port, port_status, creation) VALUES "
+	                      "(1, 'Astra Server', 'pvp', '', '', '127.0.0.1', 7172, 7171, 1), "
+	                      "(2, 'NexaServer 2', 'pvp', '', '', '127.0.0.1', 7272, 7271, 1) "
+	                      "ON DUPLICATE KEY UPDATE name = VALUES(name), creation = VALUES(creation)"));
+	CHECK(g_game.getWorlds().load());
+	// World 2 publishes level 20, world 1 level 1: each from its own config.lua.
+	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_LEVEL, 20);
+	CHECK(IOLoginData::publishNewPlayerDefaults(2));
+	ConfigManager::setInteger(ConfigManager::NEW_PLAYER_LEVEL, 1);
+	CHECK(IOLoginData::publishNewPlayerDefaults(1));
+	g_game.getWorlds().setCurrentWorld(1);
+
+	Player owner(nullptr);
+	owner.setAccountManagerMode(ACCOUNT_MANAGER_NEW);
+	for (const auto* line : {"account", "shared-password", "yes", "SharedOwner", "shared@example.test", "yes"}) {
+		owner.manageAccount(line);
+	}
+	CHECK(owner.getAccountManagerMode() == ACCOUNT_MANAGER_ACCOUNT);
+	const uint32_t ownerId = owner.getAccount();
+	CHECK(ownerId > 1);
+	const auto say = [&owner](std::initializer_list<const char*> lines) {
+		std::string last;
+		for (const auto* line : lines) {
+			last = AccountManagerSecurityTestAccess::reply(owner, line);
+		}
+		return last;
+	};
+	const auto levelIn = [ownerId](const char* name, int world) {
+		return field(fmt::format("SELECT COALESCE(MAX(level), 0) AS value FROM players WHERE account_id = {} AND "
+		                         "name = '{}' AND world_id = {}",
+		                         ownerId, name, world));
+	};
+
+	// The world question comes after the sex (no vocation choice here).
+	const auto asked = say({"character", "Far Made", "yes", "male", "yes"});
+	CHECK(asked.find("In which world should this character be created?") != std::string::npos);
+	CHECK(asked.find("2 - 'NexaServer 2'") != std::string::npos);
+	// A character of world 2 created by world 1's process starts with world 2's published
+	// settings (the creation reply goes to the player, so the row is checked).
+	say({"2"});
+	CHECK(levelIn("Far Made", 2) == "20");
+	say({"character", "Near Made", "yes", "male", "yes", "astra server"});
+	CHECK(levelIn("Near Made", 1) == "1");
+
+	// The same name is allowed in another world, refused in the same one.
+	say({"character", "Far Made", "yes", "male", "yes", "1"});
+	CHECK(levelIn("Far Made", 1) == "1");
+	CHECK(say({"character", "Far Made", "yes", "male", "yes", "2"}).find("already exists in NexaServer 2") !=
+	      std::string::npos);
+	say({"cancel"});
+
+	// A world that has not published its settings is not offered for creation.
+	CHECK(db.executeQuery("DELETE FROM server_config WHERE config = 'new_player_2'"));
+	CHECK(say({"character", "Early Made", "yes", "male", "yes", "2"}).find("is not ready for new characters") !=
+	      std::string::npos);
+	say({"cancel"});
+	CHECK(levelIn("Early Made", 2) == "0");
+
+	// A name in two worlds: it asks from which world, and deletes only that one.
+	CHECK(say({"delete", "Far Made", "yes"}).find("in more than one world") != std::string::npos);
+	CHECK(say({"2"}).find("has been deleted") != std::string::npos);
+	CHECK(field(fmt::format("SELECT deletion > 0 AS value FROM players WHERE account_id = {} AND name = 'Far Made' "
+	                        "AND world_id = 2",
+	                        ownerId)) == "1");
+	CHECK(field(fmt::format("SELECT deletion AS value FROM players WHERE account_id = {} AND name = 'Far Made' "
+	                        "AND world_id = 1",
+	                        ownerId)) == "0");
+
+	ConfigManager::setInteger(ConfigManager::ACCOUNT_MANAGER_WORLD, 0);
 	ConfigManager::setBoolean(ConfigManager::MULTI_WORLD_ENABLED, false);
 	g_game.getWorlds().setCurrentWorld(1);
 }

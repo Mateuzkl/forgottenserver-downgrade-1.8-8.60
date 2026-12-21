@@ -2,8 +2,9 @@
 # Two-world lab: one disposable MariaDB/MySQL, two TFS processes that share it.
 #   world 1 "Astra Server"  login/status 7171, game 7172, admin 7170 (login server)
 #   world 2 "NexaServer 2"  game 7272, status 7271, admin 7270 (no login port)
-# It checks the character list, game logins per world, one Account Manager per world,
-# that two worlds never see each other's players at the same position, the world lock,
+# It checks the character list, game logins per world, the shared Account Manager (one
+# in the list, it asks the world of each new character, each session in an instance of
+# its own), that two worlds never see each other's players at the same position, the world lock,
 # per-world house data and world 2 running alone.
 # For a local machine you own: it starts and stops its own database and servers.
 # usage: tools/loadbot/multiworld_lab.sh [tfs binary, default ./tfs]
@@ -16,10 +17,11 @@ fixture=$(mktemp -d /tmp/mwlab-mysql.XXXXXXXX)
 run1=$(mktemp -d /tmp/mwlab-w1.XXXXXXXX)
 run2=$(mktemp -d /tmp/mwlab-w2.XXXXXXXX)
 run3=$(mktemp -d /tmp/mwlab-w3.XXXXXXXX)
-socket="$fixture/mysql.sock"; mpid=; p1=; p2=; hold=; live=; ns1=; ns2=
+socket="$fixture/mysql.sock"; mpid=; p1=; p2=; hold=; holdam=; live=; ns1=; ns2=
 fails=0
 cleanup() {
     [[ -n "$hold" ]] && kill "$hold" 2>/dev/null && wait "$hold" 2>/dev/null
+    [[ -n "$holdam" ]] && kill "$holdam" 2>/dev/null && wait "$holdam" 2>/dev/null
     [[ -n "$live" ]] && kill "$live" 2>/dev/null && wait "$live" 2>/dev/null
     # unshare ignores SIGTERM while it waits: signal the server (its child) first.
     for ns in "$ns2" "$ns1"; do
@@ -135,6 +137,9 @@ q "INSERT INTO market_statistics (itemtype, world_id, sale, day, transactions, t
 
 echo "== world 2 =="
 mkconf "$run2" 2 false "NexaServer 2" 7270
+# World 2 starts its characters at another level: the shared Account Manager (world 1)
+# must use it for world 2's characters.
+sed -i -e 's/^newPlayerLevel = .*/newPlayerLevel = 20/' -e 's/^newPlayerCap = .*/newPlayerCap = 777/' "$run2/config.lua"
 (cd "$run2" && exec ./tfs > server.log 2>&1) & p2=$!
 wait_online "$run2/server.log" "$p2" || exit 1
 check "world 2 banner shows its own ports" "1" "$(grep -c 'Ports *- / 7272' "$run2/server.log")"
@@ -150,7 +155,7 @@ echo "== character list from the login server (7171) =="
 list=$(probe charlist --port 7171)
 echo "$list" | python3 -c 'import json,sys; [print("      ", c) for c in json.load(sys.stdin)]'
 check "character list carries the world of each character" \
-  '[["Account Manager", "Astra Server", 7172], ["Account Manager", "NexaServer 2", 7272], ["Astra Knight", "Astra Server", 7172], ["Twin Name", "Astra Server", 7172], ["Nexa Knight", "NexaServer 2", 7272], ["Twin Name", "NexaServer 2", 7272]]' \
+  '[["Account Manager", "Account Manager", 7172], ["Astra Knight", "Astra Server", 7172], ["Twin Name", "Astra Server", 7172], ["Nexa Knight", "NexaServer 2", 7272], ["Twin Name", "NexaServer 2", 7272]]' \
   "$(echo "$list" | python3 -c 'import json,sys; print(json.dumps([[c["name"], c["world"], c["port"]] for c in json.load(sys.stdin)]))')"
 
 echo "== game logins =="
@@ -163,23 +168,38 @@ check "Twin Name on world 2" "OK" "$(probe game --port 7272 --character 'Twin Na
 sleep 2
 check "only the world 2 Twin Name logged in" "1:0 2:1" "$(q "SELECT world_id, lastlogin > 0 FROM players WHERE name = 'Twin Name' ORDER BY world_id" | tr '\t' ':' | tr '\n' ' ' | sed 's/ $//')"
 
-echo "== one Account Manager per world =="
-check "each world has its own Account Manager row" "1 2" "$(q "SELECT world_id FROM players WHERE account_id = 1 AND name = 'Account Manager' ORDER BY world_id" | tr '\n' ' ' | sed 's/ $//')"
-create="character|%s|yes|male|yes|knight|yes"
-r=$(probe game --port 7272 --character 'Account Manager' --say "$(printf "$create" 'Nexa Made')" --hold 1)
-echo "$r" | sed -n 's/^HEARD: /      heard: /p' | cut -c1-300
-check "Account Manager of world 2 logs in on world 2" "OK" "$(echo "$r" | head -1)"
-check "a character made by the Account Manager of world 2 is in world 2" "2" "$(q "SELECT world_id FROM players WHERE name = 'Nexa Made'")"
-r=$(probe game --port 7172 --character 'Account Manager' --say "$(printf "$create" 'Astra Made')" --hold 1)
-check "a character made by the Account Manager of world 1 is in world 1" "1" "$(q "SELECT world_id FROM players WHERE name = 'Astra Made'")"
+echo "== one shared Account Manager (accountManagerWorld = 1) =="
+check "each world still has its Account Manager row" "1 2" "$(q "SELECT world_id FROM players WHERE account_id = 1 AND name = 'Account Manager' ORDER BY world_id" | tr '\n' ' ' | sed 's/ $//')"
+am() { probe game --port 7172 --character 'Account Manager' --say "$1" --hold 1; }
+create="character|%s|yes|male|yes|knight|yes|%s"
+r=$(am "$(printf "$create" 'Nexa Made' 2)")
+echo "$r" | sed -n 's/^HEARD: /      heard: /p' | cut -c1-400
+check "the Account Manager asks the world after the vocation" "1" "$(echo "$r" | grep -c "In which world should this character be created? Type the world name or number: 1 - 'Astra Server', 2 - 'NexaServer 2'")"
+check "world 2 by number: the character is in world 2" "2" "$(q "SELECT world_id FROM players WHERE name = 'Nexa Made'")"
+am "$(printf "$create" 'Astra Made' 'astra server')" > /dev/null
+check "world 1 by name (any case): the character is in world 1" "1" "$(q "SELECT world_id FROM players WHERE name = 'Astra Made'")"
+check "each world's character starts with its own world's newPlayer settings" "Astra Made 8 470 | Nexa Made 20 777" \
+  "$(q "SELECT CONCAT(name, ' ', level, ' ', cap) FROM players WHERE name IN ('Astra Made', 'Nexa Made') ORDER BY name" | paste -sd'|' | sed 's/|/ | /')"
+saved=$(q "SELECT value FROM server_config WHERE config = 'new_player_2'")
+q "DELETE FROM server_config WHERE config = 'new_player_2'"
+r=$(am "$(printf "$create" 'Early Made' 2)")
+check "a world that has not published its settings is not offered for creation" "1 0" "$(echo "$r" | grep -c 'NexaServer 2 is not ready for new characters yet') $(q "SELECT COUNT(*) FROM players WHERE name = 'Early Made'")"
+q "INSERT INTO server_config (config, value) VALUES ('new_player_2', '$saved')"
+r=$(am "$(printf "$create" 'Lost Made' 9)")
+check "an unknown world is asked again, nothing created" "1 0" "$(echo "$r" | grep -c "I don't know that world") $(q "SELECT COUNT(*) FROM players WHERE name = 'Lost Made'")"
+r=$(am "$(printf "$create" 'Twin Name' 2)")
+check "a name taken in the chosen world is refused" "1 2" "$(echo "$r" | grep -c 'already exists in NexaServer 2') $(q "SELECT COUNT(*) FROM players WHERE name = 'Twin Name'")"
+am "$(printf "$create" 'Nexa Knight' 1)" > /dev/null
+check "the same name in another world is allowed" "1 2" "$(q "SELECT world_id FROM players WHERE name = 'Nexa Knight' ORDER BY world_id" | tr '\n' ' ' | sed 's/ $//')"
 check "Nexa Made logs in on world 2" "OK" "$(probe game --port 7272 --character 'Nexa Made')"
 r=$(probe game --port 7172 --character 'Nexa Made'); check "Nexa Made refused on world 1" "REFUSED" "${r%%:*}"
-probe game --port 7272 --character 'Account Manager' --say "delete|Astra Made|yes" --hold 1 > /dev/null
-check "the Account Manager of world 2 cannot delete a world 1 character" "0" "$(q "SELECT deletion FROM players WHERE name = 'Astra Made'")"
-# Control: the same request through world 1's Account Manager does delete it, so the
-# check above fails when the request is refused, not when it is never processed.
-probe game --port 7172 --character 'Account Manager' --say "delete|Astra Made|yes" --hold 1 > /dev/null
-check "the Account Manager of world 1 can delete its world 1 character" "1" "$(q "SELECT deletion <> 0 FROM players WHERE name = 'Astra Made'")"
+am "delete|Nexa Made|yes" > /dev/null
+check "the shared Account Manager deletes a world 2 character" "1" "$(q "SELECT deletion <> 0 FROM players WHERE name = 'Nexa Made'")"
+r=$(am "delete|Nexa Knight|yes|2")
+check "a name in two worlds: it asks from which world" "1" "$(echo "$r" | grep -c 'in more than one world. From which world should it be deleted?')"
+check "only the chosen world's character is deleted" "1:0 2:1" "$(q "SELECT world_id, deletion <> 0 FROM players WHERE name = 'Nexa Knight' ORDER BY world_id" | tr '\t' ':' | tr '\n' ' ' | sed 's/ $//')"
+q "UPDATE players SET deletion = 0 WHERE name = 'Nexa Knight'"
+q "DELETE FROM players WHERE name = 'Nexa Knight' AND world_id = 1"
 
 echo "== /coins changes the account balance under a row lock =="
 # A gamemaster in world 1 adjusts the coins of a world 1 character; the balance is the
@@ -199,21 +219,38 @@ python3 "$here/multiworld_probe.py" "$here" game --port 7172 --key "$src/key.pem
 check "addTibiaCoins and removeTibiaCoins apply, a removal above the balance is refused" "20" "$(q "SELECT tibia_coins FROM accounts WHERE id = 900002")"
 
 echo "== the worlds do not see each other at the same position =="
-# Astra Knight stands on world 1 where the Account Manager appears. The Account Manager
-# of world 2 and Nexa Knight (world 2, same position) must not see it; the Account Manager
-# of world 1 (the control) must.
+# Astra Knight stands on world 1 where the Account Manager appears. Lab Peer (another
+# account, world 1, same position) is the control and must see it; Nexa Knight (world 2,
+# same position) and every Account Manager session (a private instance) must not.
+q "INSERT INTO accounts (id, name, password, type) VALUES (900003, 'mwpeer', SHA1('mwpass'), 1)"
+q "INSERT INTO players (name, account_id, level, vocation, health, healthmax, experience, mana, manamax, cap, town_id, conditions, world_id)
+   VALUES ('Lab Peer', 900003, 8, 4, 185, 185, 4200, 90, 90, 470, 1, '', 1)"
+peer() { python3 "$here/multiworld_probe.py" "$here" game --port 7172 --key "$src/key.pem" --account mwpeer --password mwpass --character 'Lab Peer' "$@"; }
 q "UPDATE players p JOIN (SELECT posx, posy, posz FROM players WHERE account_id = 1 AND name = 'Account Manager' AND world_id = 1) am
-   SET p.posx = am.posx, p.posy = am.posy, p.posz = am.posz WHERE p.name IN ('Astra Knight', 'Nexa Knight')"
+   SET p.posx = am.posx, p.posy = am.posy, p.posz = am.posz WHERE p.name IN ('Astra Knight', 'Nexa Knight', 'Lab Peer')"
 probe game --port 7172 --character 'Astra Knight' --hold 25 > "$run1/hold.log" 2>&1 & hold=$!
 sleep 3
 check "Astra Knight is online on world 1" "1" "$(q "SELECT COUNT(*) FROM players_online o JOIN players p ON p.id = o.player_id WHERE p.name = 'Astra Knight' AND o.world_id = 1")"
+r=$(peer --look 'Astra Knight' --hold 2)
+check "control: Lab Peer (another account, world 1, same position) sees Astra Knight" "SEEN: Astra Knight" "$(echo "$r" | grep '^SEEN')"
 r=$(probe game --port 7172 --character 'Account Manager' --look 'Astra Knight' --hold 2)
-check "control: the Account Manager of world 1 sees Astra Knight" "SEEN: Astra Knight" "$(echo "$r" | grep '^SEEN')"
+check "the shared Account Manager (world 1) does not see Astra Knight" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
 r=$(probe game --port 7272 --character 'Account Manager' --look 'Astra Knight' --hold 2)
 check "the Account Manager of world 2 does not see Astra Knight" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
 r=$(probe game --port 7272 --character 'Nexa Knight' --look 'Astra Knight' --hold 2)
 check "Nexa Knight (world 2, same position) does not see Astra Knight" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
 wait "$hold"; hold=
+# The other way round: a player next to a live Account Manager session does not see it.
+# Astra Knight stands on the same tile at the same time: Lab Peer seeing it proves the
+# look ran while both were there.
+probe game --port 7172 --character 'Astra Knight' --hold 14 > "$run1/hold.log" 2>&1 & hold=$!
+probe game --port 7172 --character 'Account Manager' --hold 12 > "$run1/hold-am.log" 2>&1 & holdam=$!
+sleep 4
+r=$(peer --look 'Account Manager|Astra Knight' --hold 2)
+check "Lab Peer sees Astra Knight but not the Account Manager on its tile" "SEEN: Astra Knight" "$(echo "$r" | grep '^SEEN')"
+wait "$holdam"; wait "$hold"; hold=; holdam=
+check "the Account Manager session was online during that look" "OK" "$(head -1 "$run1/hold-am.log")"
+check "the Account Manager keeps its position after logout" "1" "$(q "SELECT COUNT(*) FROM players a JOIN players k ON k.name = 'Lab Peer' WHERE a.account_id = 1 AND a.name = 'Account Manager' AND a.world_id = 1 AND a.posx = k.posx AND a.posy = k.posy AND a.posz = k.posz")"
 
 echo "== one process per world =="
 check "world 1 and world 2 hold their locks" "2" "$(q "SELECT COUNT(*) FROM server_config WHERE config IN ('world_lock_1', 'world_lock_2')")"
