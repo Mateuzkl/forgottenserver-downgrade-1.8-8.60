@@ -1043,4 +1043,7 @@ enum GuildLevel_t : uint8_t
 inline constexpr int32_t FORGE_DUST_STORAGE = 10000;
 inline constexpr int32_t FORGE_DUST_LIMIT_STORAGE = 10001;
 
+// Instance ids from here up are private instances of Account Manager sessions.
+inline constexpr uint32_t ACCOUNT_MANAGER_INSTANCE_BASE = 0xF0000000;
+
 #endif

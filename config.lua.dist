@@ -111,6 +111,11 @@ worldLocation = "South America"
 worldIp = ip
 worldGamePort = gameProtocolPort
 worldStatusPort = statusProtocolPort
+-- One Account Manager for every world, served by this world id: the character list shows
+-- it once (world column "Account Manager", not a world name), and it asks in which world each new character goes. Each
+-- session sees nobody and is seen by nobody. 0 = every world serves its own Account Manager.
+-- Must be the same in every world's config.
+accountManagerWorld = 1
 
 -- Connection Limits Config
 -- NOTE: maxConnections: maximum total concurrent connections (0 = no limit)

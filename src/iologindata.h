@@ -137,9 +137,11 @@ public:
 	static std::vector<std::string> getPlayersByAccountId(uint32_t accountId);
 	// worldId 0: the world of this process.
 	static bool playerNameExists(const std::string& name, uint16_t worldId = 0);
-	// Characters of the account with this name in the world of this process: (guid, world id).
+	// Characters of the account with this name in the world of this process (every world with
+	// everyWorld): (guid, world id).
 	static std::vector<std::pair<uint32_t, uint16_t>> getAccountCharactersByName(uint32_t accountId,
-	                                                                             std::string_view name);
+	                                                                             std::string_view name,
+	                                                                             bool everyWorld = false);
 	static bool accountNameExists(const std::string& name);
 	// Resolves a login identifier (account name or email) to the stored account name.
 	static std::optional<std::string> resolveAccountNameByIdentifier(std::string_view identifier);

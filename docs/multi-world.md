@@ -60,8 +60,9 @@ No code change is needed. For world N:
    its Account Manager and the rows of its houses.
 4. Web client: add a bridge for its game port and a `websocketOverrides` entry
    (see below). Desktop clients need nothing: the character list carries the
-   endpoint. In AstraClient's `init.lua`, an entry with `world = "Third World"`
-   lists only that world's characters.
+   endpoint. In AstraClient's `init.lua`, one entry without `world` lists every
+   character as "Name (World)", like the global client; an entry with
+   `world = "Third World"` lists only that world's characters.
 
 Character IDs are unique across all worlds, so tables keyed by `player_id`
 (items, depot, inbox, storages, bestiary, prey, outfits...) stay with their
@@ -69,10 +70,32 @@ character and need no `world_id`.
 
 ## Account Manager
 
-Every world serves its own Account Manager: a row of account 1 named "Account
-Manager" with its `world_id`. World 1's comes from the schema; any other world
-copies it into its own world on its first start. The login service lists one
-Account Manager per world, each with the address and game port of its world, so:
+Every world has an Account Manager row: account 1, named "Account Manager", with
+its `world_id`. World 1's comes from the schema; any other world copies it into
+its own world on its first start.
+
+Each Account Manager session is placed in a private instance: it sees no player,
+monster or NPC of the world that hosts it, and nobody sees it, even standing on
+the same tile. It keeps its position on logout.
+
+### One Account Manager for every world (default)
+
+With `accountManagerWorld = 1` (the default; set the same value in every world's
+config) the login service lists a single Account Manager, with "Account Manager"
+in place of a world name, and the session goes to world 1's process. It:
+
+- asks, after the vocation (or the sex, without `newPlayerChooseVoc`), in which
+  world the character goes: the world number or name, e.g. `2` or `Nexa Server`.
+  The name is checked in that world (names are unique per world, so "Sky" can
+  exist in world 1 and world 2), and so is the 15-character limit;
+- deletes a character of any world; with the same name in more than one world it
+  asks from which world;
+- lists the worlds read at startup: restart the hosting world after adding one.
+
+### One Account Manager per world
+
+With `accountManagerWorld = 0` the login service lists one Account Manager per
+world, each with the address and game port of its world, so:
 
 - choosing the Account Manager of world 2 opens a session on world 2's process;
 - it creates characters in world 2 only, with names checked in world 2;

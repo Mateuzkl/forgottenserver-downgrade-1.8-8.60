@@ -2084,12 +2084,29 @@ private:
 		std::string string1;
 		std::string string2;
 		std::string accountName;
-		// (guid, world) of this world's character named string1 when the owner chose to delete it.
+		// World the new character goes to (0: this process's world).
+		uint16_t worldId{0};
+		// (id, name) of every world, for a shared Account Manager (accountManagerRefreshWorlds).
+		std::vector<std::pair<uint16_t, std::string>> worlds;
+		// (guid, world) of the characters named string1 when the owner chose to delete it:
+		// this world's only, or every world's with a shared Account Manager.
 		std::vector<std::pair<uint32_t, uint16_t>> deleteCandidates;
 	} managerData;
 
-	// Account Manager helpers (implemented in player.cpp). With multi-world each world serves
-	// its own Account Manager, which creates and manages the characters of its world only.
+	// Account Manager helpers (implemented in player.cpp). With multi-world either each world
+	// serves its own Account Manager, which creates and manages the characters of its world
+	// only, or one shared Account Manager (accountManagerWorld) manages every world's
+	// characters and asks in which world a new character goes.
+	void accountManagerRefreshWorlds();
+	bool accountManagerIsShared() const;
+	std::string accountManagerWorldPrompt(
+	    std::string_view question = "In which world should this character be created?") const;
+	const std::pair<uint16_t, std::string>* accountManagerParseWorld(const std::string& text) const;
+	// The world step reached once the vocation (or sex) is confirmed.
+	void accountManagerAskWorld(std::ostringstream& msg);
+	// No room for one more character: this world full, or every world full with a shared
+	// Account Manager.
+	bool accountManagerAccountFull() const;
 	bool accountManagerNameTaken(const std::string& name) const;
 	void accountManagerCreateCharacter();
 	void accountManagerDeleteCharacter(uint32_t playerId, std::ostringstream& msg);
