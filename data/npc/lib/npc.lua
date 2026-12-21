@@ -1047,6 +1047,16 @@ do
 		end, {})
 	end
 
+	local function inferShopService(items)
+		if #items == 0 then return "" end
+		for _, item in ipairs(items) do
+			if type(item.name) ~= "string" or not item.name:lower():find("potion", 1, true) then
+				return "Shop"
+			end
+		end
+		return "Potions"
+	end
+
 	function NpcType:register(npcConfig)
 		npcConfig = npcConfig or {}
 		if type(npcConfig.sounds) == "table" then
@@ -1060,6 +1070,8 @@ do
 		local compatData = RevNpcTypeCompatGetData and RevNpcTypeCompatGetData(self) or {}
 		local handler = NpcHandler.__modernCompatLastCreated
 		local shopItems = normalizeShopItems(npcConfig.shop, npcName)
+		self:parameters("locationService", npcConfig.locationService or "")
+		self:parameters("locationShop", inferShopService(shopItems))
 		local currency = resolveCurrencyId(npcConfig.currency)
 		local speechBubble = npcConfig.speechBubble or npcConfig.speechbubble or 0
 

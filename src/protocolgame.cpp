@@ -125,6 +125,7 @@ std::size_t getReadableBytes(const NetworkMessage& msg)
 std::deque<std::pair<int64_t, uint32_t>> waitList; // (timeout, player guid)
 std::size_t priorityCount = 0;
 constexpr int64_t CAST_SWITCH_COOLDOWN_MS = 500;
+constexpr uint8_t CYCLOPEDIA_LOCATIONS_OPCODE = 148;
 constexpr uint8_t HELPER_OPCODE_CAVEBOT = 210;
 constexpr uint8_t HELPER_OPCODE_CAST_ON_FOOT = 211;
 constexpr uint8_t HELPER_OPCODE_SMART_FOLLOW = 212;
@@ -7443,6 +7444,10 @@ void ProtocolGame::AddShopItem(NetworkMessage& msg, const ShopInfo& item)
 void ProtocolGame::parseExtendedOpcode(NetworkMessage& msg)
 {
 	uint8_t opcode = msg.getByte();
+	// Spectators share the broadcaster's Player and must not request their NPC directory.
+	if (isSpectator && opcode == CYCLOPEDIA_LOCATIONS_OPCODE) {
+		return;
+	}
 	auto buffer = msg.getString();
 
 	if (opcode == HELPER_OPCODE_CAST_ON_FOOT) {
