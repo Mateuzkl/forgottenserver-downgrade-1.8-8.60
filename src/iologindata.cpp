@@ -18,6 +18,7 @@
 #include "logger.h"
 #include "tools.h"
 #include <fmt/format.h>
+#include <charconv>
 #include <limits>
 
 extern Game g_game;
@@ -2332,6 +2333,96 @@ bool IOLoginData::resetPasswordWithRecoveryKey(uint32_t accountId, std::string_v
 	    accountId, recoveryHash, hashedPassword));
 }
 
+IOLoginData::NewPlayerDefaults IOLoginData::getLocalNewPlayerDefaults()
+{
+	NewPlayerDefaults defaults;
+	defaults.level = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_LEVEL));
+	defaults.magicLevel = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_MAGIC_LEVEL));
+	defaults.townId = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_TOWN_ID));
+	defaults.posX = static_cast<int32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_SPAWN_POS_X));
+	defaults.posY = static_cast<int32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_SPAWN_POS_Y));
+	defaults.posZ = static_cast<int32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_SPAWN_POS_Z));
+	defaults.health = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_HEALTH));
+	defaults.mana = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_MANA));
+	defaults.cap = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_CAP));
+	return defaults;
+}
+
+namespace {
+constexpr std::string_view NEW_PLAYER_DEFAULTS_FORMAT = "v1";
+std::string newPlayerDefaultsKey(uint16_t worldId) { return fmt::format("new_player_{:d}", worldId); }
+} // namespace
+
+bool IOLoginData::publishNewPlayerDefaults(uint16_t worldId)
+{
+	const auto d = getLocalNewPlayerDefaults();
+	Database& db = Database::getInstance();
+	return db.executeQuery(fmt::format(
+	    "REPLACE INTO `server_config` (`config`, `value`) VALUES ({:s}, {:s})", db.escapeString(newPlayerDefaultsKey(worldId)),
+	    db.escapeString(fmt::format("{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", NEW_PLAYER_DEFAULTS_FORMAT, d.level, d.magicLevel,
+	                                d.townId, d.posX, d.posY, d.posZ, d.health, d.mana, d.cap))));
+}
+
+std::optional<IOLoginData::NewPlayerDefaults> IOLoginData::getNewPlayerDefaults(uint16_t worldId)
+{
+	Database& db = Database::getInstance();
+	const auto result = db.storeQuery(fmt::format("SELECT `value` FROM `server_config` WHERE `config` = {:s}",
+	                                              db.escapeString(newPlayerDefaultsKey(worldId))));
+	if (!result) {
+		return std::nullopt;
+	}
+
+	const std::string value{result->getString("value")};
+	std::vector<int64_t> fields;
+	size_t start = 0;
+	bool first = true;
+	while (start <= value.size()) {
+		const size_t end = std::min(value.find('|', start), value.size());
+		const std::string_view field{value.data() + start, end - start};
+		if (first) {
+			if (field != NEW_PLAYER_DEFAULTS_FORMAT) {
+				return std::nullopt;
+			}
+			first = false;
+		} else {
+			int64_t number = 0;
+			const auto [ptr, ec] = std::from_chars(field.data(), field.data() + field.size(), number);
+			if (ec != std::errc{} || ptr != field.data() + field.size()) {
+				return std::nullopt;
+			}
+			fields.push_back(number);
+		}
+		start = end + 1;
+	}
+	if (fields.size() != 9) {
+		return std::nullopt;
+	}
+
+	const auto inRange = [](int64_t v, int64_t lo, int64_t hi) { return v >= lo && v <= hi; };
+	if (!inRange(fields[0], 1, std::numeric_limits<uint16_t>::max()) ||
+	    !inRange(fields[1], 0, std::numeric_limits<uint16_t>::max()) ||
+	    !inRange(fields[2], 0, std::numeric_limits<uint32_t>::max()) ||
+	    !inRange(fields[3], 0, std::numeric_limits<uint16_t>::max()) ||
+	    !inRange(fields[4], 0, std::numeric_limits<uint16_t>::max()) || !inRange(fields[5], 0, MAP_MAX_LAYERS - 1) ||
+	    !inRange(fields[6], 0, std::numeric_limits<uint32_t>::max()) ||
+	    !inRange(fields[7], 0, std::numeric_limits<uint32_t>::max()) ||
+	    !inRange(fields[8], 0, std::numeric_limits<uint32_t>::max())) {
+		return std::nullopt;
+	}
+
+	NewPlayerDefaults defaults;
+	defaults.level = static_cast<uint16_t>(fields[0]);
+	defaults.magicLevel = static_cast<uint16_t>(fields[1]);
+	defaults.townId = static_cast<uint32_t>(fields[2]);
+	defaults.posX = static_cast<int32_t>(fields[3]);
+	defaults.posY = static_cast<int32_t>(fields[4]);
+	defaults.posZ = static_cast<int32_t>(fields[5]);
+	defaults.health = static_cast<uint32_t>(fields[6]);
+	defaults.mana = static_cast<uint32_t>(fields[7]);
+	defaults.cap = static_cast<uint32_t>(fields[8]);
+	return defaults;
+}
+
 bool IOLoginData::createPlayer(uint32_t accountId, const std::string& name, uint16_t vocationId, PlayerSex_t sex,
                                uint16_t worldId)
 {
@@ -2362,22 +2453,35 @@ bool IOLoginData::createPlayer(uint32_t accountId, const std::string& name, uint
 		return false;
 	}
 
-	uint16_t level = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_LEVEL));
-	uint16_t magicLevel = static_cast<uint16_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_MAGIC_LEVEL));
-	uint32_t townId = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_TOWN_ID));
-	int32_t posX = static_cast<int32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_SPAWN_POS_X));
-	int32_t posY = static_cast<int32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_SPAWN_POS_Y));
-	int32_t posZ = static_cast<int32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_SPAWN_POS_Z));
+	// The starting town, position, level and stats of the world the character goes to:
+	// another world's come from what it published at startup (its own config and map).
+	std::optional<NewPlayerDefaults> defaults;
+	if (g_game.isMultiWorldEnabled() && targetWorldId != g_game.getCurrentWorldId()) {
+		defaults = getNewPlayerDefaults(targetWorldId);
+		if (!defaults) {
+			LOG_WARN("[World] World {} has not published its new character settings; start it once.", targetWorldId);
+			return false;
+		}
+	} else {
+		defaults = getLocalNewPlayerDefaults();
+	}
+
+	const uint16_t level = defaults->level;
+	const uint16_t magicLevel = defaults->magicLevel;
+	const uint32_t townId = defaults->townId;
+	const int32_t posX = defaults->posX;
+	const int32_t posY = defaults->posY;
+	const int32_t posZ = defaults->posZ;
 	if (posZ < 0 || posZ >= MAP_MAX_LAYERS) {
 		LOG_ERROR("Invalid newPlayerSpawnPosZ: {}", posZ);
 		return false;
 	}
 
 	uint64_t experience = Player::getExpForLevel(level);
-	
-	uint32_t health = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_HEALTH));
-	uint32_t mana = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_MANA));
-	uint32_t cap = static_cast<uint32_t>(ConfigManager::getInteger(ConfigManager::NEW_PLAYER_CAP));
+
+	const uint32_t health = defaults->health;
+	const uint32_t mana = defaults->mana;
+	const uint32_t cap = defaults->cap;
 
 	uint16_t lookType = (sex == PLAYERSEX_FEMALE) ? 136 : 128;
 

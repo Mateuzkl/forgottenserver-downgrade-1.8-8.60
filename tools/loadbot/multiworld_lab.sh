@@ -17,10 +17,11 @@ fixture=$(mktemp -d /tmp/mwlab-mysql.XXXXXXXX)
 run1=$(mktemp -d /tmp/mwlab-w1.XXXXXXXX)
 run2=$(mktemp -d /tmp/mwlab-w2.XXXXXXXX)
 run3=$(mktemp -d /tmp/mwlab-w3.XXXXXXXX)
-socket="$fixture/mysql.sock"; mpid=; p1=; p2=; hold=; live=; ns1=; ns2=
+socket="$fixture/mysql.sock"; mpid=; p1=; p2=; hold=; holdam=; live=; ns1=; ns2=
 fails=0
 cleanup() {
     [[ -n "$hold" ]] && kill "$hold" 2>/dev/null && wait "$hold" 2>/dev/null
+    [[ -n "$holdam" ]] && kill "$holdam" 2>/dev/null && wait "$holdam" 2>/dev/null
     [[ -n "$live" ]] && kill "$live" 2>/dev/null && wait "$live" 2>/dev/null
     # unshare ignores SIGTERM while it waits: signal the server (its child) first.
     for ns in "$ns2" "$ns1"; do
@@ -136,6 +137,9 @@ q "INSERT INTO market_statistics (itemtype, world_id, sale, day, transactions, t
 
 echo "== world 2 =="
 mkconf "$run2" 2 false "NexaServer 2" 7270
+# World 2 starts its characters at another level: the shared Account Manager (world 1)
+# must use it for world 2's characters.
+sed -i -e 's/^newPlayerLevel = .*/newPlayerLevel = 20/' -e 's/^newPlayerCap = .*/newPlayerCap = 777/' "$run2/config.lua"
 (cd "$run2" && exec ./tfs > server.log 2>&1) & p2=$!
 wait_online "$run2/server.log" "$p2" || exit 1
 check "world 2 banner shows its own ports" "1" "$(grep -c 'Ports *- / 7272' "$run2/server.log")"
@@ -174,6 +178,13 @@ check "the Account Manager asks the world after the vocation" "1" "$(echo "$r" |
 check "world 2 by number: the character is in world 2" "2" "$(q "SELECT world_id FROM players WHERE name = 'Nexa Made'")"
 am "$(printf "$create" 'Astra Made' 'astra server')" > /dev/null
 check "world 1 by name (any case): the character is in world 1" "1" "$(q "SELECT world_id FROM players WHERE name = 'Astra Made'")"
+check "each world's character starts with its own world's newPlayer settings" "Astra Made 8 470 | Nexa Made 20 777" \
+  "$(q "SELECT CONCAT(name, ' ', level, ' ', cap) FROM players WHERE name IN ('Astra Made', 'Nexa Made') ORDER BY name" | paste -sd'|' | sed 's/|/ | /')"
+saved=$(q "SELECT value FROM server_config WHERE config = 'new_player_2'")
+q "DELETE FROM server_config WHERE config = 'new_player_2'"
+r=$(am "$(printf "$create" 'Early Made' 2)")
+check "a world that has not published its settings is not offered for creation" "1 0" "$(echo "$r" | grep -c 'NexaServer 2 is not ready for new characters yet') $(q "SELECT COUNT(*) FROM players WHERE name = 'Early Made'")"
+q "INSERT INTO server_config (config, value) VALUES ('new_player_2', '$saved')"
 r=$(am "$(printf "$create" 'Lost Made' 9)")
 check "an unknown world is asked again, nothing created" "1 0" "$(echo "$r" | grep -c "I don't know that world") $(q "SELECT COUNT(*) FROM players WHERE name = 'Lost Made'")"
 r=$(am "$(printf "$create" 'Twin Name' 2)")
@@ -230,11 +241,15 @@ r=$(probe game --port 7272 --character 'Nexa Knight' --look 'Astra Knight' --hol
 check "Nexa Knight (world 2, same position) does not see Astra Knight" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
 wait "$hold"; hold=
 # The other way round: a player next to a live Account Manager session does not see it.
-probe game --port 7172 --character 'Account Manager' --hold 12 > /dev/null 2>&1 & hold=$!
-sleep 3
-r=$(peer --look 'Account Manager' --hold 2)
-check "Lab Peer does not see the Account Manager on its tile" "SEEN: -" "$(echo "$r" | grep '^SEEN')"
-wait "$hold"; hold=
+# Astra Knight stands on the same tile at the same time: Lab Peer seeing it proves the
+# look ran while both were there.
+probe game --port 7172 --character 'Astra Knight' --hold 14 > "$run1/hold.log" 2>&1 & hold=$!
+probe game --port 7172 --character 'Account Manager' --hold 12 > "$run1/hold-am.log" 2>&1 & holdam=$!
+sleep 4
+r=$(peer --look 'Account Manager|Astra Knight' --hold 2)
+check "Lab Peer sees Astra Knight but not the Account Manager on its tile" "SEEN: Astra Knight" "$(echo "$r" | grep '^SEEN')"
+wait "$holdam"; wait "$hold"; hold=; holdam=
+check "the Account Manager session was online during that look" "OK" "$(head -1 "$run1/hold-am.log")"
 check "the Account Manager keeps its position after logout" "1" "$(q "SELECT COUNT(*) FROM players a JOIN players k ON k.name = 'Lab Peer' WHERE a.account_id = 1 AND a.name = 'Account Manager' AND a.world_id = 1 AND a.posx = k.posx AND a.posy = k.posy AND a.posz = k.posz")"
 
 echo "== one process per world =="

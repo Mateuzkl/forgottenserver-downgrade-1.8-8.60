@@ -9183,20 +9183,33 @@ void Player::handleNamelockManager(const std::string& text, std::ostringstream& 
 	sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 }
 
-void Player::accountManagerRefreshWorlds()
+bool Player::accountManagerRefreshWorlds(std::ostringstream& msg)
 {
 	// Read from the database, not the list this process loaded at startup: a world added
 	// since then is offered too.
 	managerData.worlds.clear();
 	if (g_game.getSharedAccountManagerWorldId() == 0) {
-		return;
+		return true;
 	}
-	if (DBResult_ptr result =
-	        Database::getInstance().storeQuery("SELECT `id`, `name` FROM `worlds` ORDER BY `id` ASC")) {
+	Database& db = Database::getInstance();
+	if (DBResult_ptr result = db.storeQuery("SELECT `id`, `name` FROM `worlds` ORDER BY `id` ASC")) {
 		do {
 			managerData.worlds.emplace_back(result->getNumber<uint16_t>("id"), std::string{result->getString("name")});
 		} while (result->next());
 	}
+	// No row at all is a failed read too: the worlds table always holds this world. Never
+	// fall back to this world, which would skip the world question.
+	if (managerData.worlds.empty() || db.getLastErrno() != 0) {
+		managerData.worlds.clear();
+		managerTalkState[1] = true;
+		for (int8_t i = 2; i <= 14; i++) {
+			managerTalkState[i] = false;
+		}
+		msg << "The list of worlds is unavailable right now, please try again in a moment.";
+		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
+		return false;
+	}
+	return true;
 }
 
 bool Player::accountManagerIsShared() const
@@ -9341,7 +9354,9 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, msg.str());
 		return;
 	} else if (checkText(text, "delete") && managerTalkState[1]) {
-		accountManagerRefreshWorlds();
+		if (!accountManagerRefreshWorlds(msg)) {
+			return;
+		}
 		managerTalkState[1] = false;
 		managerTalkState[2] = true;
 		msg << "Which character would you like to delete?";
@@ -9445,7 +9460,9 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 		return;
 	} else if (checkText(text, "character") && managerTalkState[1]) {
 		managerData.worldId = 0;
-		accountManagerRefreshWorlds();
+		if (!accountManagerRefreshWorlds(msg)) {
+			return;
+		}
 		if (accountManagerAccountFull()) {
 			managerTalkState[1] = true;
 			for (int8_t i = 2; i <= 14; i++) {
@@ -9624,6 +9641,11 @@ void Player::handleAccountManager(const std::string& text, std::ostringstream& m
 			managerTalkState[13] = false;
 			managerTalkState[6] = true;
 			msg << "A player with that name already exists in " << chosen->second << ", please choose another name.";
+		} else if (chosen->first != g_game.getCurrentWorldId() && !IOLoginData::getNewPlayerDefaults(chosen->first)) {
+			// Its starting town and position come from its own config.lua and map, which it
+			// publishes when it starts.
+			msg << chosen->second << " is not ready for new characters yet. "
+			    << accountManagerWorldPrompt("Choose another world, or type 'cancel'.");
 		} else {
 			managerData.worldId = chosen->first;
 			managerTalkState[13] = false;
@@ -10079,7 +10101,9 @@ void Player::handleNewAccountManager(const std::string& text, std::ostringstream
 		if (managerData.accountId > 1) {
 			// Account already exists, switch to ACCOUNT mode
 			managerData.worldId = 0;
-			accountManagerRefreshWorlds();
+			if (!accountManagerRefreshWorlds(msg)) {
+				return;
+			}
 			accountManager = ACCOUNT_MANAGER_ACCOUNT;
 			managerTalkState[1] = true;
 			for (int8_t i = 2; i <= 14; i++) {

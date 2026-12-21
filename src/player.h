@@ -2097,7 +2097,8 @@ private:
 	// serves its own Account Manager, which creates and manages the characters of its world
 	// only, or one shared Account Manager (accountManagerWorld) manages every world's
 	// characters and asks in which world a new character goes.
-	void accountManagerRefreshWorlds();
+	// False when the worlds could not be read: it has answered the owner and reset the talk.
+	bool accountManagerRefreshWorlds(std::ostringstream& msg);
 	bool accountManagerIsShared() const;
 	std::string accountManagerWorldPrompt(
 	    std::string_view question = "In which world should this character be created?") const;

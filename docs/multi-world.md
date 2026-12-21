@@ -90,7 +90,12 @@ in place of a world name, and the session goes to world 1's process. It:
   exist in world 1 and world 2), and so is the 15-character limit;
 - deletes a character of any world; with the same name in more than one world it
   asks from which world;
-- lists the worlds read at startup: restart the hosting world after adding one.
+- reads the worlds from the `worlds` table at each `character` or `delete`
+  request: a world added meanwhile is offered on the next one, no restart needed;
+- gives a character of another world that world's starting town, position, level
+  and stats (`newPlayer*` of its own `config.lua`). Each world publishes them at
+  startup (`server_config` row `new_player_<id>`); a world that has not started
+  with this version yet is "not ready for new characters".
 
 ### One Account Manager per world
 
