@@ -10,7 +10,7 @@ local services = {}
 local function register(kind, names)
     for name in names:gmatch("[^|]+") do services[name:lower()] = kind end
 end
-register("Bank", "Atur|Ebenizer|Eighty|Elgar|Eva|Ferks|Finarfin|Gnomillion|Jefrey|Jessica|Kaya|Kepar|Lokur|Murim|Muzir|Naji|Raffael|Rokyn|Siestaar|Suzy|Tesha|Virgil|Znozel")
+register("Bank", "Atur|Ebenizer|Eighty|Elgar|Eva|Ferks|Finarfin|Gnomillion|Guild Banker|Jefrey|Jessica|Kaya|Kepar|Lokur|Murim|Muzir|Naji|Raffael|Rokyn|Siestaar|Suzy|Tesha|Virgil|Znozel")
 register("Travel", "Anderson|Brodrosch|Buddel|Carlson|Charles|Chemar|Cornell|Gewen|Gurbasch|Imbul|Iyad|Jack Fate|Junkar|Kendra|Lorek|Maris|Melian|Nielson|Old Adall|Pemaret|Petros|Pino|Rapanaio|Scrutinon|Sebastian|Svenson|Tanyt|Thorgrin|Tonar|Tonar Oskayaat|Urks The Mute|Uzon|Ziyad")
 
 local function serviceOf(name, bubble)
@@ -20,6 +20,8 @@ local function serviceOf(name, bubble)
     local key = name:lower():gsub(" %b()$", "")
     if key:match("^captain ") or key:match("^ferryman ") or key == "captain" then return "Boat" end
     if services[key] then return services[key] end
+    local shop = npcType and npcType:parameters("locationShop")
+    if shop == "Shop" or shop == "Potions" then return shop end
     return (bubble == SPEECHBUBBLE_TRADE or bubble == SPEECHBUBBLE_QUESTTRADER) and "Shop" or "NPC"
 end
 
@@ -39,13 +41,20 @@ local function clean(text)
 end
 
 local function nearbyTown(towns, pos)
-    local nearest, best = "", 110 * 110
+    -- Prefer the NPC's floor, keeping a nearby town for NPCs upstairs or underground.
+    local limit = 110 * 110
+    local nearest, best = nil, limit
+    local fallback, fallbackDistance = "", limit
     for _, town in ipairs(towns) do
         local dx, dy = town.x - pos.x, town.y - pos.y
         local distance = dx * dx + dy * dy
-        if distance <= best then nearest, best = town.name, distance end
+        if town.z == pos.z then
+            if distance <= best then nearest, best = town.name, distance end
+        elseif distance <= fallbackDistance then
+            fallback, fallbackDistance = town.name, distance
+        end
     end
-    return nearest
+    return nearest or fallback
 end
 
 local function buildPackets()
@@ -53,7 +62,7 @@ local function buildPackets()
     for _, town in ipairs(Game.getTowns()) do
         local pos, name = town:getTemplePosition(), clean(town:getName())
         if pos.x > 0 and pos.y > 0 and pos.z <= 15 then
-            towns[#towns + 1] = {name = name, x = pos.x, y = pos.y}
+            towns[#towns + 1] = {name = name, x = pos.x, y = pos.y, z = pos.z}
         end
     end
     for _, npc in ipairs(Game.getNpcs()) do
