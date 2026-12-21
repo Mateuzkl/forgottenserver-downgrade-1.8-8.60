@@ -145,8 +145,8 @@ using namespace Lua;
 
 int luaNpcTypeCreate(lua_State* L)
 {
-	// NpcType(name)
-	const std::string& name = getString(L, 1);
+	// NpcType(name) invokes __call with the class table first.
+	const std::string& name = getString(L, 2);
 	auto npcType = Npcs::getNpcType(name);
 	if (npcType) {
 		pushUserdata<NpcType>(L, npcType.get());

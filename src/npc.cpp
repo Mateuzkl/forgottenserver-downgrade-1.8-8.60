@@ -681,6 +681,7 @@ bool NpcType::loadFromXml()
 		for (auto sound : sounds.children("sound")) soundVector.push_back(sound.attribute("id").as_uint());
 	}
 
+	parameters.clear();
 	for (auto& parameterNode : npcNode.child("parameters").children()) {
 		parameters[parameterNode.attribute("key").as_string()] = parameterNode.attribute("value").as_string();
 	}
