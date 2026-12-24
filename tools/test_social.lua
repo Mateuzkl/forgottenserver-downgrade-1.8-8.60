@@ -61,6 +61,10 @@ local function request(id, raw, rejected)
         getU16 = function(m) m.pos = m.pos + 2 return #raw end
     }
     PacketHandlers[0x4F](p, packet)
+    if raw:match("^allowInspect|") then
+        assert(not p.response)
+        return
+    end
     assert(p.response and (p.response.error ~= nil) == (rejected == true), raw)
     return p.response
 end
@@ -101,4 +105,59 @@ assert(not timer)
 request(1, "update|||20|50|10100|||" .. start .. "|0")
 timer.callback(timer.id, timer.start)
 assert(#request(1, "teams").teams == 0)
-print("Social team and transport checks passed")
+-- Exercise the same request path as a client with stale or forged permissions.
+local profile = {id = 2, name = "Elder Druid", mine = 1, audience = 2, accepted = 1, privacy = "000001000000"}
+db = {storeQuery = function() return profile end, escapeString = function(name) return name end}
+MultiWorld = {sqlFilter = function() return "" end}
+local function field(row, key) return row[key] end
+result = {getNumber = field, getString = field, free = function() end}
+CONST_SLOT_HEAD, CONST_SLOT_AMMO = 1, 10
+for _, player in ipairs(players) do
+    player.getGuid = player.getId
+    function player:getSlotItem() return nil end
+    function player:getGuild() return nil end
+    function player:getOutfit() return {lookType = 128} end
+end
+local query = "inspect|Elder Druid"
+local search = request(1, "search|Elder Druid").profile
+assert(search.canInspect and not search.equipment and not search.level)
+assert(#request(1, query).inspection.playerDescriptions == 0)
+profile.privacy = "000100000000"
+assert(request(1, query, true).query == profile.name)
+profile.privacy = "000101000000"
+assert(request(1, query).inspection.playerDescriptions[1][2] == "50")
+profile.accepted = 0
+request(1, query, true)
+request(2, "allowInspect|1")
+assert(request(1, "search|Elder Druid").profile.canInspect)
+assert(#request(1, query).inspection.playerDescriptions == 0)
+players[2].getGuild = function() return {getName = function() return "Explorers" end} end
+PreySystem = {getActiveNames = function() return {[2] = "Dragon"} end}
+local details = request(1, query).inspection.playerDescriptions
+assert(details[1][1] == "Guild" and details[1][2] == "Explorers")
+assert(details[2][1] == "Active Prey 2" and details[2][2] == "Dragon")
+players[2].getGuild = players[1].getGuild
+PreySystem = nil
+profile.audience = 4
+request(1, query, true)
+profile.audience = 2
+request(2, "allowInspect|0")
+request(1, query, true)
+profile.accepted = 1
+assert(request(1, query).inspection)
+profile.accepted = 0
+request(2, "allowInspect|1")
+logout.onLogout(players[2])
+request(1, query, true)
+profile.privacy = "000000000001"
+assert(request(1, query).inspection)
+profile.mine = 4
+request(1, query, true)
+profile.mine, profile.audience = 1, 4
+request(1, query, true)
+profile.audience = 2
+players[2].isInGhostMode = function() return true end
+request(1, query, true)
+players[2] = nil
+request(1, query, true)
+print("Social team, inspection and transport checks passed")

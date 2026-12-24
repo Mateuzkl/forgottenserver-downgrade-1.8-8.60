@@ -1315,6 +1315,19 @@ function logoutEvent.onLogout(player)
 end
 logoutEvent:register()
 
+function PreySystem.getActiveNames(player)
+	local names = {}
+	local prey = preyCache[player:getId()]
+	if not prey then return names end
+	for slot = 0, PREY_SLOTS - 1 do
+		local data = prey.slots[slot]
+		if data and data.state == PREY_STATE_ACTIVE and data.time_left > 0 and isPreySlotUnlocked(player, slot) then
+			names[slot + 1] = data.monster_name
+		end
+	end
+	return names
+end
+
 function PreySystem.getBonus(player, monsterName)
 	if not player or not monsterName or monsterName == "" then
 		return nil

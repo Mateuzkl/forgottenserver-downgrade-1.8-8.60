@@ -21,8 +21,17 @@ local function vocation(player)
     return player:getVocation():getName():match("(%a+)$")
 end
 
-dofile(CORE_DIRECTORY .. "/lib/social/teams.lua")(actions, send, integer, vocation)
-dofile(CORE_DIRECTORY .. "/lib/social/contacts.lua")(actions, send, integer, vocation)
+local publicInspect = {}
+local leave = dofile(CORE_DIRECTORY .. "/lib/social/teams.lua")(actions, send, integer, vocation)
+dofile(CORE_DIRECTORY .. "/lib/social/contacts.lua")(actions, send, integer, publicInspect)
+
+local logout = CreatureEvent("SocialLogout")
+function logout.onLogout(player)
+    publicInspect[player:getId()] = nil
+    leave(player)
+    return true
+end
+logout:register()
 
 function handler.onReceive(player, msg)
     if not player:isUsingOtClient() then return end
@@ -31,9 +40,14 @@ function handler.onReceive(player, msg)
     local fields = {}
     for value in (raw .. "|"):gmatch("([^|]*)|") do fields[#fields + 1] = value end
     local action = table.remove(fields, 1)
+    -- Session-only preference. Never throttle a revocation after a quick toggle.
+    if action == "allowInspect" then
+        publicInspect[player:getId()] = #fields == 1 and fields[1] == "1" or nil
+        return
+    end
     if not actions[action] then return end
     local key = action == "save" and fields[1] == "privacy" and "privacy" or action
-    local query = action == "search" and fields[1] or nil
+    local query = (action == "search" or action == "inspect") and fields[1] or nil
     if not NetworkGuard.cooldown(player, "social." .. key, 300) then
         if action == "contacts" or action == "teams" or action == "settings" then return end
         return send(player, {action = key, query = query, error = "Please wait a moment and refresh."})

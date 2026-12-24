@@ -1,4 +1,4 @@
-return function(actions, send, integer)
+return function(actions, send, integer, publicInspect)
     -- Group 1/2/3 = close friend, friend, contact. Group 4 blocks this pair.
     -- Store one row per unordered pair so crossed invitations cannot create duplicates.
     local levels = {20, 50, 100, 200}
@@ -47,6 +47,14 @@ return function(actions, send, integer)
         return flags:sub(pos, pos) == "1"
     end
 
+    local buildInspection = dofile(CORE_DIRECTORY .. "/lib/social/inspection.lua")
+
+    local function inspectTarget(id, flags, group, self)
+        local live = Player(id)
+        if not live or live:getGuid() ~= id or live:isInGhostMode() then return end
+        if self or publicInspect[live:getId()] or allowed(flags, group, 3) then return live end
+    end
+
     local function contacts(player, changed)
         local id = player:getGuid()
         local rows = {}
@@ -65,9 +73,11 @@ return function(actions, send, integer)
                 if theirs ~= 4 or mine == 4 then
                     local group = mine == 4 and "blocked" or accepted and "friends"
                         or (result.getNumber(r, "sender") == id and "sent" or "received")
-                    local visible = accepted and allowed(result.getString(r, "privacy") or "", theirs, 1)
+                    local flags = result.getString(r, "privacy") or ""
+                    local visible = group == "friends" and allowed(flags, theirs, 1)
+                    local canInspect = group == "friends" and inspectTarget(result.getNumber(r,"id"), flags, theirs) ~= nil
                     rows[#rows+1] = {id = result.getNumber(r,"id"), name = result.getString(r,"name"),
-                        group = mine, state = group, date = result.getNumber(r,"created"),
+                        group = mine, state = group, canInspect = canInspect, date = result.getNumber(r,"created"),
                         level = visible and result.getNumber(r,"level") or "-",
                         vocation = visible and role(result.getNumber(r,"vocation")) or "-"}
                 end
@@ -89,7 +99,7 @@ return function(actions, send, integer)
         return where, mine, theirs, low, high
     end
 
-    function actions.search(player, a)
+    local function lookup(player, a, inspecting)
         local name = a[1] or ""
         if #name < 2 or #name > 32 then return "Enter a character name." end
         local id = player:getGuid()
@@ -110,7 +120,13 @@ return function(actions, send, integer)
         if result.getNumber(r,"accepted") ~= 1 then group = 4 end
         local profile = {id = target, name = result.getString(r,"name"), self = target == id, friend = group < 4}
         local flags, account = result.getString(r,"privacy") or "", result.getNumber(r,"account_id")
-        local live = Player(target)
+        local live = inspectTarget(target, flags, group, profile.self)
+        profile.canInspect = live ~= nil
+        if inspecting and not live then
+            result.free(r)
+            return "This character is offline or does not allow inspection."
+        end
+        live = live or Player(target)
         if profile.self or allowed(flags, group, 1) then
             profile.level = live and live:getLevel() or result.getNumber(r,"level")
             profile.vocation = live and live:getVocation():getName() or role(result.getNumber(r,"vocation"))
@@ -120,6 +136,10 @@ return function(actions, send, integer)
             end
         end
         result.free(r)
+        if inspecting then
+            send(player, {inspection = buildInspection(live, profile)})
+            return
+        end
         if profile.self or allowed(flags, group, 2) then
             local count = db.storeQuery("SELECT COUNT(*) AS total FROM players WHERE deletion=0 AND account_id="
                 .. account .. MultiWorld.sqlFilter())
@@ -128,14 +148,15 @@ return function(actions, send, integer)
                 result.free(count)
             end
         end
-        if live and not live:isInGhostMode() and (profile.self or allowed(flags, group, 3)) then
-            profile.equipment = {}
-            for slot = CONST_SLOT_HEAD, CONST_SLOT_AMMO do
-                local item = live:getSlotItem(slot)
-                if item then table.insert(profile.equipment, item:getName()) end
-            end
-        end
         send(player, {profile = profile})
+    end
+
+    function actions.search(player, a)
+        return lookup(player, a, false)
+    end
+
+    function actions.inspect(player, a)
+        return lookup(player, a, true)
     end
 
     function actions.link(player, a)

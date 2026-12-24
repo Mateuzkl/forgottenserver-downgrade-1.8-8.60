@@ -186,6 +186,12 @@ local function displayName(def)
 	return def.name
 end
 
+function ImbuingWindow.getInspectionInfo(imbuement)
+	local def = getDefinitionByImbuement(imbuement)
+	if def then return displayName(def), def.iconId end
+	return "Unknown", 0
+end
+
 local function fallbackImbuementName(imbuement)
 	local imbuementType = imbuement and tonumber(imbuement:getType()) or nil
 	local baseId = imbuement and tonumber(imbuement:getBaseId()) or nil

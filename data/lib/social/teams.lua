@@ -218,10 +218,5 @@ return function(actions, send, integer, vocation)
         leave(player)
         refresh(player)
     end
-    local logout = CreatureEvent("SocialLogout")
-    function logout.onLogout(player)
-        leave(player)
-        return true
-    end
-    logout:register()
+    return leave
 end
