@@ -264,7 +264,7 @@ function influencedDeath.onDeath(creature, corpse, killer, mostDamageKiller, las
             local extraExp = math.floor(baseExp * (CONFIG.fiendish.expMult - 1))
             if extraExp > 0 then
                 player:addExperience(extraExp, true)
-                player:sendTextMessage(MESSAGE_EXPERIENCE, string.format("You gained %d extra experience points from the Fiendish monster.", extraExp))
+                player:sendTextMessage(MESSAGE_STATUS_DEFAULT, string.format("You gained %d extra experience points from the Fiendish monster.", extraExp))
             end
         end
         return true

@@ -25,7 +25,7 @@ function promotion.onSay(player, words, param)
 		player:sendCancelMessage(string.format("You need at least %d gold coins to have a promotion.", config.cost))
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
 	else
-		player:sendTextMessage(MESSAGE_LOOK, "You received a promotion!")
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "You received a promotion!")
 		player:setVocation(vocationPromotion)
 		player:setStorageValue(PlayerStorageKeys.promotion, 1)
 		player:sendBannerType(BANNER_TYPE_PROMOTION_GRANTED)

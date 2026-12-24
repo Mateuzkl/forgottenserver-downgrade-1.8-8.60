@@ -21,12 +21,6 @@ local function targetFunction(creature, target)
 	condition:setParameter(CONDITION_PARAM_TICKS, 16000)
 	condition:setParameter(CONDITION_PARAM_BUFF_DAMAGEDEALT, buff)
 
-	local gradeBuff = 0
-	if creature and creature:getPlayer() then
-		gradeBuff = creature:upgradeSpellsWOD("Drain_Body_Spells")
-	end
-	condition:setParameter(CONDITION_PARAM_DRAIN_BODY, gradeBuff)
-
 	target:addCondition(condition)
 end
 

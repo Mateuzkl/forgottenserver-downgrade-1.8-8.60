@@ -54,6 +54,20 @@ local STREAK_DESCRIPTIONS = {
 
 local schemaChecked = false
 
+-- Where each player used a reward shrine. The client's word is not enough to skip the
+-- Instant Reward Access token.
+local SHRINE_RANGE = 3
+local shrineSessions = {}
+
+local function isAtShrine(player)
+	local shrine = shrineSessions[player:getId()]
+	if not shrine then
+		return false
+	end
+	local position = player:getPosition()
+	return position.z == shrine.z and math.max(math.abs(position.x - shrine.x), math.abs(position.y - shrine.y)) <= SHRINE_RANGE
+end
+
 local function supportsCustomNetwork(player)
 	return player and player.isUsingOtClient and player:isUsingOtClient()
 end
@@ -298,6 +312,8 @@ function DailyRewardSystem.openRewardWall(player, fromShrine)
 		return false
 	end
 
+	shrineSessions[player:getId()] = fromShrine == true and player:getPosition() or nil
+
 	checkMonthlyJoker(player)
 	sendResourceBalance(player, RESOURCE_DAILYREWARD_INSTANT, getStorageNumber(player, STORAGES.instantTokens, 0))
 
@@ -353,7 +369,7 @@ end
 local function sendClaimError(player, message)
 	player:sendCancelMessage(message)
 	sendDailyReward(player)
-	sendOpenRewardWall(player, true)
+	sendOpenRewardWall(player, isAtShrine(player))
 	return false
 end
 
@@ -465,7 +481,7 @@ local function claimReward(player, msg)
 		return sendClaimError(player, "Invalid daily reward request.")
 	end
 	local claimType = NetworkGuard.readByte(msg)
-	local isInstantClaim = (claimType == 1)
+	local isInstantClaim = claimType == 1 or not isAtShrine(player)
 
 	if isInstantClaim then
 		local instantTokens = getStorageNumber(player, STORAGES.instantTokens, 0)
@@ -582,8 +598,16 @@ function claimHandlerB6.onReceive(player, msg)
 end
 claimHandlerB6:register()
 
+local dailyRewardLogout = CreatureEvent("DailyRewardLogout")
+function dailyRewardLogout.onLogout(player)
+	shrineSessions[player:getId()] = nil
+	return true
+end
+dailyRewardLogout:register()
+
 local dailyRewardLogin = CreatureEvent("DailyRewardLogin")
 function dailyRewardLogin.onLogin(player)
+	player:registerEvent("DailyRewardLogout")
 	checkMonthlyJoker(player)
 	sendDailyRewardCollectionState(player)
 	sendResourceBalance(player, RESOURCE_DAILYREWARD_INSTANT, getStorageNumber(player, STORAGES.instantTokens, 0))

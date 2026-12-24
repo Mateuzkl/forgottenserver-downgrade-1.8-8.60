@@ -65,7 +65,7 @@ function spell.onCastSpell(creature, var)
 		return false
 	end
 	applyStanceElement(player)
-	local hasBeamMastery = player:instantSkillWOD("Beam Mastery")
+	local hasBeamMastery = player:revelationStageWOD("Beam Mastery") > 0
 	local result = hasBeamMastery and combatWOD:execute(creature, var) or combat:execute(creature, var)
 	-- Beam Mastery: fire the parallel left + right beams (scaled inside onGetFormulaValuesBeamFlank).
 	if hasBeamMastery then

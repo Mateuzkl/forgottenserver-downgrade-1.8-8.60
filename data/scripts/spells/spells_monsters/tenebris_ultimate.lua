@@ -26,7 +26,6 @@ function onTargetTile(creature, pos)
 	local tile = Tile(pos)
 	if not tile then return true end
 
-	local creatures = tile:getSpectators() -- getSpectators em área 1x1 é mais estável
 	local min, max = 2200, 2500
 
 	for _, item in ipairs(tile:getCreatures() or {}) do
@@ -58,7 +57,7 @@ local function delayedCastSpell(cid)
 	local creature = Creature(cid)
 	if not creature then return end
 	
-	creature:setMoveLocked(false)
+	creature:setMovementBlocked(false)
 	combat:execute(creature, Variant(creature:getPosition()))
 end
 
@@ -70,11 +69,11 @@ function spell.onCastSpell(creature, var)
 	
 	for _, spec in ipairs(spectators) do
 		if spec:isPlayer() or spec:getName():lower() == "lady tenebris" then
-			if not spec:getPosition():compare(roomCenterPosition) then
+			if spec:getPosition() ~= roomCenterPosition then
 				spec:teleportTo(roomCenterPosition)
 			end
 			if spec:getName():lower() == "lady tenebris" then
-				spec:setMoveLocked(true)
+				spec:setMovementBlocked(true)
 			end
 		end
 	end

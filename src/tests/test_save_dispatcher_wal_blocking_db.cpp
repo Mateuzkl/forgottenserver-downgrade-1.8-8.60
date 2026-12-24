@@ -66,6 +66,11 @@ struct SaveManagerTestAccess
 	// The save cycle's per-player save (saveAll): ordered, not required to be durable now.
 	static bool orderedSave(Player& player) { return g_saveManager.schedulePlayerFlush(&player); }
 	static void preserveVolatile(std::string_view reason) { g_saveManager.preserveVolatileSnapshots(reason); }
+	static bool workerWalCommitted(uint32_t guid)
+	{
+		const auto active = g_saveManager.activeFlushes.find(guid);
+		return active != g_saveManager.activeFlushes.end() && active->second.walCommitted->load();
+	}
 };
 
 namespace {
@@ -1119,6 +1124,12 @@ TEST_CASE(row_locks_never_stall_the_dispatcher_during_saves)
 		CHECK(walRows(PLAYER_SELF) == 0);
 		rowLock->release(); // the worker commits the WAL, then waits for the storage row
 		CHECK(pumpUntil([] { return walRows(PLAYER_SELF) > 0; }, milliseconds(10000)));
+		// The row is visible slightly before the worker records its commit.
+		CHECK(pumpUntil([] {
+			bool committed = false;
+			dispatch([&] { committed = SaveManagerTestAccess::workerWalCommitted(PLAYER_SELF); });
+			return committed;
+		}, milliseconds(10000)));
 		CHECK(!flushed(PLAYER_SELF));
 		dispatch([&] { SaveManagerTestAccess::preserveVolatile("test-shutdown-timeout"); });
 		CHECK(!g_saveManager.hasFailedRecovery(PLAYER_SELF));

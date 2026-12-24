@@ -18,31 +18,31 @@ function hirelingLamp.onUse(player, item, fromPosition, target, toPosition, isHo
 
 	if not hirelingId then
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
-		player:sendTextMessage(MESSAGE_FAILURE, "This hireling lamp is not linked to a hireling.")
+		player:sendTextMessage(MESSAGE_STATUS_SMALL, "This hireling lamp is not linked to a hireling.")
 		return true
 	end
 
 	if not house then
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
-		player:sendTextMessage(MESSAGE_FAILURE, "You may use this only inside a house.")
+		player:sendTextMessage(MESSAGE_STATUS_SMALL, "You may use this only inside a house.")
 		return true
 	end
 
 	if house:getDoorIdByPosition(spawnPosition) then
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
-		player:sendTextMessage(MESSAGE_FAILURE, "You cannot spawn a hireling on the door.")
+		player:sendTextMessage(MESSAGE_STATUS_SMALL, "You cannot spawn a hireling on the door.")
 		return true
 	end
 
 	if getHirelingByPosition(spawnPosition) then
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
-		player:sendTextMessage(MESSAGE_FAILURE, "You cannot spawn another hireling here.")
+		player:sendTextMessage(MESSAGE_STATUS_SMALL, "You cannot spawn another hireling here.")
 		return true
 	end
 
 	if house:getOwnerGuid() ~= player:getGuid() then
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
-		player:sendTextMessage(MESSAGE_FAILURE, "You cannot spawn a hireling in another person's house.")
+		player:sendTextMessage(MESSAGE_STATUS_SMALL, "You cannot spawn a hireling in another person's house.")
 		return true
 	end
 
@@ -59,7 +59,7 @@ function hirelingLamp.onUse(player, item, fromPosition, target, toPosition, isHo
 	hireling:setPosition(spawnPosition)
 	if not hireling:spawn() then
 		player:getPosition():sendMagicEffect(CONST_ME_POFF)
-		player:sendTextMessage(MESSAGE_FAILURE, "The hireling could not be summoned.")
+		player:sendTextMessage(MESSAGE_STATUS_SMALL, "The hireling could not be summoned.")
 		return true
 	end
 

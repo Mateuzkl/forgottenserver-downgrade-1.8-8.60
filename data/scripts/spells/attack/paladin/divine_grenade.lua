@@ -10,7 +10,7 @@ function onGetFormulaValues(player, level, maglevel)
 	local grade = player:upgradeSpellsWOD("Divine Grenade")
 
 	local multiplier = 1.0
-	if grade ~= WHEEL_GRADE_NONE then
+	if grade > 0 then
 		local multiplierByGrade = { 1.3, 1.6, 2.0 }
 		multiplier = multiplierByGrade[grade]
 	end
@@ -42,38 +42,14 @@ local explodeGrenade = function(position, playerId)
 	combatGrenade:execute(player, var)
 end
 
-local function removeGrenadeEffect(position)
-	position:removeMagicEffect(CONST_ME_DIVINE_GRENADE)
-end
-
--- A grenade may only land on a walkable, non-PZ tile (Tile:isWalkable(true) = has ground,
--- no wall/blocksolid/blockprojectile, and not a protection zone / house).
+-- A grenade may only land on a walkable, non-PZ tile (has ground, nothing solid on it).
 local function grenadeTileValid(position)
 	local tile = Tile(position)
 	if not tile then
 		return false
 	end
-	return tile:isWalkable(true)
+	return tile:isWalkable() and not tile:hasFlag(TILESTATE_PROTECTIONZONE)
 end
-
-function onTargetCreature(creature, target)
-	if not (creature and target and creature:isPlayer()) then
-		return false
-	end
-
-	local position = creature:getPosition():getWithinRange(target:getPosition(), 4)
-	if not grenadeTileValid(position) then
-		creature:sendCancelMessage("You cannot throw the grenade there.")
-		creature:getPosition():sendMagicEffect(CONST_ME_POFF)
-		return false
-	end
-	addEvent(explodeGrenade, 3000, position, creature:getId())
-	addEvent(removeGrenadeEffect, 3000, position)
-	return true
-end
-
-local combatCast = Combat()
-combatCast:setCallback(CALLBACK_PARAM_TARGETCREATURE, "onTargetCreature")
 
 local spell = Spell("instant")
 
@@ -91,7 +67,6 @@ function spell.onCastSpell(creature, var)
 	end
 	position:sendMagicEffect(CONST_ME_DIVINE_GRENADE)
 	addEvent(explodeGrenade, 3000, position, creature:getId())
-	addEvent(removeGrenadeEffect, 3000, position)
 	return true
 end
 

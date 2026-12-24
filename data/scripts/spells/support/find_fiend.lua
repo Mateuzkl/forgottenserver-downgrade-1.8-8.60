@@ -94,7 +94,7 @@ function spell.onCastSpell(creature, variant)
 	end
 
 	message = string.format("The monster %s.", message)
-	creature:sendTextMessage(MESSAGE_LOOK, message)
+	creature:sendTextMessage(MESSAGE_INFO_DESCR, message)
 	creaturePosition:sendMagicEffect(CONST_ME_MAGIC_BLUE)
 	return true
 end

@@ -28,6 +28,20 @@ local achievementTable = {
 	[6088] = "Annihilator"
 }
 
+local function checkWeightAndBackpackRoom(player, itemWeight, message)
+	local backpack = player:getSlotItem(CONST_SLOT_BACKPACK)
+	if not backpack or backpack:getEmptySlots(true) < 1 then
+		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, message .. ", but you have no room to take it.")
+		return false
+	end
+	-- getFreeCapacity is in hundredths of an ounce, itemWeight in ounces
+	if player:getFreeCapacity() / 100 < itemWeight then
+		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, string.format("%s. Weighing %.2f oz, it is too heavy for you to carry.", message, itemWeight))
+		return false
+	end
+	return true
+end
+
 local function playerAddItem(params, item)
 	local player = params.player
 	if not checkWeightAndBackpackRoom(player, params.weight, params.message) then
@@ -41,11 +55,11 @@ local function playerAddItem(params, item)
 		-- Because it generate bug in the item description
 		if itemType:isKey() or itemType:getId(21392) then
 			-- If is key not in container, uses the "isKey = true" variable
-			keyItem = player:addItem(params.itemid, params.count)
+			local keyItem = player:addItem(params.itemid, params.count)
 			keyItem:setActionId(params.storage)
 		end
 	else
-		addItem = player:addItem(params.itemid, params.count)
+		local addItem = player:addItem(params.itemid, params.count)
 		-- If the item is writeable, just put its unique and the text in the "AttributeTable"
 		local attribute = AttributeTable[item.uid]
 		if attribute then
@@ -73,12 +87,12 @@ local function playerAddContainerItem(params, item)
 	local itemType = ItemType(params.itemid)
 	if itemType:isKey() then
 		-- If is key inside container, uses the "keyAction" variable
-		keyItem = reward:addItem(params.itemid, params.count)
+		local keyItem = reward:addItem(params.itemid, params.count)
 		if params.storage then
 			keyItem:setActionId(params.action)
 		end
 	else
-		reward:addItem(params.itemid, params.count)
+		local addItem = reward:addItem(params.itemid, params.count)
 		local attribute = AttributeTable[item.uid]
 		if attribute then
 			addItem:setAttribute(ITEM_ATTRIBUTE_TEXT, attribute.text)

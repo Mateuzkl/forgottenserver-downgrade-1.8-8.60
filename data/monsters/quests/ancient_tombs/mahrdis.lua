@@ -103,7 +103,7 @@ monster.attacks = {
 	{ name = "firefield", interval = 1000, chance = 12, radius = 4, effect = CONST_ME_BLOCKHIT, target = false },
 	-- fire
 	{ name = "condition", interval = 2000, chance = 13, target = false, condition =
-	{ type = CONDITION_FIRE, minDamage = -50, maxDamage = -500, length = 8, spread = 3, effect = CONST_ME_EXPLOSIONHITA } },
+	{ type = CONDITION_FIRE, minDamage = -50, maxDamage = -500, length = 8, spread = 3, effect = CONST_ME_EXPLOSIONHIT } },
 }
 
 monster.defenses = {
