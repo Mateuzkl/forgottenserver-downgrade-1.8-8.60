@@ -58,7 +58,7 @@ function talk.onSay(player, words, param)
 		return false
 	end
 
-	local ticks = seconds * 1000
+	local ticks = math.floor(seconds * 1000)
 	local condition = Condition(conditionType, CONDITIONID_DEFAULT)
 	if not condition then
 		player:sendTextMessage(MESSAGE_INFO_DESCR, "Failed to create condition!")
@@ -70,7 +70,7 @@ function talk.onSay(player, words, param)
 		player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("%s did not accept %s (immune?).", target:getName(), condName))
 		return false
 	end
-	player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("Applied %s to %s for %ds", condName, target:getName(), seconds))
+	player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("Applied %s to %s for %gs", condName, target:getName(), seconds))
 	return false
 end
 
