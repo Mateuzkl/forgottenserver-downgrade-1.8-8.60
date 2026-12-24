@@ -99,13 +99,7 @@ local function eventRemoveFreeze(creatureid)
 		return
 	end
 
-	if creature:isMoveLocked() then
-		creature:setMoveLocked(false)
-	end
-
-	if creature:isDirectionLocked() then
-		creature:setDirectionLocked(false)
-	end
+	creature:setMovementBlocked(false)
 end
 
 local function doCombat(combat, creatureId, var)
@@ -118,8 +112,7 @@ local function doCombat(combat, creatureId, var)
 end
 
 function spell.onCastSpell(creature, var)
-	creature:setMoveLocked(true)
-	creature:setDirectionLocked(true)
+	creature:setMovementBlocked(true)
 
 	combatWarn:execute(creature, var)
 	addEvent(doCombat, 1000, combatWarn, creature:getId(), var)

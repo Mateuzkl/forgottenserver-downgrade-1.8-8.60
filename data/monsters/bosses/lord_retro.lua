@@ -25,10 +25,6 @@ monster.changeTarget = {
 	chance = 0,
 }
 
-monster.events = {
-	"LordRetroMonsterDeath",
-}
-
 monster.bosstiary = {
 	bossRaceId = 2141,
 	bossRace = RARITY_ARCHFOE,
@@ -131,12 +127,6 @@ monster.immunities = {
 }
 
 mType.onThink = function(monster, interval) end
-
-mType.onAppear = function(monster, creature)
-	if monster:getType():isRewardBoss() then
-		monster:setReward(true)
-	end
-end
 
 mType.onDisappear = function(monster, creature) end
 

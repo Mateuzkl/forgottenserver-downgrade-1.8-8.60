@@ -120,11 +120,11 @@ local function shouldPersistKillProgress(previousKills, currentKills, completedN
 end
 
 local function isBountyTalismanEquipped(player)
-	if not player or not player.getInventoryItem then
+	if not player or not player.getSlotItem then
 		return false
 	end
 
-	local item = player:getInventoryItem(CONST_SLOT_AMMO)
+	local item = player:getSlotItem(CONST_SLOT_AMMO)
 	return item and item:getId() == ITEM_BOUNTY_TALISMAN
 end
 

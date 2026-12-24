@@ -167,7 +167,7 @@ local carpets = Action()
 local STACKED_CARPET_MESSAGE = "You need enough room in your backpack to unfold only one carpet."
 
 local function fail(player, message)
-	player:sendTextMessage(MESSAGE_FAILURE, message)
+	player:sendTextMessage(MESSAGE_STATUS_SMALL, message)
 	return true
 end
 

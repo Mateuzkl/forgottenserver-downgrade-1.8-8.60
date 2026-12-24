@@ -1,4 +1,20 @@
 local houseGuest = TalkAction("!houseguest")
+
+local function getPlayerNameByGuid(guid)
+    local online = Player(guid)
+    if online then
+        return online:getName()
+    end
+
+    local resultId = db.storeQuery("SELECT `name` FROM `players` WHERE `id` = " .. guid)
+    if not resultId then
+        return nil
+    end
+    local name = result.getString(resultId, "name")
+    result.free(resultId)
+    return name
+end
+
 function houseGuest.onSay(player, words, param)
     local position = player:getPosition()
     local tile = Tile(position)
@@ -63,7 +79,7 @@ function houseGuest.onSay(player, words, param)
         else
             local guestNames = {}
             for _, guestId in ipairs(guests) do
-                local guestName = getPlayerNameByGUID(guestId)
+                local guestName = getPlayerNameByGuid(guestId)
                 if guestName then
                     table.insert(guestNames, guestName)
                 end

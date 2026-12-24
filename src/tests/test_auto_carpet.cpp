@@ -512,7 +512,7 @@ TEST_CASE(real_lua_action_gates_and_native_transform)
 	// The actual action runs with controlled permission answers and a native Item transform.
 	run(R"lua(
 Action = function() captured = {id=function() end, register=function() end}; return captured end
-MESSAGE_FAILURE = 1
+MESSAGE_STATUS_SMALL = 1
 dofile('data/scripts/actions/objects/carpets.lua')
 invited, modifiable, inHouse = true, true, true
 house = {isInvited=function() return invited end, canModifyItems=function() return modifiable end}

@@ -86,7 +86,7 @@ local function getMonstersInZone()
 	end
 
 	local monsters = {}
-	local spectators = Game.getSpectators(SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos, false, false)
+	local spectators = SoulPit.getArenaCreatures(false)
 	if spectators then
 		for _, creature in ipairs(spectators) do
 			if creature and creature:isMonster() then
@@ -103,7 +103,7 @@ local function getPlayersInZone()
 	end
 
 	local players = {}
-	local spectators = Game.getSpectators(SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos, false, true)
+	local spectators = SoulPit.getArenaCreatures(true)
 	if spectators then
 		for _, creature in ipairs(spectators) do
 			if creature and creature:isPlayer() then
@@ -133,7 +133,8 @@ local function spawnMonsterWave(monsterName, waveIndex)
 				spawnPos = SoulPit.obeliskPos
 			else
 				if not SoulPit.zone then return end
-				spawnPos = SoulPit.zone:randomPosition()
+				spawnPos = SoulPit.getRandomSpawnPosition()
+				if not spawnPos then return end
 			end
 
 			-- Visual effect

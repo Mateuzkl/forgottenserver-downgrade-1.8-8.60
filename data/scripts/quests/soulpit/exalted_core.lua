@@ -74,7 +74,7 @@ function exaltedCore.onUse(player, item, fromPosition, target, toPosition, isHot
 		return false
 	end
 
-	local currentStars = monsterType:bestiaryStars() or 1
+	local currentStars = SoulPit.getMonsterStars(monsterName)
 
 	-- Get previous difficulty level
 	local targetStars = currentStars

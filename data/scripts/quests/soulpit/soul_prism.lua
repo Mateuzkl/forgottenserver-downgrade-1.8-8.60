@@ -74,7 +74,7 @@ function soulPrism.onUse(player, item, fromPosition, target, toPosition, isHotke
 		return false
 	end
 
-	local currentStars = monsterType:bestiaryStars() or 1
+	local currentStars = SoulPit.getMonsterStars(monsterName)
 
 	-- Ominous soul core chance (2%)
 	if math.random(100) <= SoulPit.SoulCoresConfiguration.chanceToGetOminousSoulCore then

@@ -185,6 +185,47 @@ function SoulPit.getMonsterVariationNameBySoulCore(searchName)
 	return nil
 end
 
+-- Pick a random walkable position of the arena
+function SoulPit.getRandomSpawnPosition()
+	local from, to = SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos
+	local positions = {}
+	for x = from.x, to.x do
+		for y = from.y, to.y do
+			local tile = Tile(Position(x, y, from.z))
+			if tile and tile:isWalkable() then
+				positions[#positions + 1] = tile:getPosition()
+			end
+		end
+	end
+	return positions[math.random(math.max(1, #positions))]
+end
+
+-- Get the creatures (or only the players) inside the arena
+function SoulPit.getArenaCreatures(onlyPlayers)
+	local from, to = SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos
+	local center = Position(math.floor((from.x + to.x) / 2), math.floor((from.y + to.y) / 2), from.z)
+	local rangeX, rangeY = to.x - center.x, to.y - center.y
+	local creatures = {}
+	for _, creature in ipairs(Game.getSpectators(center, false, onlyPlayers, rangeX, rangeX, rangeY, rangeY)) do
+		local position = creature:getPosition()
+		if position.x >= from.x and position.y >= from.y then
+			creatures[#creatures + 1] = creature
+		end
+	end
+	return creatures
+end
+
+-- Get the bestiary difficulty of a monster by its name
+function SoulPit.getMonsterStars(monsterName)
+	local wanted = monsterName:lower()
+	for _, entry in pairs(CustomBestiary and CustomBestiary.monstersByRaceId or {}) do
+		if tostring(entry.name or ""):lower() == wanted then
+			return entry.stars or 1
+		end
+	end
+	return 1
+end
+
 -- Get difficulty name by stars count
 function SoulPit.getDifficultyByStars(stars)
 	local diffs = SoulPit.SoulCoresConfiguration.monstersDifficulties
@@ -363,7 +404,7 @@ function SoulPit.startEncounter(player, monsterName)
                 if stack == 40 then
                     spawnPos = SoulPit.obeliskPos
                 elseif SoulPit.zone then
-                    spawnPos = SoulPit.zone:randomPosition()
+                    spawnPos = SoulPit.getRandomSpawnPosition()
                 end
 
                 if spawnPos then
