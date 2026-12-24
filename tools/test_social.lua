@@ -66,17 +66,39 @@ local function request(id, raw, rejected)
 end
 
 assert(#request(1, "teams|catalogue").catalogue.Boss == 1001)
-request(1, "create|3|3|30|110|11111|Boss|1|0|0", true)
+request(1, "create|30|30|30|110|11111|Boss|1|0|0", true)
 request(1, "create|3|2|30|110|10000|Boss|2|0|0")
 request(3, "apply|1", true)
 request(2, "apply|1")
+request(2, "update|3|2|20|100|11111|||0|0", true)
+local edited = request(1, "update|2|2|20|100|11111|||0|0")
+assert(edited.teams[1].size == 3 and edited.teams[1].min == 20)
+assert(edited.members[1].status == "Leader" and edited.members[2].status == "Pending")
+assert(edited.teams[1].activity == "Boss 1")
 request(2, "apply|1", true)
 request(3, "decide|2|accept", true)
 assert(request(1, "decide|2|accept").teams[1].free == 1)
+assert(request(1, "update|3|1|20|100|11111|||0|0").teams[1].free == 1)
 assert(players[1].invited == players[2])
 players[2].party = players[1].party
 assert(request(2, "teams").teams[1].status == "Joined")
 logout.onLogout(players[2])
 assert(request(1, "teams").teams[1].free == 2)
 assert(#request(1, "leave").teams == 0)
+local timer
+function addEvent(callback, delay, id, start)
+    timer = {callback = callback, delay = delay, id = id, start = start}
+    return 1
+end
+function stopEvent() timer = nil end
+local immediate = request(1, "create|||20|50|10100|Hunt|2|0|0")
+assert(immediate.teams[1].autoSize and immediate.teams[1].autoSlots and not timer)
+local start = os.time() + 600
+request(1, "update|||20|50|10100|||" .. start .. "|0")
+assert(timer.delay >= 2399000 and timer.delay <= 2400000)
+request(1, "update|||20|50|10100|||0|0")
+assert(not timer)
+request(1, "update|||20|50|10100|||" .. start .. "|0")
+timer.callback(timer.id, timer.start)
+assert(#request(1, "teams").teams == 0)
 print("Social team and transport checks passed")

@@ -18,6 +18,7 @@ return function(actions, send, integer, vocation)
     local function remove(team, id)
         membership[id], team.people[id] = nil, nil
         if id == team.leader then
+            if team.timer then stopEvent(team.timer) end
             teams[id] = nil
             for other in pairs(team.people) do membership[other] = nil end
         end
@@ -26,7 +27,7 @@ return function(actions, send, integer, vocation)
     local function prune()
         for id, t in pairs(teams) do
             local leader = Player(id)
-            if not leader or leader:isInGhostMode() or os.time() >= t.expires then
+            if not leader or leader:isInGhostMode() or (t.time > 0 and os.time() >= t.time + 1800) then
                 remove(t, id)
             else
                 local party = leader:getParty()
@@ -57,7 +58,7 @@ return function(actions, send, integer, vocation)
         return n
     end
 
-    local function refresh(player, includeCatalogue)
+    local function refresh(player, includeCatalogue, updated)
         prune()
         local id, listings, members = player:getId(), {}, {}
         for leader, t in pairs(teams) do
@@ -68,6 +69,8 @@ return function(actions, send, integer, vocation)
                 time = t.time, status = t.people[id] or ""
             }
             if leader == id then
+                listings[#listings].autoSize = t.autoSize
+                listings[#listings].autoSlots = t.autoSlots
                 for pid, status in pairs(t.people) do
                     local p = Player(pid)
                     if p then
@@ -78,7 +81,11 @@ return function(actions, send, integer, vocation)
             end
         end
         table.sort(listings, function(a, b) return a.id < b.id end)
-        send(player, {teams = listings, members = members, owner = teams[id] ~= nil,
+        table.sort(members, function(a, b)
+            if a.id == id or b.id == id then return a.id == id and b.id ~= id end
+            return a.name < b.name
+        end)
+        send(player, {teams = listings, members = members, owner = teams[id] ~= nil, updated = updated,
             catalogue = includeCatalogue and catalogue or nil})
     end
 
@@ -87,37 +94,71 @@ return function(actions, send, integer, vocation)
         refresh(player, args[1] == "catalogue")
     end
 
-    function actions.create(player, a)
+    local function expire(id, start)
+        local team = teams[id]
+        if not team or team.time ~= start then return end
+        team.timer = nil
+        remove(team, id)
+        local leader = Player(id)
+        if leader then refresh(leader) end
+    end
+
+    local function configure(player, a, updating)
         prune()
         bosses()
         local id, now = player:getId(), os.time()
-        if membership[id] or player:isInGhostMode() then return "Cannot create a team right now." end
-        local size = integer(a[1], 2, 30)
-        local slots = size and integer(a[2], 1, size - 1)
+        local existing = teams[id]
+        if updating and not existing then
+            refresh(player)
+            return "Your team is no longer listed."
+        end
+        if (not updating and membership[id]) or player:isInGhostMode() then return "Cannot create a team right now." end
+        local size = a[1] == "" and 30 or integer(a[1], 2, 30)
+        local slots = a[2] == "" and 0 or integer(a[2], 0, 29)
         local low, high = integer(a[3], 1, 99999), integer(a[4], 1, 99999)
         local mask, kind, index = a[5], a[6], integer(a[7], 1, 65535)
-        local activity = catalogue[kind] and catalogue[kind][index]
+        local activity = existing and existing.activity or (catalogue[kind] and catalogue[kind][index])
+        if existing then kind = existing.kind end
         local start = integer(a[8], 0, now + 86500)
-        if not slots or not low or not high or low > high or not activity
-            or not mask:match("^[01][01][01][01][01]$") or mask == "00000"
-            or not start or (start > 0 and start < now - 60) then
+        if not size or not slots or not low or not high or low > high or not activity
+            or not mask or not mask:match("^[01][01][01][01][01]$") or mask == "00000"
+            or not start or (start > 0 and start < now - 60 and (not existing or start ~= existing.time)) then
             return "Check levels, activity, vocations, time and available slots (team size 2-30)."
         end
         local party = player:getParty()
         if party and party:getLeader():getId() ~= id then return "Only the party leader can assemble a team." end
-        local people = {[id] = "Leader"}
-        if party and a[9] == "1" then
+        local people = existing and existing.people or {[id] = "Leader"}
+        if not updating and party and a[9] == "1" then
             local members = party:getMembers()
-            if #members + slots >= size then return "Leave room for existing party members." end
             for _, p in ipairs(members) do
                 if membership[p:getId()] then return "A party member already has a team." end
                 people[p:getId()] = "Party"
             end
         end
+        local occupied, reserved = 0, 0
+        for _, status in pairs(people) do
+            if status ~= "Pending" then occupied = occupied + 1 end
+            if status == "Accepted" or status == "Joined" then reserved = reserved + 1 end
+        end
+        if a[2] == "" then slots = math.max(0, size - occupied) end
+        if a[1] == "" and a[2] ~= "" then size = math.max(2, occupied + slots) end
+        size = math.max(size, occupied + slots)
+        if size > 30 then return "Team size cannot exceed 30." end
+        if existing and existing.timer then stopEvent(existing.timer) end
         teams[id] = {leader = id, people = people, min = low, max = high, mask = mask, size = size,
-            free = slots, kind = kind, activity = activity, time = start, expires = math.max(start, now) + 3600}
+            autoSize = a[1] == "", autoSlots = a[2] == "", free = slots + reserved,
+            kind = kind, activity = activity, time = start}
+        if start > 0 then teams[id].timer = addEvent(expire, (start + 1800 - now) * 1000, id, start) end
         for pid in pairs(people) do membership[pid] = id end
-        refresh(player)
+        refresh(player, false, true)
+    end
+
+    function actions.create(player, a)
+        return configure(player, a, false)
+    end
+
+    function actions.update(player, a)
+        return configure(player, a, true)
     end
 
     local function eligible(t, p)
