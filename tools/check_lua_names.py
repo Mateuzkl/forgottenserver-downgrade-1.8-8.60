@@ -22,6 +22,7 @@ import sys
 LUAC = os.environ.get("LUAC") or next(filter(None, map(shutil.which, ("luac5.5", "luac5.4", "luac"))), "luac")
 # Not loaded by default, or templates to copy.
 SKIP = re.compile(r"^data/npc/crystalserver/|/#")
+TOKENS = re.compile(r"""--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
 LUA_GLOBALS = set(
     "assert collectgarbage dofile error getmetatable ipairs load loadfile next pairs pcall print rawequal rawget "
     "rawset rawlen require select setmetatable tonumber tostring type xpcall _G _VERSION _ENV string table math io "
@@ -57,9 +58,8 @@ def read(path):
 
 def strip(text):
     """The code without comments and string contents; line numbers stay the same."""
-    text = re.sub(r"--\[(=*)\[.*?\]\1\]", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
-    text = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', '""', text)
-    return re.sub(r"--[^\n]*", "", text)
+    # One pass, so that a comment mark inside a string (or a quote inside a comment) is not taken for one.
+    return TOKENS.sub(lambda m: ("" if m[0].startswith("--") else '""') + "\n" * m[0].count("\n"), text)
 
 
 def globals_of(path):
@@ -73,7 +73,9 @@ def main():
     scripts = git_files("data/*.lua")
     engine = "\n".join(read(path) for path in git_files("src/*.cpp", "src/*.h") if "/tests/" not in path)
     known = KNOWN | LUA_GLOBALS | set(re.findall(r'"([A-Za-z_]\w*)"', read(".luacheckrc")))
-    engine_words = set(re.findall(r"\w+", engine))
+    # Names the engine gives to Lua: registered by name, or enums registered under their own name.
+    exported = set(re.findall(r'"([A-Za-z_]\w*)"', engine))
+    exported.update(re.findall(r"registerEnum\w*\((?:\w+,\s*)?(?:\w+::)*(\w+)\)", engine))
     code = {path: strip(read(path)) for path in scripts}
     problems = []
 
@@ -89,18 +91,18 @@ def main():
                     used.append((path, int(line), name))
     everything = "\n".join(code.values())
     # luac loads the names of a chunk with many constants differently: also read the assignments.
-    assigned.update(re.findall(r"^(\w+)\s*=(?!=)", everything, flags=re.M))
+    assigned.update(re.findall(r"(?:^|\bthen\s+)(\w+)\s*=(?!=)", everything, flags=re.M))
     guarded = {}
     for path, line, name in used:
-        if name in assigned or name in known or name in engine_words:
+        if name in assigned or name in known or name in exported:
             continue
-        if name not in guarded:
-            guarded[name] = re.search(
-                rf"(\b(if|elseif|and|or|not)|type\()\s*{name}\b\s*(then|and|or|==|~=|\))|\b{name}\s+(and|or)\b", everything)
-        if not guarded[name]:
+        if (path, name) not in guarded:
+            guarded[path, name] = re.search(
+                rf"(\b(if|elseif|and|or|not)|type\()\s*{name}\b\s*(then|and|or|==|~=|\))|\b{name}\s+(and|or)\b", code[path])
+        if not guarded[path, name]:
             problems.append((path, line, f"global '{name}' is never defined"))
 
-    methods = LUA_METHODS | KNOWN | set(re.findall(r'"([A-Za-z_]\w*)"', engine))
+    methods = LUA_METHODS | KNOWN | exported
     for text in code.values():
         for pattern in (r"function\s+[\w.]+[.:](\w+)\s*\(", r"function\s+(\w+)\s*\(", r"\b(\w+)\s*=\s*function",
                         r"[\w\]]\.(\w+)\s*=(?!=)", r"[{,]\s*(\w+)\s*=(?!=)"):

@@ -76,6 +76,31 @@ function soulPrism.onUse(player, item, fromPosition, target, toPosition, isHotke
 
 	local currentStars = SoulPit.getMonsterStars(monsterName)
 
+	-- Get next difficulty level
+	local targetStars = currentStars
+	if currentStars < 6 then
+		targetStars = currentStars + 1
+	end
+
+	-- Find the monsters of the target difficulty that have a soul core
+	local candidates = {}
+	if CustomBestiary and CustomBestiary.monstersByRaceId then
+		for raceId, entry in pairs(CustomBestiary.monstersByRaceId) do
+			if entry.stars == targetStars and entry.name then
+				local coreId = ItemType(entry.name:lower() .. " soul core"):getId()
+				if coreId ~= 0 then
+					candidates[#candidates + 1] = { name = entry.name, coreId = coreId }
+				end
+			end
+		end
+	end
+
+	if #candidates == 0 then
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "No creatures found at the next difficulty tier.")
+		return false
+	end
+
+	-- Rolled only once the upgrade is possible: a refused use costs nothing and could be repeated
 	-- Ominous soul core chance (2%)
 	if math.random(100) <= SoulPit.SoulCoresConfiguration.chanceToGetOminousSoulCore then
 		return deliverTransformedCore(
@@ -87,46 +112,12 @@ function soulPrism.onUse(player, item, fromPosition, target, toPosition, isHotke
 		)
 	end
 
-	-- Get next difficulty level
-	local targetStars = currentStars
-	if currentStars < 6 then
-		targetStars = currentStars + 1
-	end
-
-	-- Find a random monster at the target difficulty
-	local candidates = {}
-	if CustomBestiary and CustomBestiary.monstersByRaceId then
-		for raceId, entry in pairs(CustomBestiary.monstersByRaceId) do
-			if entry.stars == targetStars then
-				candidates[#candidates + 1] = entry
-			end
-		end
-	end
-
-	if #candidates == 0 then
-		player:sendTextMessage(MESSAGE_INFO_DESCR, "No creatures found at the next difficulty tier.")
-		return false
-	end
-
-	-- Pick random candidate and find their soul core item
 	local chosen = candidates[math.random(#candidates)]
-	if not chosen or not chosen.name then
-		player:sendTextMessage(MESSAGE_INFO_DESCR, "Could not determine the target creature.")
-		return false
-	end
-	local newCoreName = (chosen.name:lower() .. " soul core")
-	local newCoreType = ItemType(newCoreName)
-	if not newCoreType or newCoreType:getId() == 0 then
-		player:sendTextMessage(MESSAGE_INFO_DESCR, "Soul core for " .. chosen.name .. " not found.")
-		return false
-	end
-
-	local newCoreId = newCoreType:getId()
 	return deliverTransformedCore(
 		player,
 		item,
 		target,
-		newCoreId,
+		chosen.coreId,
 		"Soul Prism used successfully! The soul core has been transformed into " .. chosen.name .. "."
 	)
 end

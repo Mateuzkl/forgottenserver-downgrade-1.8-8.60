@@ -34,9 +34,9 @@ local function checkWeightAndBackpackRoom(player, itemWeight, message)
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, message .. ", but you have no room to take it.")
 		return false
 	end
-	-- getFreeCapacity and getItemWeight are both in hundredths of an ounce
-	if player:getFreeCapacity() < itemWeight then
-		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, string.format("%s. Weighing %.2f oz, it is too heavy for you to carry.", message, itemWeight / 100))
+	-- getFreeCapacity is in hundredths of an ounce, itemWeight in ounces
+	if player:getFreeCapacity() / 100 < itemWeight then
+		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, string.format("%s. Weighing %.2f oz, it is too heavy for you to carry.", message, itemWeight))
 		return false
 	end
 	return true

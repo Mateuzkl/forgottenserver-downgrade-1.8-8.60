@@ -3310,6 +3310,7 @@ void LuaScriptInterface::registerFunctions()
 	registerEnum(FACTION_ANUMA);
 	registerEnum(FACTION_FAFNAR);
 
+	registerEnum(CLIENTOS_NONE);
 	registerEnum(CLIENTOS_LINUX);
 	registerEnum(CLIENTOS_WINDOWS);
 	registerEnum(CLIENTOS_FLASH);
@@ -3358,6 +3359,7 @@ void LuaScriptInterface::registerFunctions()
 	registerEnum(ITEM_ATTRIBUTE_ATTACK_SPEED);
 	registerEnum(ITEM_ATTRIBUTE_CLASSIFICATION);
 	registerEnum(ITEM_ATTRIBUTE_TIER);
+	registerEnum(ITEM_ATTRIBUTE_REDUCESKILLLOSS);
 	registerEnum(ITEM_ATTRIBUTE_CUSTOM);
 	registerEnum(ITEM_ATTRIBUTE_REWARDID);
 	registerEnum(ITEM_ATTRIBUTE_DURATION_MIN);
@@ -3866,6 +3868,7 @@ void LuaScriptInterface::registerFunctions()
 	registerEnum(MONSTERS_EVENT_DISAPPEAR);
 	registerEnum(MONSTERS_EVENT_MOVE);
 	registerEnum(MONSTERS_EVENT_SAY);
+	registerEnum(MONSTERS_EVENT_DEATH);
 
 	registerEnum(DECAYING_FALSE);
 	registerEnum(DECAYING_TRUE);

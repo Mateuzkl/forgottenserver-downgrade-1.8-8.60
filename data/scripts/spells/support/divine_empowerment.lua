@@ -1,4 +1,5 @@
 -- Damage bonus while standing within one square of where the spell was cast, by Wheel stage.
+-- The position is checked once a second, so the bonus can last up to one second after leaving.
 local DAMAGE_BONUS = { 8, 10, 12 }
 local DURATION_SECONDS = 5
 local CONDITION_SUBID = 268 -- spell id: does not replace other attribute conditions

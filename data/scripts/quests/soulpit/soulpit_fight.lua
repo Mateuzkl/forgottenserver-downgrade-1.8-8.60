@@ -129,13 +129,12 @@ local function spawnMonsterWave(monsterName, waveIndex)
 		for i = 1, count do
 			local spawnPos
 			if stack == 40 then
-				-- Boss spawns at center
-				spawnPos = SoulPit.obeliskPos
+				spawnPos = SoulPit.getBossPosition()
 			else
 				if not SoulPit.zone then return end
 				spawnPos = SoulPit.getRandomSpawnPosition()
-				if not spawnPos then return end
 			end
+			if not spawnPos then return end
 
 			-- Visual effect
 			local effect = SoulPit.effects[stack] or CONST_ME_TELEPORT
@@ -345,6 +344,11 @@ function soulPitAction.onUse(player, item, fromPosition, target, toPosition, isH
 	-- Check if encounter is already running
 	if SoulPit.encounter then
 		player:sendTextMessage(MESSAGE_INFO_DESCR, "A Soulpit encounter is already in progress.")
+		return false
+	end
+
+	if not SoulPit.isArenaReady() then
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "The Soulpit arena is not available.")
 		return false
 	end
 

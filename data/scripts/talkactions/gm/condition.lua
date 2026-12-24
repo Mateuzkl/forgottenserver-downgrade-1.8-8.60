@@ -34,7 +34,10 @@ function talk.onSay(player, words, param)
 
 	condName = condName:lower()
 	seconds = seconds or 10
-	local target = targetName and Player(targetName) or player
+	local target = player
+	if targetName and targetName ~= "" then
+		target = Player(targetName)
+	end
 
 	if not target then
 		player:sendTextMessage(MESSAGE_INFO_DESCR, "Player not found.")
@@ -63,7 +66,10 @@ function talk.onSay(player, words, param)
 	end
 
 	condition:setParameter(CONDITION_PARAM_TICKS, ticks)
-	local ok = target:addCondition(condition)
+	if not target:addCondition(condition) then
+		player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("%s did not accept %s (immune?).", target:getName(), condName))
+		return false
+	end
 	player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("Applied %s to %s for %ds", condName, target:getName(), seconds))
 	return false
 end
