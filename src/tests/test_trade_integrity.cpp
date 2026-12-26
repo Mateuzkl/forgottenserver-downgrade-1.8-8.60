@@ -410,6 +410,47 @@ TEST_CASE(cancel_callback_that_removes_the_item_stops_the_change)
 	CHECK(f.sword->cancelled == 1 && f.axe->cancelled == 1);
 }
 
+TEST_CASE(change_reports_failure_when_the_cancel_callback_removes_the_item)
+{
+	for (const char* change :
+	     {"return item:addImbuementSlots(1)", "return item:unserializeAttributes(string.char(5, 58, 48))"}) {
+		Fixture f;
+		f.sword->onCancel = [](Item* item) { CHECK(g_game.internalRemoveItem(item) == RETURNVALUE_NOERROR); };
+		f.offerHeld();
+		CHECK(f.run(f.sword, change) == "false");
+		f.checkClosedOnce();
+		CHECK(f.sword->isRemoved());
+	}
+}
+
+TEST_CASE(starting_the_decay_of_a_stopping_item_closes_the_trade)
+{
+	Fixture f;
+	f.sword->setDecaying(DECAYING_STOPPING);
+	f.offerHeld();
+	CHECK(f.run(f.sword, "return item:setAttribute(ITEM_ATTRIBUTE_DECAYSTATE, 1)") == "true");
+	f.checkClosedOnce();
+	CHECK(f.sword->getDecaying() == DECAYING_FALSE);
+}
+
+TEST_CASE(writing_an_empty_text_closes_the_trade_only_when_it_removes_something)
+{
+	for (bool hasWriter : {false, true}) {
+		Fixture f;
+		if (hasWriter) {
+			f.sword->setWriter("Somebody");
+		}
+		f.offerHeld();
+		uint32_t window = 0;
+		uint16_t maxLength = 0;
+		f.a.player->setWriteItem(f.sword, 10);
+		CHECK(f.a.player->getWriteItem(window, maxLength) == f.sword.get());
+		g_game.playerWriteItem(f.a.player->getID(), window, "");
+		CHECK(!f.sword->hasAttribute(ITEM_ATTRIBUTE_WRITER));
+		CHECK(f.open() == !hasWriter);
+	}
+}
+
 TEST_CASE(cancel_callback_that_changes_both_items_does_not_cancel_again)
 {
 	Fixture f;

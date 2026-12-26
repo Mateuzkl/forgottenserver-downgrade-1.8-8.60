@@ -5833,7 +5833,11 @@ void Game::playerWriteItem(uint32_t playerId, uint32_t windowTextId, std::string
 		}
 	}
 
-	if (writeItem->getText() != text && !closeTradeOfChangedItem(writeItem)) {
+	// An empty text also removes the writer and the date.
+	const bool changesText = writeItem->getText() != text ||
+	                         (text.empty() && (writeItem->hasAttribute(ITEM_ATTRIBUTE_WRITER) ||
+	                                           writeItem->hasAttribute(ITEM_ATTRIBUTE_DATE)));
+	if (changesText && !closeTradeOfChangedItem(writeItem)) {
 		player->setWriteItem(nullptr);
 		player->sendCancelMessage(RETURNVALUE_NOTPOSSIBLE);
 		return;

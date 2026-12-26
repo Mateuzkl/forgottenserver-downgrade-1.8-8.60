@@ -553,9 +553,10 @@ int luaItemSetAttribute(lua_State* L)
 			case ITEM_ATTRIBUTE_DECAYSTATE: {
 				ItemDecayState_t decayState = getNumber<ItemDecayState_t>(L, 3);
 				const bool stop = decayState == DECAYING_FALSE || decayState == DECAYING_STOPPING;
-				const bool decaying = item->getDecaying() != DECAYING_FALSE;
-				// startDecay ignores an item that cannot decay.
-				const bool changes = stop ? decaying : !decaying && item->canDecay();
+				const auto current = item->getDecaying();
+				// startDecay stops an item that is stopping or can no longer decay.
+				const bool starts = current == DECAYING_STOPPING || item->canDecay() != (current == DECAYING_TRUE);
+				const bool changes = stop ? current != DECAYING_FALSE : starts;
 				if (changes && !g_game.closeTradeOfChangedItem(item)) {
 					pushBoolean(L, false);
 					return 1;
@@ -807,8 +808,9 @@ int luaItemUnserializeAttributes(lua_State* L)
 	// Only the result tells whether the data was new. Malformed data may still have changed a part.
 	const auto before = getAttributesSnapshot(*item);
 	const bool read = item->unserializeAttr(stream);
-	if (before != getAttributesSnapshot(*item)) {
-		(void)g_game.closeTradeOfChangedItem(item);
+	if (before != getAttributesSnapshot(*item) && !g_game.closeTradeOfChangedItem(item)) {
+		pushBoolean(L, false);
+		return 1;
 	}
 	pushBoolean(L, read);
 	return 1;

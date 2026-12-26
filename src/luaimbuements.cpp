@@ -65,8 +65,9 @@ int LuaScriptInterface::luaItemAddImbuementSlots(lua_State* L)
 
 		const auto amount = static_cast<uint16_t>(getNumber<uint32_t>(L, 2));
 		const bool added = item->addImbuementSlots(amount);
-		if (added && amount != 0) {
-			(void)g_game.closeTradeOfChangedItem(item);
+		if (added && amount != 0 && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
 		}
 		pushBoolean(L, added);
 	} else {
