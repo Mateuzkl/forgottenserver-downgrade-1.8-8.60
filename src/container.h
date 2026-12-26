@@ -49,6 +49,14 @@ public:
 
 	static std::shared_ptr<Container> createBrowseField(const TilePtr& tile, uint32_t viewerInstanceId);
 
+	// What a monster dropped in this corpse and nobody took yet, by item id. Items a player puts in are not part of
+	// it, so taking them back is not collecting loot, and taking a stack in parts counts each unit once.
+	void trackLoot();
+	bool hasTrackedLoot() const { return trackedLoot != nullptr; }
+	void addToTrackedLoot(uint16_t itemId, uint32_t count);
+	// Returns how many of them were loot.
+	uint32_t takeTrackedLoot(uint16_t itemId, uint32_t count);
+
 	// non-copyable
 	Container(const Container&) = delete;
 	Container& operator=(const Container&) = delete;
@@ -167,6 +175,13 @@ private:
 	void updateAmmoCount(const Item* item, int32_t diff);
 	void sendQuiverInventoryUpdate() const;
 	void updateItemWeight(int32_t diff);
+	struct TrackedLoot
+	{
+		uint32_t dropped = 0;
+		uint32_t putIn = 0; // items of the same id that players put in, they leave first
+	};
+	std::unique_ptr<std::unordered_map<uint16_t, TrackedLoot>> trackedLoot;
+
 	bool hasCapacityLimit() const;
 	uint32_t getFreeSlotsFor(const Item* item, uint32_t count) const;
 	bool canMergeIntoExistingStack(const Item* item, int32_t index) const;

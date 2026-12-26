@@ -47,6 +47,7 @@
 #include "unjustifiedkills.h"
 #include "weapons.h"
 #include "logger.h"
+#include "lootcollection.h"
 #include "mailbox.h"
 #include <fmt/format.h>
 #include <fmt/color.h>
@@ -2848,6 +2849,8 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		return RETURNVALUE_NOERROR;
 	}
 
+	const LootCollection loot(fromCylinder, toCylinder, *item, m);
+
 	// remove the item
 	int32_t itemIndex = fromCylinder->getThingIndex(item);
 	Item* updateItem = nullptr;
@@ -2887,6 +2890,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		moveItem->setInstanceID(destinationInstanceId);
 		toCylinder->addThing(index, moveItem);
 	}
+	loot.finish(toCylinder);
 
 	if (!moveWhole && itemIndex != -1) {
 		if (moveItem == item) {

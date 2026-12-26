@@ -266,9 +266,15 @@ bool Market::addHistory(uint32_t playerId, uint8_t sale, uint16_t itemId, uint32
 		worldColumn(), playerId, sale, itemId, amount, price, normalizeTier(tier), expiresAt, inserted, state, worldValue()));
 }
 
+namespace {
+
+std::unordered_map<uint16_t, uint64_t> averagePrices;
+
+} // namespace
+
 bool Market::refreshStatistics(uint32_t firstDay, uint8_t acceptedState)
 {
-	return DBTransaction::executeWithinTransactionRollbackOnFailure([=]() {
+	const bool refreshed = DBTransaction::executeWithinTransactionRollbackOnFailure([=]() {
 		Database& db = Database::getInstance();
 		return db.executeQuery(fmt::format("DELETE FROM `market_statistics` WHERE 1 = 1{}", worldAnd())) &&
 		       db.executeQuery(fmt::format(
@@ -280,6 +286,35 @@ bool Market::refreshStatistics(uint32_t firstDay, uint8_t acceptedState)
 			"GROUP BY `itemtype`, `sale`, FLOOR(`inserted` / 86400) * 86400",
 			worldColumn(), worldValue(), acceptedState, firstDay, worldAnd()));
 	});
+	if (refreshed) {
+		loadAveragePrices();
+	}
+	return refreshed;
+}
+
+void Market::loadAveragePrices()
+{
+	Database& db = Database::getInstance();
+	const DBResult_ptr result = db.storeQuery(fmt::format(
+		"SELECT `itemtype`, FLOOR(SUM(`total_price`) / SUM(`transactions`)) AS `average` FROM `market_statistics` "
+		"WHERE `transactions` > 0{} GROUP BY `itemtype`", worldAnd()));
+	if (!result && db.getLastErrno() != 0) {
+		return; // keep the previous ones
+	}
+
+	averagePrices.clear();
+	if (!result) {
+		return;
+	}
+	do {
+		averagePrices[result->getNumber<uint16_t>("itemtype")] = result->getNumber<uint64_t>("average");
+	} while (result->next());
+}
+
+uint64_t Market::getAveragePrice(uint16_t itemId)
+{
+	const auto it = averagePrices.find(itemId);
+	return it != averagePrices.end() ? it->second : 0;
 }
 
 namespace {
