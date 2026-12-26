@@ -107,6 +107,7 @@ Most optional systems are disabled by default so new installations start with be
 | Task Hunting / Task Board | `taskHuntingSystemEnabled` |
 | Bounty Tasks | `bountyTasksEnabled` |
 | Weekly Tasks | `weeklyTasksEnabled` |
+| Task reward rates | [`rateBountyTaskExperience` and others](docs/task-reward-rates.pt-BR.md) |
 | Soulpit | `soulpitSystemEnabled` |
 | Soulseals | `soulsealsSystemEnabled` |
 

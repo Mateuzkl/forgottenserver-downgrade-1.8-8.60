@@ -300,9 +300,9 @@ local function buildRewardData()
 				difficulty = difficulty,
 				rarity = rarity,
 				firstKills = kills,
-				firstReward = reward,
+				firstReward = TaskBoard.scaleReward(reward, configKeys.RATE_HUNTING_TASK_POINTS),
 				secondKills = kills * 2,
-				secondReward = reward * 2,
+				secondReward = TaskBoard.scaleReward(reward * 2, configKeys.RATE_HUNTING_TASK_POINTS),
 			}
 			reward = math.floor(reward * (115 + difficulty * 5) / 100 + 0.5)
 		end
@@ -311,6 +311,7 @@ local function buildRewardData()
 	return rewards
 end
 
+-- Built once: the client gets this table at login, so the rate cannot change while players are online.
 local REWARD_DATA = buildRewardData()
 
 local function getRewardOption(entry, rarity)
@@ -542,9 +543,9 @@ function TaskHunting.sendBasicData(player)
 		out:addByte(option.difficulty)
 		out:addByte(option.rarity)
 		out:addU16(option.firstKills)
-		out:addU16(option.firstReward)
+		out:addU16(clamp(option.firstReward, 0, 0xFFFF))
 		out:addU16(option.secondKills)
-		out:addU16(option.secondReward)
+		out:addU16(clamp(option.secondReward, 0, 0xFFFF))
 	end
 
 	-- Trailing fields must match OTC-Fonticak parseTaskHuntingBasicData (8.60 custom).
@@ -681,6 +682,15 @@ local function rerollReward(slotData)
 	end
 end
 
+local function sendExactReward(player, slotData)
+	local entry = CustomBestiary and CustomBestiary.getMonster(slotData.selectedRaceId)
+	local option = getRewardOption(entry, slotData.rarity)
+	if option then
+		TaskBoard.sendRewardAboveWindow(player, "[Task Hunting] " .. (entry.name or "Task"),
+			slotData.upgraded and option.secondReward or option.firstReward, "Task Hunting Points")
+	end
+end
+
 local function sendFailure(player, message)
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "[Task Hunting] " .. message)
 	return false
@@ -733,6 +743,7 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 			return sendFailure(player, "You do not have enough Prey Wildcards.")
 		end
 		rerollReward(slotData)
+		sendExactReward(player, slotData)
 
 	elseif action == ACTION_SELECT_WILDCARD then
 		if slotData.state ~= STATE_SELECT then
@@ -769,6 +780,7 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		slotData.rarity = 1
 		slotData.wildcard = false
 		slotData.raceList = {}
+		sendExactReward(player, slotData)
 
 	elseif action == ACTION_REMOVE then
 		if slotData.state ~= STATE_ACTIVE then

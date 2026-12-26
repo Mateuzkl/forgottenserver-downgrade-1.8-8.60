@@ -291,7 +291,7 @@ local function saveBountyData(playerGuid)
 		"`talisman_damage`, `talisman_lifeleech`, `talisman_loot`, `talisman_bestiary`, " ..
 		"`talisman_damage_upgrade`, `talisman_lifeleech_upgrade`, `talisman_loot_upgrade`, `talisman_bestiary_upgrade`, " ..
 		"`preferred_lists`, `creatures_list`, `reroll_mode`, `upgrade`) " ..
-		"VALUES (" .. playerGuid .. ", " .. data.state .. ", " .. data.difficulty .. ", " .. data.bountyPoints .. ", " ..
+		"VALUES (" .. playerGuid .. ", " .. data.state .. ", " .. data.difficulty .. ", " .. TaskBoard.clampSavedBalance(data.bountyPoints) .. ", " ..
 		data.rerollTokens .. ", " .. data.freeRerollTimestamp .. ", " .. activeRaceId .. ", " .. activeKills .. ", " ..
 		activeRequired .. ", " .. activeRewardExp .. ", " .. activeRewardPts .. ", " .. activeGrade .. ", " ..
 		activeDifficulty .. ", " .. activeIndex .. ", " .. activeClaimState .. ", " ..
@@ -462,8 +462,11 @@ local function generateCreatureList(data)
 		elseif grade == GRADE_GOLD then gradeMult = 4 end
 
 		local baseExp = entry and (entry.experience or 0) * requiredKills or 0
-		local rewardExp = math.min(math.floor((baseExp * 0.15) * gradeMult), 65535) -- 15% of total exp, U16 max
-		local bountyPts = math.min(math.floor(requiredKills / 10) * gradeMult, 65535)
+		-- 15% of total exp. The base keeps its old limit; only the rate can pass it.
+		local rewardExp = TaskBoard.scaleReward(
+			math.min(math.floor((baseExp * 0.15) * gradeMult), 65535), configKeys.RATE_BOUNTY_TASK_EXPERIENCE)
+		local bountyPts = TaskBoard.scaleReward(
+			math.min(math.floor(requiredKills / 10) * gradeMult, 65535), configKeys.RATE_BOUNTY_TASK_POINTS)
 
 		creatures[#creatures + 1] = {
 			raceId = raceId,
@@ -498,12 +501,30 @@ end
 -- BOUNTY TASK ACTIONS
 -- ============================================
 
+local function sendExactReward(player, raceId, rewardExp, bountyPts)
+	local entry = CustomBestiary and CustomBestiary.getMonster(raceId)
+	local task = "[Bounty Tasks] " .. (entry and entry.name or "Task")
+	TaskBoard.sendRewardAboveWindow(player, task, rewardExp or 0, "experience")
+	TaskBoard.sendRewardAboveWindow(player, task, bountyPts or 0, "Bounty Points")
+end
+
+local function sendExactRewards(player, data)
+	if data.state == STATE_SELECTION then
+		for _, creature in ipairs(data.creaturesList) do
+			sendExactReward(player, creature.raceId, creature.reward, creature.bountyPts)
+		end
+	elseif data.activeTask then
+		sendExactReward(player, data.activeTask.raceId, data.activeTask.rewardExp, data.activeTask.rewardBountyPoints)
+	end
+end
+
 function BountyTasks.openBounty(player)
 	local playerGuid = getPlayerGuid(player)
 	local data = loadBountyData(playerGuid)
 
 	-- Preserve active/completed states — only generate new list when idle or finished claiming
 	if data.state == STATE_SELECTION or data.state == STATE_ACTIVE or data.state == STATE_COMPLETED then
+		sendExactRewards(player, data)
 		return BountyTasks.sendBountyData(player)
 	end
 
@@ -512,6 +533,7 @@ function BountyTasks.openBounty(player)
 	data.creaturesList = generateCreatureList(data)
 
 	saveBountyData(playerGuid)
+	sendExactRewards(player, data)
 	return BountyTasks.sendBountyData(player)
 end
 
@@ -640,6 +662,7 @@ function BountyTasks.selectTask(player, taskIndex)
 	data.creaturesList = {}
 
 	saveBountyData(playerGuid)
+	sendExactRewards(player, data)
 	return BountyTasks.sendBountyData(player)
 end
 
