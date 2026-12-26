@@ -2959,6 +2959,14 @@ int luaPlayerAddMinorCharmEchoes(lua_State* L)
 	return 1;
 }
 
+int luaPlayerInviteToTeam(lua_State* L)
+{
+	const auto player = getPlayer(L, 1);
+	const auto target = getPlayer(L, 2);
+	pushBoolean(L, player && target && g_game.playerInviteToParty(player->getID(), target->getID(), true));
+	return 1;
+}
+
 int luaPlayerGetParty(lua_State* L)
 {
 	// player:getParty()
@@ -5443,6 +5451,7 @@ void LuaScriptInterface::registerPlayer()
 	registerMethod("Player", "addMinorCharmEchoes", luaPlayerAddMinorCharmEchoes);
 
 	registerMethod("Player", "getParty", luaPlayerGetParty);
+	registerMethod("Player", "inviteToTeam", luaPlayerInviteToTeam);
 
 	registerMethod("Player", "addOutfit", luaPlayerAddOutfit);
 	registerMethod("Player", "addOutfitAddon", luaPlayerAddOutfitAddon);

@@ -12,13 +12,15 @@ return function(actions, send, integer, publicInspect)
         return items
     end
 
+    -- storeQuery returns false for both empty results and errors. A left join
+    -- against one seed row keeps a successful empty result distinguishable.
     local function settings(player)
-        local privacy, flags = "000000000000", "0000"
-        local r = db.storeQuery("SELECT privacy, badges FROM social_profiles WHERE player_id=" .. player:getGuid())
-        if r then
-            privacy, flags = result.getString(r, "privacy"), result.getString(r, "badges")
-            result.free(r)
-        end
+        local r = db.storeQuery([[SELECT COALESCE(privacy,'000000000000') AS privacy,
+            COALESCE(badges,'0000') AS badges FROM (SELECT 1) seed
+            LEFT JOIN social_profiles ON player_id=]] .. player:getGuid())
+        if not r then return "Unable to load preferences." end
+        local privacy, flags = result.getString(r, "privacy"), result.getString(r, "badges")
+        result.free(r)
         send(player, {privacy = privacy, badges = badges(player:getLevel(), flags)})
     end
     actions.settings = settings
@@ -34,7 +36,7 @@ return function(actions, send, integer, publicInspect)
         end
         if not db.query(("INSERT INTO social_profiles (player_id,%s) VALUES (%d,'%s') ON DUPLICATE KEY UPDATE %s=VALUES(%s)")
             :format(column, player:getGuid(), flags, column, column)) then return "Unable to save preferences." end
-        settings(player)
+        return settings(player)
     end
 
     local function role(id)
@@ -43,30 +45,33 @@ return function(actions, send, integer, publicInspect)
     end
 
     local function allowed(flags, group, field)
+        if not group or group < 1 or group > 4 then return false end
         local pos = (group - 1) * 3 + field
         return flags:sub(pos, pos) == "1"
     end
 
     local buildInspection = dofile(CORE_DIRECTORY .. "/lib/social/inspection.lua")
 
-    local function inspectTarget(id, flags, group, self)
-        local live = Player(id)
-        if not live or live:getGuid() ~= id or live:isInGhostMode() then return end
-        if self or publicInspect[live:getId()] or allowed(flags, group, 3) then return live end
+    local function canInspect(live, flags, group, self)
+        return live ~= nil and not live:isInGhostMode()
+            and (self or publicInspect[live:getId()] or allowed(flags, group, 3))
     end
 
     local function contacts(player, changed)
         local id = player:getGuid()
         local rows = {}
         local r = db.storeQuery(([[
+            SELECT links.* FROM (SELECT 1) seed LEFT JOIN (
             SELECT p.id,p.name,p.level,p.vocation,s.privacy,l.sender,l.created,l.accepted,
               IF(l.first_id=%d,l.first_group,l.second_group) AS mine,
               IF(l.first_id=%d,l.second_group,l.first_group) AS theirs
             FROM social_links l JOIN players p ON p.id=IF(l.first_id=%d,l.second_id,l.first_id)
             LEFT JOIN social_profiles s ON s.player_id=p.id
-            WHERE (l.first_id=%d OR l.second_id=%d) AND p.deletion=0 %s ORDER BY p.name
+            WHERE (l.first_id=%d OR l.second_id=%d) AND p.deletion=0 %s
+            ) links ON TRUE ORDER BY links.name
         ]]):format(id,id,id,id,id,MultiWorld.sqlFilter("p")))
-        if r then
+        if not r then return "Unable to load contacts." end
+        if result.getNumber(r, "id") > 0 then
             repeat
                 local mine, theirs = result.getNumber(r, "mine"), result.getNumber(r, "theirs")
                 local accepted = result.getNumber(r, "accepted") == 1
@@ -75,20 +80,20 @@ return function(actions, send, integer, publicInspect)
                         or (result.getNumber(r, "sender") == id and "sent" or "received")
                     local flags = result.getString(r, "privacy") or ""
                     local visible = group == "friends" and allowed(flags, theirs, 1)
-                    local canInspect = group == "friends" and inspectTarget(result.getNumber(r,"id"), flags, theirs) ~= nil
+                    local inspect = group == "friends" and canInspect(Game.getPlayerByGUID(result.getNumber(r,"id")), flags, theirs)
                     rows[#rows+1] = {id = result.getNumber(r,"id"), name = result.getString(r,"name"),
-                        group = mine, state = group, canInspect = canInspect, date = result.getNumber(r,"created"),
+                        group = mine, state = group, canInspect = inspect, date = result.getNumber(r,"created"),
                         level = visible and result.getNumber(r,"level") or "-",
                         vocation = visible and role(result.getNumber(r,"vocation")) or "-"}
                 end
             until not result.next(r)
-            result.free(r)
         end
+        result.free(r)
         send(player, {contacts = rows, name = player:getName(), changed = changed,
             world = MultiWorld.isEnabled() and Game.getWorldName() or configManager.getString(configKeys.SERVER_NAME)})
     end
     function actions.contacts(player)
-        contacts(player)
+        return contacts(player)
     end
 
     local function pair(id, target)
@@ -107,26 +112,30 @@ return function(actions, send, integer, publicInspect)
             SELECT p.id,p.name,p.level,p.vocation,p.account_id,s.privacy,s.badges,
               IF(l.first_id=%d,l.second_group,l.first_group) AS audience,
               IF(l.first_id=%d,l.first_group,l.second_group) AS mine,l.accepted
-            FROM players p LEFT JOIN social_profiles s ON s.player_id=p.id
+            FROM (SELECT 1) seed LEFT JOIN players p ON p.name=%s AND p.deletion=0 %s
+            LEFT JOIN social_profiles s ON s.player_id=p.id
             LEFT JOIN social_links l ON l.first_id=LEAST(%d,p.id) AND l.second_id=GREATEST(%d,p.id)
-            WHERE p.name=%s AND p.deletion=0 %s LIMIT 1
-        ]]):format(id,id,id,id,db.escapeString(name),MultiWorld.sqlFilter("p")))
-        if not r then return "Character not found." end
+            LIMIT 1
+        ]]):format(id,id,db.escapeString(name),MultiWorld.sqlFilter("p"),id,id))
+        if not r then return "Unable to search for characters." end
         local target, group = result.getNumber(r,"id"), result.getNumber(r,"audience")
-        if group == 4 or result.getNumber(r,"mine") == 4 then
+        if target == 0 or group == 4 then
+            result.free(r)
+            return "Character not found."
+        end
+        if result.getNumber(r,"mine") == 4 then
             result.free(r)
             return "Character not available."
         end
         if result.getNumber(r,"accepted") ~= 1 then group = 4 end
         local profile = {id = target, name = result.getString(r,"name"), self = target == id, friend = group < 4}
         local flags, account = result.getString(r,"privacy") or "", result.getNumber(r,"account_id")
-        local live = inspectTarget(target, flags, group, profile.self)
-        profile.canInspect = live ~= nil
-        if inspecting and not live then
+        local live = Game.getPlayerByGUID(target)
+        profile.canInspect = canInspect(live, flags, group, profile.self)
+        if inspecting and not profile.canInspect then
             result.free(r)
             return "This character is offline or does not allow inspection."
         end
-        live = live or Player(target)
         if profile.self or allowed(flags, group, 1) then
             profile.level = live and live:getLevel() or result.getNumber(r,"level")
             profile.vocation = live and live:getVocation():getName() or role(result.getNumber(r,"vocation"))
@@ -143,10 +152,9 @@ return function(actions, send, integer, publicInspect)
         if profile.self or allowed(flags, group, 2) then
             local count = db.storeQuery("SELECT COUNT(*) AS total FROM players WHERE deletion=0 AND account_id="
                 .. account .. MultiWorld.sqlFilter())
-            if count then
-                profile.characters = result.getNumber(count, "total")
-                result.free(count)
-            end
+            if not count then return "Unable to load account information." end
+            profile.characters = result.getNumber(count, "total")
+            result.free(count)
         end
         send(player, {profile = profile})
     end
@@ -159,42 +167,57 @@ return function(actions, send, integer, publicInspect)
         return lookup(player, a, true)
     end
 
+    -- Incoming requests have their own bounded inbox. Only accepted friends,
+    -- outgoing requests and my blocks spend my contact capacity.
+    local function checkCapacity(id, inbox)
+        local r = db.storeQuery(([[
+            SELECT COUNT(*) AS n FROM social_links l
+            JOIN players p ON p.id=IF(l.first_id=%d,l.second_id,l.first_id)
+            WHERE (l.first_id=%d OR l.second_id=%d) AND p.deletion=0 %s
+              AND IF(l.first_id=%d,l.second_group,l.first_group)<>4
+              AND (l.accepted=0 AND l.sender<>%d AND IF(l.first_id=%d,l.first_group,l.second_group)<>4)=%d
+        ]]):format(id,id,id,MultiWorld.sqlFilter("p"),id,id,id,inbox and 1 or 0))
+        if not r then return "Unable to check contact capacity." end
+        local n = result.getNumber(r,"n")
+        result.free(r)
+        if n >= 200 then return inbox and "Invitation inbox full." or "Contact list full." end
+    end
+
     function actions.link(player, a)
         local id, target, op = player:getGuid(), integer(a[1],1,2147483647), a[2]
         if not target or id == target then return "Invalid character." end
         local where, mine, theirs, low, high = pair(id, target)
-        local previous = db.storeQuery("SELECT sender,accepted,first_group,second_group FROM social_links" .. where)
+        local r = db.storeQuery(([[
+            SELECT p.id,l.sender,l.accepted,l.first_group,l.second_group
+            FROM (SELECT 1) seed LEFT JOIN players p ON p.id=%d AND p.deletion=0 %s
+            LEFT JOIN social_links l ON l.first_id=%d AND l.second_id=%d
+        ]]):format(target, MultiWorld.sqlFilter("p"), low, high))
+        if not r then return "Unable to load contact." end
+        local unavailable = result.getNumber(r,"id") == 0 or result.getNumber(r,theirs) == 4
+        local blocked = result.getNumber(r,mine) == 4
+        local accepted = result.getNumber(r,"accepted") == 1
+        local sender = result.getNumber(r,"sender")
+        result.free(r)
+        if unavailable then return "Character not available." end
+        local previous, received = sender > 0, sender == target
         if previous then
-            local blocked = result.getNumber(previous, theirs) == 4 or result.getNumber(previous, mine) == 4
-            local canUnblock = result.getNumber(previous, mine) == 4
-            local accepted = result.getNumber(previous, "accepted") == 1
-            local received = result.getNumber(previous, "sender") == target
-            result.free(previous)
-            if op == "invite" or (blocked and op ~= "unblock") or (op == "unblock" and not canUnblock)
+            if op == "invite" or (blocked and op ~= "unblock") or (op == "unblock" and not blocked)
                 or (op == "accept" and (accepted or not received)) or (op == "group" and not accepted) then
                 return "Contact action unavailable."
             end
         elseif op ~= "invite" and op ~= "block" then
             return "Contact not found."
         end
+        if op == "invite" or op == "accept" or (op == "block" and (not previous or (received and not accepted))) then
+            local err = checkCapacity(id)
+            if not err and op == "invite" then err = checkCapacity(target, true) end
+            if err then return err end
+        end
         local query
         if op == "invite" or op == "block" then
-            local found = db.storeQuery("SELECT id FROM players WHERE deletion=0 AND id=" .. target .. MultiWorld.sqlFilter())
-            if not found then return "Character not available." end
-            result.free(found)
-            local function full(pid)
-                local r = db.storeQuery(("SELECT COUNT(*) AS n FROM social_links WHERE "
-                    .. "(first_id=%d AND second_group<>4) OR (second_id=%d AND first_group<>4)"):format(pid,pid))
-                if not r then return true end
-                local n = result.getNumber(r,"n")
-                result.free(r)
-                return n >= 200
-            end
-            if op == "invite" and (full(id) or full(target)) then return "Contact list full." end
             if previous then
                 query = "UPDATE social_links SET accepted=0," .. mine .. "=4" .. where .. " AND " .. theirs .. "<>4"
             else
-                if op == "block" and full(id) then return "Contact list full." end
                 query = ("INSERT INTO social_links (first_id,second_id,sender,created,%s) VALUES (%d,%d,%d,%d,%d)")
                     :format(mine,low,high,id,os.time(),op == "block" and 4 or 2)
             end
@@ -213,8 +236,9 @@ return function(actions, send, integer, publicInspect)
             end
         end
         if not db.query(query) then return "Contact update failed." end
-        contacts(player, op)
-        local other = Player(target)
+        local err = contacts(player, op)
+        local other = Game.getPlayerByGUID(target)
         if other and other:isUsingOtClient() and op ~= "group" then contacts(other) end
+        return err
     end
 end

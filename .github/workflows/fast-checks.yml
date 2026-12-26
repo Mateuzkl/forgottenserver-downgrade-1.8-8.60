@@ -46,6 +46,9 @@ jobs:
       - name: Test step tile callbacks
         run: lua5.4 tools/test_step_tile_callbacks.lua data/events/scripts/player.lua
 
+      - name: Test Social teams, contacts and inspection
+        run: lua5.4 tools/test_social.lua
+
       - name: Test sound port registration
         run: lua5.4 src/tests/test_sound_port.lua
 

@@ -13,12 +13,16 @@ end
 
 local players = {}
 function Player(id) return players[id] end
+Game = {getPlayerByGUID = Player}
 function Party(leader)
     leader.party = {
-        getLeader = function() return leader end,
-        getInvitees = function() return {leader.invited} end,
-        addInvite = function(_, target) leader.invited = target return true end,
-        removeInvite = function() leader.invited = nil end
+        leader = leader, members = {},
+        getLeader = function(self) return self.leader end,
+        getMembers = function(self) return self.members end,
+        getMemberCount = function(self) return #self.members end,
+        getInviteeCount = function(self) return self.invited and 1 or 0 end,
+        hasTeamInvite = function(self, id) return self.invited == id and self.social end,
+        removeInvite = function(self) self.invited, self.social = nil, nil end
     }
     return leader.party
 end
@@ -31,6 +35,12 @@ for index, role in ipairs({"Master Sorcerer", "Elder Druid", "Elite Knight"}) do
     function p:getVocation() return self end
     function p:getLevel() return 50 end
     function p:getParty() return self.party end
+    function p:inviteToTeam(target)
+        if self.veto then return false end
+        local party = self.party or Party(self)
+        party.invited, party.social = target.id, true
+        return true
+    end
     function p:isUsingOtClient() return true end
     function p:isInGhostMode() return false end
     function p:sendExtendedOpcode(code, data)
@@ -80,13 +90,25 @@ assert(edited.teams[1].size == 3 and edited.teams[1].min == 20)
 assert(edited.members[1].status == "Leader" and edited.members[2].status == "Pending")
 assert(edited.teams[1].activity == "Boss 1")
 request(2, "apply|1", true)
-request(3, "decide|2|accept", true)
-assert(request(1, "decide|2|accept").teams[1].free == 1)
+local token = edited.members[2].id
+request(3, "decide|" .. token .. "|accept", true)
+request(2, "leave")
+request(2, "apply|1")
+request(1, "decide|" .. token .. "|accept", true)
+token = request(1, "teams").members[2].id
+request(1, "decide|" .. token .. "|invalid", true)
+players[1].veto = true
+request(1, "decide|" .. token .. "|accept", true)
+players[1].veto = false
+assert(request(1, "decide|" .. token .. "|accept").teams[1].free == 1)
 assert(request(1, "update|3|1|20|100|11111|||0|0").teams[1].free == 1)
-assert(players[1].invited == players[2])
+assert(players[1].party:hasTeamInvite(2))
+players[1].party:removeInvite()
+players[1].party.members = {players[2]}
 players[2].party = players[1].party
 assert(request(2, "teams").teams[1].status == "Joined")
 logout.onLogout(players[2])
+players[1].party.members, players[2].party = {}, nil
 assert(request(1, "teams").teams[1].free == 2)
 assert(#request(1, "leave").teams == 0)
 local timer
@@ -103,8 +125,47 @@ assert(timer.delay >= 2399000 and timer.delay <= 2400000)
 request(1, "update|||20|50|10100|||0|0")
 assert(not timer)
 request(1, "update|||20|50|10100|||" .. start .. "|0")
+local function inviteDruid()
+    request(2, "apply|1")
+    local pending = request(1, "teams").members[2]
+    request(1, "decide|" .. pending.id .. "|accept")
+    assert(players[1].party:hasTeamInvite(2))
+end
+inviteDruid()
 timer.callback(timer.id, timer.start)
+assert(not players[1].party.invited)
 assert(#request(1, "teams").teams == 0)
+
+local party = players[1].party
+local listing = "create|2||1|100|11111|Hunt|1|0|"
+request(1, listing .. "0")
+inviteDruid()
+request(1, "leave")
+assert(not party.invited)
+request(1, listing .. "0")
+inviteDruid()
+party.social = false -- manually revoked and then re-invited outside Social
+request(1, "leave")
+assert(party.invited == 2)
+party:removeInvite()
+party.members, players[2].party = {players[2]}, party
+assert(request(1, listing .. "0").teams[1].free == 0)
+request(3, "apply|1", true)
+request(1, "leave")
+assert(request(1, listing .. "1").members[2].status == "Party")
+party.members, players[2].party = {}, nil
+local roster = request(1, "teams")
+assert(#roster.members == 1 and roster.teams[1].free == 1)
+request(2, "apply|1")
+players[2].isInGhostMode = function() return true end
+assert(#request(1, "teams").members == 1)
+players[2].isInGhostMode = function() return false end
+request(2, "apply|1")
+party.leader = players[3]
+assert(#request(1, "teams").teams == 0)
+players[1].party = nil
+request(2, listing .. "0")
+request(2, "leave")
 -- Exercise the same request path as a client with stale or forged permissions.
 local profile = {id = 2, name = "Elder Druid", mine = 1, audience = 2, accepted = 1, privacy = "000001000000"}
 db = {storeQuery = function() return profile end, escapeString = function(name) return name end}
@@ -160,4 +221,51 @@ players[2].isInGhostMode = function() return true end
 request(1, query, true)
 players[2] = nil
 request(1, query, true)
-print("Social team, inspection and transport checks passed")
+-- Exercise contact transitions through the wire handler, including failed reads.
+local link = {id = 2, sender = 0, accepted = 0, first_group = 0, second_group = 0}
+local used, incoming, write = 199, 199
+MultiWorld.isEnabled = function() return true end
+Game.getWorldName = function() return "Test" end
+MultiWorld.sqlFilter = function(alias) return "AND " .. alias .. ".world_id=1" end
+db.query = function(sql) write = sql return true end
+db.storeQuery = function(sql)
+    if sql:find("SELECT p.id,l.sender", 1, true) then return link end
+    if sql:find("COUNT(*) AS n", 1, true) then
+        assert(sql:find("p.deletion=0 AND p.world_id=1", 1, true))
+        return {n = sql:match("%)=1%s*$") and incoming or used}
+    end
+    if sql:find("SELECT links.*", 1, true) then return {id = 0} end
+    if sql:find("SELECT COALESCE", 1, true) then return {privacy = "000000000000", badges = "1100"} end
+    error(sql)
+end
+request(1, "link|2|invite")
+assert(write:find("INSERT INTO social_links", 1, true))
+write, incoming = nil, 200
+request(1, "link|2|invite", true)
+link.sender, used = 2, 200
+request(1, "link|2|accept", true)
+assert(not write)
+used = 199
+request(1, "link|2|accept")
+assert(write:find("SET accepted=1", 1, true))
+link.accepted = 1
+request(1, "link|2|group|1")
+assert(write:find("SET first_group=1", 1, true))
+request(1, "link|2|group|4", true)
+request(1, "link|2|remove")
+assert(write:find("DELETE FROM social_links", 1, true))
+request(1, "link|2|block")
+assert(write:find("first_group=4", 1, true))
+link.first_group = 4
+request(1, "link|2|unblock")
+link.first_group, link.second_group = 0, 4
+local blocked = request(1, "link|2|invite", true).error
+link.id, link.second_group = 0, 0
+assert(request(1, "link|2|invite", true).error == blocked)
+request(1, "save|badges|0010", true)
+assert(request(1, "save|badges|1100").badges[2].visible)
+db.storeQuery = function() return false end
+for _, raw in ipairs({"settings", "contacts", "search|Elder Druid", "link|2|invite", "save|privacy|000000000000"}) do
+    request(1, raw, true)
+end
+print("Social team, contact, inspection and transport checks passed")

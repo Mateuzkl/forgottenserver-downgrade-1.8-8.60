@@ -15,47 +15,63 @@ return function(actions, send, integer, vocation)
         for _, name in ipairs(names) do table.insert(catalogue.Boss, name) end
     end
 
-    local function remove(team, id)
-        membership[id], team.people[id] = nil, nil
-        if id == team.leader then
-            if team.timer then stopEvent(team.timer) end
-            teams[id] = nil
-            for other in pairs(team.people) do membership[other] = nil end
+    -- Only revoke invitations still owned by this listing. A manual re-invite
+    -- after a revoke is not a Team Finder invitation.
+    local function release(team, pid)
+        if team.people[pid] == "Accepted" then
+            local leader, target = Player(team.leader), Player(pid)
+            local party = leader and leader:getParty()
+            if target and party and party:hasTeamInvite(pid) then party:removeInvite(target) end
         end
+        membership[pid], team.people[pid], team.applications[pid] = nil, nil, nil
+    end
+
+    local function remove(team, id)
+        if id ~= team.leader then return release(team, id) end
+        if team.timer then stopEvent(team.timer) end
+        teams[id] = nil
+        for pid in pairs(team.people) do release(team, pid) end
+    end
+
+    local function leads(party, id)
+        local leader = party and party:getLeader()
+        return leader and leader:getId() == id
     end
 
     local function prune()
         for id, t in pairs(teams) do
             local leader = Player(id)
-            if not leader or leader:isInGhostMode() or (t.time > 0 and os.time() >= t.time + 1800) then
+            local party = leader and leader:getParty()
+            if not leader or leader:isInGhostMode() or (party and not leads(party, id))
+                or (t.time > 0 and os.time() >= t.time + 1800) then
                 remove(t, id)
             else
-                local party = leader:getParty()
-                local invitations = {}
-                if party then
-                    for _, p in ipairs(party:getInvitees()) do invitations[p:getId()] = true end
-                end
                 for pid, status in pairs(t.people) do
-                    if status == "Accepted" or status == "Joined" then
-                        local member = Player(pid)
-                        local group = member and member:getParty()
-                        if group and group:getLeader():getId() == id then
-                            t.people[pid] = "Joined"
-                        elseif not invitations[pid] then
-                            remove(t, pid)
-                        end
+                    local member = Player(pid)
+                    local group = member and member:getParty()
+                    if not member or member:isInGhostMode() then
+                        remove(t, pid)
+                    elseif status == "Accepted" and leads(group, id) then
+                        t.people[pid] = "Joined"
+                    elseif (status == "Joined" or status == "Party") and not leads(group, id)
+                        or status == "Accepted" and not (party and party:hasTeamInvite(pid))
+                        or status == "Pending" and group then
+                        remove(t, pid)
                     end
                 end
             end
         end
     end
 
+    -- Include native members even when the leader chose not to import their
+    -- names into the listing. Invitations reserve a place until resolved.
+    local function occupied(party)
+        if not party then return 1 end
+        return 1 + party:getMemberCount() + party:getInviteeCount()
+    end
+
     local function free(t)
-        local n = t.free
-        for _, status in pairs(t.people) do
-            if status == "Accepted" or status == "Joined" then n = n - 1 end
-        end
-        return n
+        return math.max(0, t.capacity - occupied(Player(t.leader):getParty()))
     end
 
     local function refresh(player, includeCatalogue, updated)
@@ -73,8 +89,8 @@ return function(actions, send, integer, vocation)
                 listings[#listings].autoSlots = t.autoSlots
                 for pid, status in pairs(t.people) do
                     local p = Player(pid)
-                    if p then
-                        members[#members + 1] = {id = pid, name = p:getName(), level = p:getLevel(),
+                    if p and not p:isInGhostMode() then
+                        members[#members + 1] = {id = t.applications[pid] or pid, name = p:getName(), level = p:getLevel(),
                             vocation = vocation(p), status = status}
                     end
                 end
@@ -82,7 +98,7 @@ return function(actions, send, integer, vocation)
         end
         table.sort(listings, function(a, b) return a.id < b.id end)
         table.sort(members, function(a, b)
-            if a.id == id or b.id == id then return a.id == id and b.id ~= id end
+            if a.status == "Leader" or b.status == "Leader" then return a.status == "Leader" and b.status ~= "Leader" end
             return a.name < b.name
         end)
         send(player, {teams = listings, members = members, owner = teams[id] ~= nil, updated = updated,
@@ -126,27 +142,24 @@ return function(actions, send, integer, vocation)
             return "Check levels, activity, vocations, time and available slots (team size 2-30)."
         end
         local party = player:getParty()
-        if party and party:getLeader():getId() ~= id then return "Only the party leader can assemble a team." end
+        if party and not leads(party, id) then return "Only the party leader can assemble a team." end
         local people = existing and existing.people or {[id] = "Leader"}
         if not updating and party and a[9] == "1" then
             local members = party:getMembers()
             for _, p in ipairs(members) do
-                if membership[p:getId()] then return "A party member already has a team." end
+                if p:isInGhostMode() or membership[p:getId()] then return "A party member is unavailable." end
                 people[p:getId()] = "Party"
             end
         end
-        local occupied, reserved = 0, 0
-        for _, status in pairs(people) do
-            if status ~= "Pending" then occupied = occupied + 1 end
-            if status == "Accepted" or status == "Joined" then reserved = reserved + 1 end
-        end
-        if a[2] == "" then slots = math.max(0, size - occupied) end
-        if a[1] == "" and a[2] ~= "" then size = math.max(2, occupied + slots) end
-        size = math.max(size, occupied + slots)
+        local used = occupied(party)
+        if a[2] == "" then slots = math.max(0, size - used) end
+        if a[1] == "" and a[2] ~= "" then size = math.max(2, used + slots) end
+        size = math.max(size, used + slots)
         if size > 30 then return "Team size cannot exceed 30." end
         if existing and existing.timer then stopEvent(existing.timer) end
         teams[id] = {leader = id, people = people, min = low, max = high, mask = mask, size = size,
-            autoSize = a[1] == "", autoSlots = a[2] == "", free = slots + reserved,
+            autoSize = a[1] == "", autoSlots = a[2] == "", capacity = used + slots,
+            applications = existing and existing.applications or {},
             kind = kind, activity = activity, time = start}
         if start > 0 then teams[id].timer = addEvent(expire, (start + 1800 - now) * 1000, id, start) end
         for pid in pairs(people) do membership[pid] = id end
@@ -169,6 +182,9 @@ return function(actions, send, integer, vocation)
         return false
     end
 
+    -- The client echoes the pending row id in decide. Give each application
+    -- a fresh id so an old menu cannot accept a withdrawn and refiled request.
+    local nextApplication = 0x80000000
     function actions.apply(player, a)
         prune()
         local t, id = teams[integer(a[1], 1, 4294967295)], player:getId()
@@ -179,22 +195,28 @@ return function(actions, send, integer, vocation)
         for _ in pairs(t.people) do count = count + 1 end
         if count >= 60 then return "Too many applications." end
         membership[id], t.people[id] = t.leader, "Pending"
+        nextApplication = nextApplication + 1
+        t.applications[id] = nextApplication
         refresh(player)
         refresh(Player(t.leader))
     end
 
     function actions.decide(player, a)
         prune()
-        local t, pid = teams[player:getId()], integer(a[1], 1, 4294967295)
-        if not t or t.people[pid] ~= "Pending" then return "Application no longer available." end
+        local t, token = teams[player:getId()], integer(a[1], 1, 4294967295)
+        if not t or not token or (a[2] ~= "accept" and a[2] ~= "decline") then return "Invalid decision." end
+        local pid
+        for applicant, application in pairs(t.applications) do
+            if application == token then pid = applicant break end
+        end
+        if not pid or t.people[pid] ~= "Pending" then return "Application no longer available." end
         local target = Player(pid)
         if a[2] == "accept" and target then
             if free(t) < 1 or not eligible(t, target) then return "This player cannot be invited." end
-            local party = player:getParty() or Party(player)
-            if not party or party:getLeader():getId() ~= player:getId() or not party:addInvite(target) then
+            if not player:inviteToTeam(target) then
                 return "Could not send the party invitation."
             end
-            t.people[pid] = "Accepted"
+            t.people[pid], t.applications[pid] = "Accepted", nil
         else
             remove(t, pid)
         end
@@ -206,11 +228,6 @@ return function(actions, send, integer, vocation)
         local id = player:getId()
         local t = teams[membership[id]]
         if not t then return end
-        if t.people[id] == "Accepted" then
-            local owner = Player(t.leader)
-            local party = owner and owner:getParty()
-            if party and party:getLeader():getId() == t.leader then party:removeInvite(player) end
-        end
         remove(t, id)
         if t.leader ~= id and Player(t.leader) then refresh(Player(t.leader)) end
     end

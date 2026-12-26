@@ -9690,30 +9690,30 @@ void Game::loadPlayersRecord()
 	}
 }
 
-void Game::playerInviteToParty(uint32_t playerId, uint32_t invitedId)
+bool Game::playerInviteToParty(uint32_t playerId, uint32_t invitedId, bool fromTeam)
 {
 	if (playerId == invitedId) {
-		return;
+		return false;
 	}
 
 	auto playerRef = getPlayerByID(playerId);
 
 	Player* player = playerRef.get();
 	if (!player) {
-		return;
+		return false;
 	}
 
 	auto invitedPlayerRef = getPlayerByID(invitedId);
 
 	Player* invitedPlayer = invitedPlayerRef.get();
 	if (!invitedPlayer || invitedPlayer->isInviting(player)) {
-		return;
+		return false;
 	}
 
 	if (invitedPlayer->getParty()) {
 		player->sendTextMessage(MESSAGE_INFO_DESCR,
 		                        fmt::format("{:s} is already in a party.", invitedPlayer->getName()));
-		return;
+		return false;
 	}
 
 	Party* party = player->getParty();
@@ -9721,26 +9721,26 @@ void Game::playerInviteToParty(uint32_t playerId, uint32_t invitedId)
 		Party::create(player);
 		party = player->getParty();
 	} else if (party->getLeader().get() != player) {
-		return;
+		return false;
 	}
 
 	// The Lua callback can dissolve the group and release its self owner.
 	const auto partyRef = party->weak_from_this().lock();
 	if (!partyRef) {
-		return;
+		return false;
 	}
 	if (!g_events->eventPartyOnInvite(party, invitedPlayer)) {
 		if (party->empty()) {
 			party->disband();
 		}
-		return;
+		return false;
 	}
 
 	if (player->isRemoved() || invitedPlayer->isRemoved() || player->getParty() != party ||
 	    party->getLeader().get() != player || invitedPlayer->getParty()) {
-		return;
+		return false;
 	}
-	party->invitePlayer(*invitedPlayer);
+	return party->invitePlayer(*invitedPlayer, fromTeam);
 }
 
 void Game::playerJoinParty(uint32_t playerId, uint32_t leaderId)

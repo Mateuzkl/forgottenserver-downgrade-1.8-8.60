@@ -70,6 +70,7 @@ bool Party::disband()
 		}
 	}
 	inviteList.clear();
+	teamInvitees.clear();
 
 	for (auto& memberWeak : memberList) {
 		if (const auto memberRef = memberWeak.lock(); Player* member = memberRef.get()) {
@@ -275,6 +276,14 @@ bool Party::passPartyLeadership(Player* player, bool forceRemove /* = false*/)
 		memberList.insert(memberList.begin(), g_game.getPlayerWeakRef(oldLeader.get()));
 	}
 
+	// A listing belongs to its creator. Only ordinary invitations survive a transfer.
+	while (!teamInvitees.empty()) {
+		const auto id = *teamInvitees.begin();
+		teamInvitees.erase(id);
+		if (auto invitee = g_game.getPlayerByID(id)) {
+			removeInvite(*invitee);
+		}
+	}
 	updateSharedExperience();
 
 	for (auto& memberWeak : memberList) {
@@ -360,6 +369,7 @@ bool Party::joinParty(Player& player)
 
 bool Party::removeInvite(Player& player, bool removeFromPlayer /* = true*/)
 {
+	teamInvitees.erase(player.getID());
 	bool found = false;
 	auto remove_it = std::remove_if(inviteList.begin(), inviteList.end(),
 		[&player, &found](const std::weak_ptr<Player>& weakPlayer) {
@@ -408,7 +418,7 @@ void Party::revokeInvitation(Player& player)
 	removeInvite(player);
 }
 
-bool Party::invitePlayer(Player& player)
+bool Party::invitePlayer(Player& player, bool fromTeam)
 {
 	if (isPlayerInvited(&player)) {
 		return false;
@@ -429,6 +439,9 @@ bool Party::invitePlayer(Player& player)
 	}
 
 	inviteList.push_back(g_game.getPlayerWeakRef(&player));
+	if (fromTeam) {
+		teamInvitees.insert(player.getID());
+	}
 	player.addPartyInvitation(this);
 
 	currentLeader->sendCreatureShield(&player);

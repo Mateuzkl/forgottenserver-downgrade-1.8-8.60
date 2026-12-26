@@ -4,6 +4,8 @@
 #ifndef FS_PARTY_H
 #define FS_PARTY_H
 
+#include <unordered_set>
+
 #include "monsters.h"
 #include "player.h"
 
@@ -35,7 +37,8 @@ public:
 	size_t getInvitationCount() const { return inviteList.size(); }
 
 	bool disband();
-	bool invitePlayer(Player& player);
+	bool invitePlayer(Player& player, bool fromTeam = false);
+	bool hasTeamInvite(uint32_t id) const { return teamInvitees.contains(id); }
 	bool joinParty(Player& player);
 	void revokeInvitation(Player& player);
 	bool passPartyLeadership(Player* player, bool forceRemove = false);
@@ -82,6 +85,7 @@ private:
 
 	PlayerVector memberList;
 	PlayerVector inviteList;
+	std::unordered_set<uint32_t> teamInvitees;
 
 	std::weak_ptr<Player> leader;
 

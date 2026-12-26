@@ -305,6 +305,27 @@ TEST_CASE(shared_experience_disband_from_gain_callback_stops_remaining_recipient
 	CHECK(leader->getParty() == nullptr && first->getParty() == nullptr && second->getParty() == nullptr);
 }
 
+TEST_CASE(team_invites_follow_party_policy_and_only_manual_invites_survive_transfer)
+{
+	Fixture f;
+	auto leader = player("Leader"), successor = player("Successor"), applicant = player("Applicant"),
+	     manual = player("Manual");
+	for (const auto& p : {leader, successor, applicant, manual}) f.track(p);
+	auto party = Party::create(leader.get());
+	CHECK(party->invitePlayer(*successor) && party->joinParty(*successor));
+	PartyLifetimeTestAccess::inviteHook(*f.events, "function auditOnInvite(party, invited) return false end");
+	CHECK(!g_game.playerInviteToParty(leader->getID(), applicant->getID(), true));
+	CHECK(!party->isPlayerInvited(applicant.get()));
+	PartyLifetimeTestAccess::inviteHook(*f.events, "function auditOnInvite(party, invited) return true end");
+	CHECK(g_game.playerInviteToParty(leader->getID(), applicant->getID(), true));
+	CHECK(party->hasTeamInvite(applicant->getID()));
+	CHECK(g_game.playerInviteToParty(leader->getID(), manual->getID()));
+	CHECK(party->passPartyLeadership(successor.get()));
+	CHECK(!party->hasTeamInvite(applicant->getID()));
+	CHECK(!party->isPlayerInvited(applicant.get()));
+	CHECK(party->isPlayerInvited(manual.get()));
+}
+
 TEST_CASE(game_invite_does_not_reuse_a_party_disbanded_by_its_invite_callback)
 {
 	for (bool allowed : {false, true}) {
