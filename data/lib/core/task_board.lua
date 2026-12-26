@@ -41,7 +41,7 @@ function TaskBoard.scaleReward(base, rateKey)
     return math.floor(math.min(base * rate + 0.000001, MAX_REWARD))
 end
 
--- Some windows have 16 bits for a reward. The exact value goes to the Server Log.
+-- Some windows have 16 bits for a reward. The player reads the exact value in the Server Log tab.
 function TaskBoard.sendRewardAboveWindow(player, task, amount, unit)
     if amount > MAX_WINDOW_REWARD then
         player:sendTextMessage(MESSAGE_STATUS_DEFAULT, string.format(

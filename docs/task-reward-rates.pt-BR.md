@@ -35,6 +35,6 @@ Pontos e Soulseals continuam em 1×.
 
 ## Limite da janela
 
-O pacote das Bounty e das Hunting Tasks leva no máximo 65.535. O pacote não mudou, para não quebrar clientes antigos. Acima disso a janela mostra 65.535, e o servidor escreve o valor exato no Server Log na oferta, na seleção e no resgate. O jogador recebe o valor real.
+O pacote das Bounty e das Hunting Tasks leva no máximo 65.535. O pacote não mudou, para não quebrar clientes antigos. Acima disso a janela mostra 65.535, e o jogador lê o valor exato na aba Server Log do cliente, na oferta, na seleção e no resgate. O jogador recebe o valor real.
 
 A base da Bounty continua limitada a 65.535 antes da taxa, como já era. Uma Bounty nesse limite com taxa `2.0` paga 131.070 XP.

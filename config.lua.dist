@@ -259,11 +259,12 @@ weeklyTasksEnabled = false
 -- rateExp and the experience stages do not change these rewards, and these rates do not change the
 -- experience of the monsters.
 -- /reload config is enough, except for rateHuntingTaskPoints, which needs a restart.
--- A task that a player already has keeps the reward it was created with.
+-- A task that a player already has keeps its experience and Bounty Points. Buying the weekly
+-- expansion calculates the week again with the current rates.
 -- Hunting Tasks (Prey window): Hunting Task Points.
 rateHuntingTaskPoints = 1.0
--- Bounty Tasks: experience and Bounty Points. The window shows at most 65535, and the exact value
--- goes to the Server Log.
+-- Bounty Tasks: experience and Bounty Points. The window shows at most 65535, and the player reads
+-- the exact value in the Server Log tab of the client.
 rateBountyTaskExperience = 1.0
 rateBountyTaskPoints = 1.0
 -- Weekly Tasks: experience of each kill task and of each delivery task.
