@@ -3,6 +3,7 @@
 
 #include "../otpch.h"
 
+#include "../chat.h"
 #include "../configmanager.h"
 #include "../container.h"
 #include "../events.h"
@@ -92,8 +93,11 @@ struct Hunter
 
 struct Fixture
 {
+	const bool itemsLoaded = (ensureItemsLoaded(), true); // before the items below
 	Events* previousEvents = g_events;
+	Chat* previousChat = g_chat;
 	std::unique_ptr<Events> events;
+	std::unique_ptr<Chat> chat;
 	std::shared_ptr<StaticTile> tile = std::make_shared<StaticTile>(930, 930, 7);
 	std::shared_ptr<Container> corpse = std::make_shared<Container>(ITEM_BAG, uint16_t{20});
 	Hunter leader;
@@ -102,8 +106,9 @@ struct Fixture
 
 	Fixture()
 	{
-		ensureItemsLoaded();
 		CHECK(g_luaEnvironment.initState());
+		chat = std::make_unique<Chat>();
+		g_chat = chat.get();
 		events = std::make_unique<Events>();
 		g_events = events.get();
 		for (Hunter* hunter : {&leader, &member}) {
@@ -140,6 +145,7 @@ struct Fixture
 			PartyLifetimeTestAccess::remove(*hunter->player);
 		}
 		g_events = previousEvents;
+		g_chat = previousChat;
 		events.reset();
 		g_luaEnvironment.closeState();
 	}
