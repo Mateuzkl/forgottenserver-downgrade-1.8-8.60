@@ -63,7 +63,8 @@ public:
 	void flush();
 
 	void addKill(uint32_t killerGuid, const std::string& killerName, uint32_t victimGuid);
-	Counts getCounts(uint32_t killerGuid) const;
+	// Also forgets the kills older than 30 days.
+	Counts getCounts(uint32_t killerGuid);
 
 	bool canTakeRevenge(uint32_t victimGuid, uint32_t killerGuid) const;
 	// Uses the oldest valid revenge. Returns false when there is none.

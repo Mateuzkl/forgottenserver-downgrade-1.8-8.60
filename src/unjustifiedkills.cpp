@@ -26,11 +26,12 @@ uint32_t limitFromConfig(ConfigManager::Integer key)
 	return static_cast<uint32_t>(std::clamp<int64_t>(ConfigManager::getInteger(key), 0, 1000000));
 }
 
-// Unique across restarts and worlds without waiting for the database: the second in the high bits and a random part.
+// Unique without waiting for the database: the second in the high bits and a counter, which starts at a random number
+// because two worlds can share the table.
 uint64_t makeKillId(int64_t now)
 {
-	static std::mt19937_64 random{std::random_device{}()};
-	return (static_cast<uint64_t>(now) << 31) | (random() & 0x7FFFFFFF);
+	static uint32_t counter = std::random_device{}();
+	return (static_cast<uint64_t>(now) << 31) | (++counter & 0x7FFFFFFF);
 }
 
 } // namespace
@@ -123,7 +124,7 @@ void UnjustifiedKills::addKill(uint32_t killerGuid, const std::string& killerNam
 	                  id, g_game.getCurrentWorldId(), killerGuid, victimGuid, current, until));
 }
 
-UnjustifiedKills::Counts UnjustifiedKills::getCounts(uint32_t killerGuid) const
+UnjustifiedKills::Counts UnjustifiedKills::getCounts(uint32_t killerGuid)
 {
 	Counts counts;
 	const auto it = killTimes.find(killerGuid);
@@ -132,6 +133,13 @@ UnjustifiedKills::Counts UnjustifiedKills::getCounts(uint32_t killerGuid) const
 	}
 
 	const int64_t current = now();
+	while (!it->second.empty() && it->second.front() <= current - MONTH) {
+		it->second.pop_front();
+	}
+	if (it->second.empty()) {
+		killTimes.erase(it);
+		return counts;
+	}
 	for (const int64_t killedAt : it->second) {
 		const int64_t age = current - killedAt;
 		counts.day += age < DAY ? 1 : 0;

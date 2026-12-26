@@ -17,6 +17,7 @@
 #include "../unjustifiedkills.h"
 #include "../vocation.h"
 #include "protocolgame_audit_support.h"
+#include "../reactor.h"
 #include "test_support.h"
 
 #include <filesystem>
@@ -649,4 +650,15 @@ TEST_CASE(the_frag_timer_mode_keeps_its_skulls_and_only_records)
 	CHECK(mostDamage->getSkullTicks() == 0);
 }
 
-TFS_TEST_MAIN()
+// Debug builds check that the game runs on the dispatcher thread.
+struct TaskReactorTestAccess
+{
+	TaskReactorTestAccess() { TaskReactor::currentReactor = &g_reactor; }
+	~TaskReactorTestAccess() { TaskReactor::currentReactor = nullptr; }
+};
+
+int main()
+{
+	const TaskReactorTestAccess onDispatcher;
+	return ::tfs::tests::run();
+}
