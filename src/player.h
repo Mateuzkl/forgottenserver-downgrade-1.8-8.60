@@ -847,6 +847,8 @@ public:
 	void openShopWindow(const std::list<ShopInfo>& shop);
 	bool closeShopWindow(bool sendCloseShopWindow = true);
 	bool updateSaleShopList(const Item* item);
+	void scheduleSaleItemList();
+	void flushSaleItemList();
 	bool hasShopItem(uint32_t itemId, uint8_t subType) const;
 	bool hasShopItemForSale(uint32_t itemId, uint8_t subType) const;
 
@@ -1523,12 +1525,7 @@ public:
 			client->sendShop(shopItemList);
 		}
 	}
-	void sendSaleItemList() const
-	{
-		if (client) {
-			client->sendSaleItemList(shopItemList);
-		}
-	}
+	void sendSaleItemList();
 	void sendCloseShop() const
 	{
 		if (client) {
@@ -2057,6 +2054,7 @@ private:
 	bool staminaPzActive = false;
 	bool staminaTrainerActive = false;
 	bool astraPlayerInventorySnapshotScheduled = false;
+	bool saleItemListScheduled = false;
 	uint8_t m_harmony = 0;
 	bool m_serene = false;
 	uint64_t m_serene_cooldown = 0;

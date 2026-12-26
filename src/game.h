@@ -744,6 +744,7 @@ public:
 private:
 	friend struct LootHighlightTestAccess;
 	friend struct PartyLifetimeTestAccess;
+	friend struct InventoryRoomTestAccess;
 	friend struct CombatReentryTestAccess;
 	friend struct CreatureUserdataCacheTestAccess;
 

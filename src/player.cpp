@@ -3260,6 +3260,7 @@ void Player::openShopWindow(const std::list<ShopInfo>& shop)
 void Player::setShopOwner(Npc* owner, int32_t onBuy, int32_t onSell)
 {
 	shopOwner = getSharedNpc(owner);
+	saleItemListScheduled = false;
 	purchaseCallback = onBuy;
 	saleCallback = onSell;
 }
@@ -5071,11 +5072,15 @@ ReturnValue Player::queryMaxCount(int32_t index, const Thing& thing, uint32_t co
 			       (activeTradeContainer && activeTradeContainer->isHoldingItem(candidate));
 		};
 
+		// Every caller only asks whether `count` fits: they compare the result with it or cap it to it. Stop as soon
+		// as there is room for that many instead of scanning every nested container on each added item. When the
+		// items do not fit nothing is skipped, so a partial result is still the exact room left.
+		const uint32_t wanted = std::max<uint32_t>(count, 1);
 		uint32_t n = 0;
 		const uint32_t probeCount = item->isStackable()
 		                                ? std::min<uint32_t>(std::max<uint32_t>(1, count), item->getStackSize())
 		                                : 1;
-		for (int32_t slotIndex = CONST_SLOT_FIRST; slotIndex <= CONST_SLOT_LAST; ++slotIndex) {
+		for (int32_t slotIndex = CONST_SLOT_FIRST; slotIndex <= CONST_SLOT_LAST && n < wanted; ++slotIndex) {
 			Item* inventoryItem = inventory[slotIndex].get();
 			if (inventoryItem) {
 				if (inventoryItem == item || isExcludedByTrade(inventoryItem)) {
@@ -5095,7 +5100,7 @@ ReturnValue Player::queryMaxCount(int32_t index, const Thing& thing, uint32_t co
 						n += queryCount;
 
 						// iterate through all items, including sub-containers (deep search)
-						for (ContainerIterator it = subContainer->iterator(); it.hasNext(); it.advance()) {
+						for (ContainerIterator it = subContainer->iterator(); it.hasNext() && n < wanted; it.advance()) {
 							auto containerItem = *it;
 							if (isExcludedByTrade(containerItem.get())) {
 								continue;
@@ -5794,10 +5799,46 @@ bool Player::updateSaleShopList(const Item* item)
 		}
 	}
 
+	scheduleSaleItemList();
+	return true;
+}
+
+void Player::sendSaleItemList()
+{
+	// This list already has the current state, a pending update would only repeat it.
+	saleItemListScheduled = false;
 	if (client) {
 		client->sendSaleItemList(shopItemList);
 	}
-	return true;
+}
+
+// Trading or looting many items changes the sale list once per item, and each list counts the whole inventory. Only
+// the last one matters, so send a single list after the current task.
+void Player::scheduleSaleItemList()
+{
+	if (!client || saleItemListScheduled) {
+		return;
+	}
+
+	saleItemListScheduled = true;
+	g_dispatcher.addTask([playerId = getID()]() {
+		if (auto player = g_game.getPlayerByID(playerId)) {
+			player->flushSaleItemList();
+		}
+	});
+}
+
+void Player::flushSaleItemList()
+{
+	// Not scheduled anymore: the list was sent meanwhile, or the shop was closed or replaced.
+	if (!saleItemListScheduled) {
+		return;
+	}
+
+	saleItemListScheduled = false;
+	if (!shopOwner.expired()) {
+		sendSaleItemList();
+	}
 }
 
 bool Player::hasShopItem(uint32_t itemId, uint8_t subType) const
