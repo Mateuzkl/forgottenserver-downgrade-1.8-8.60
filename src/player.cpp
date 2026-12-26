@@ -8112,7 +8112,7 @@ void Player::lootCorpse(Container* container)
 			if (!isPendingLoot(item.get())) {
 				continue;
 			}
-			const LootCollection loot(item->getParent(), *item, item->getItemCount());
+			const LootCollection loot(item->getParent(), nullptr, *item, item->getItemCount());
 			if (g_game.internalRemoveItem(item.get(), item->getItemCount()) == RETURNVALUE_NOERROR) {
 				totalDepositValue += value;
 				loot.finish(this);

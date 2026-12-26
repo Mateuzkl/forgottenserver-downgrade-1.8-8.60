@@ -267,6 +267,32 @@ TEST_CASE(own_items_put_in_a_corpse_never_become_loot)
 	CHECK(f.loot(f.member) == 0 && f.loot(f.leader) == 10);
 }
 
+TEST_CASE(returned_loot_is_credited_once_while_more_of_it_remains)
+{
+	Fixture f;
+	auto bag = std::static_pointer_cast<Container>(f.drop(ITEM_BAG));
+	auto sword = f.drop(*bag, ITEM_SWORD);
+	f.drop(*bag, ITEM_SWORD);
+	f.drop(*bag, ITEM_GOLD, 50);
+	f.corpse->trackLoot();
+	const uint64_t price = 1000;
+	f.party->setAnalyzerPriceType(Party::AnalyzerPrices::Leader);
+	CHECK(f.party->setAnalyzerLeaderPrice(ITEM_SWORD, price));
+
+	f.take(f.leader, sword.get());
+	CHECK(f.move(sword.get(), bag.get()) == RETURNVALUE_NOERROR);
+	f.take(f.member, sword.get());
+	CHECK(f.loot(f.leader) == price && f.loot(f.member) == 0);
+
+	// Own coins mixed with the loot do not add to it either.
+	auto own = f.drop(*f.leader.backpack, ITEM_GOLD, 20);
+	CHECK(f.move(own.get(), bag.get()) == RETURNVALUE_NOERROR);
+	for (const auto& item : ItemVector(bag->getItemList().begin(), bag->getItemList().end())) {
+		f.take(f.member, item.get());
+	}
+	CHECK(f.loot(f.member) == price + 50);
+}
+
 TEST_CASE(loot_thrown_on_the_ground_belongs_to_nobody)
 {
 	Fixture f;
@@ -432,6 +458,9 @@ TEST_CASE(the_script_sends_one_report_in_the_layout_the_client_reads)
 	CHECK(f.party->getAnalyzerPrice(ITEM_SWORD) == 1234);
 	run("for _, text in ipairs({'price sword, 99999999999999999999', 'price , 5', 'price sword, -5', 'price nothing "
 	    "like this, 5', '', 'other'}) do command.onSay(leader, '!partyloot', text) end");
+	CHECK(f.party->getAnalyzerPrice(ITEM_SWORD) == 1234);
+	run("local party = leader:getParty() assert(not party:setAnalyzerLeaderPrice(3264)) "
+	    "assert(not party:setAnalyzerLeaderPrice(3264, 1.5)) assert(not party:setAnalyzerLeaderPrice(3264, 'x'))");
 	CHECK(f.party->getAnalyzerPrice(ITEM_SWORD) == 1234);
 	run("command.onSay(leader, '!partyloot', 'market') handler.onReceive(leader, {}) handler.onReceive(leader, {9})");
 	CHECK(f.party->getAnalyzerPriceType() == Party::AnalyzerPrices::Market);

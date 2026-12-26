@@ -2836,12 +2836,15 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		}
 	}
 
+	const LootCollection loot(fromCylinder, toCylinder, *item, m);
+
 	// The mailbox must stage the delivery while the original cylinder still
 	// owns the parcel, so a rejected delivery leaves the source untouched.
 	if (auto* mailbox = dynamic_cast<Mailbox*>(toCylinder)) {
 		if (!mailbox->sendItem(item)) {
 			return RETURNVALUE_NOTPOSSIBLE;
 		}
+		loot.finish(toCylinder); // sent away, it is loot of nobody
 		if (_moveItem) {
 			*_moveItem = item;
 		}
@@ -2852,7 +2855,6 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 	int32_t itemIndex = fromCylinder->getThingIndex(item);
 	Item* updateItem = nullptr;
 	std::shared_ptr<Item> clonedMoveItem;
-	const LootCollection loot(fromCylinder, *item, m);
 	fromCylinder->removeThing(item, m);
 
 	// update item(s)

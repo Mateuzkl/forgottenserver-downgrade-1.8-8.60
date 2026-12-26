@@ -26,26 +26,22 @@ Container* findTrackedCorpse(Cylinder* cylinder)
 	return nullptr;
 }
 
-bool isInside(const Cylinder* cylinder, const Container* container)
-{
-	for (; cylinder; cylinder = cylinder->getParent()) {
-		if (cylinder == container) {
-			return true;
-		}
-	}
-	return false;
-}
-
 } // namespace
 
-LootCollection::LootCollection(Cylinder* from, const Item& item, uint32_t count)
+LootCollection::LootCollection(Cylinder* from, Cylinder* to, const Item& item, uint32_t count)
 {
 	Container* source = findTrackedCorpse(from);
-	if (!source) {
-		return;
+	Container* target = findTrackedCorpse(to);
+	if (source == target) {
+		return; // elsewhere, or moved inside the corpse
 	}
 
-	corpse = std::static_pointer_cast<Container>(source->weak_from_this().lock());
+	if (source) {
+		corpse = std::static_pointer_cast<Container>(source->weak_from_this().lock());
+	}
+	if (target) {
+		destinationCorpse = std::static_pointer_cast<Container>(target->weak_from_this().lock());
+	}
 	items.emplace_back(item.getID(), item.isStackable() ? count : 1);
 	if (const Container* bag = item.getContainer()) {
 		for (ContainerIterator it = bag->iterator(); it.hasNext(); it.advance()) {
@@ -57,7 +53,12 @@ LootCollection::LootCollection(Cylinder* from, const Item& item, uint32_t count)
 
 void LootCollection::finish(const Cylinder* destination) const
 {
-	if (!corpse || isInside(destination, corpse.get())) {
+	if (destinationCorpse) {
+		for (const auto& [itemId, count] : items) {
+			destinationCorpse->addToTrackedLoot(itemId, count);
+		}
+	}
+	if (!corpse) {
 		return;
 	}
 

@@ -20,7 +20,7 @@ class Player;
 class LootCollection
 {
 public:
-	LootCollection(Cylinder* from, const Item& item, uint32_t count);
+	LootCollection(Cylinder* from, Cylinder* to, const Item& item, uint32_t count);
 
 	// The collector is whoever carries the destination, also when it is a Gold Pouch or the store inbox. Loot that
 	// went anywhere else is no longer in the corpse and belongs to nobody.
@@ -29,6 +29,7 @@ public:
 
 private:
 	std::shared_ptr<Container> corpse;
+	std::shared_ptr<Container> destinationCorpse; // when it goes into a corpse from elsewhere
 	std::vector<std::pair<uint16_t, uint32_t>> items;
 };
 

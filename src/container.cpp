@@ -250,16 +250,28 @@ uint32_t Container::getWeight() const { return Item::getWeight() + totalWeight; 
 
 void Container::trackLoot()
 {
-	auto loot = std::make_unique<std::unordered_map<uint16_t, uint32_t>>();
+	auto loot = std::make_unique<std::unordered_map<uint16_t, TrackedLoot>>();
 	for (ContainerIterator it = iterator(); it.hasNext(); it.advance()) {
 		const auto item = *it;
 		// Rewards are private and are taken from the reward chest.
 		if (item->getID() != ITEM_REWARD_CONTAINER) {
-			(*loot)[item->getID()] += item->isStackable() ? item->getItemCount() : 1;
+			(*loot)[item->getID()].dropped += item->isStackable() ? item->getItemCount() : 1;
 		}
 	}
 	if (!loot->empty()) {
 		trackedLoot = std::move(loot);
+	}
+}
+
+void Container::addToTrackedLoot(uint16_t itemId, uint32_t count)
+{
+	if (!trackedLoot) {
+		return;
+	}
+
+	// Once all the loot of this id is gone there is nothing to tell apart.
+	if (const auto it = trackedLoot->find(itemId); it != trackedLoot->end()) {
+		it->second.putIn += count;
 	}
 }
 
@@ -274,9 +286,12 @@ uint32_t Container::takeTrackedLoot(uint16_t itemId, uint32_t count)
 		return 0;
 	}
 
-	const uint32_t taken = std::min(it->second, count);
-	it->second -= taken;
-	if (it->second == 0) {
+	TrackedLoot& loot = it->second;
+	const uint32_t returned = std::min(loot.putIn, count);
+	loot.putIn -= returned;
+	const uint32_t taken = std::min(loot.dropped, count - returned);
+	loot.dropped -= taken;
+	if (loot.dropped == 0) {
 		trackedLoot->erase(it);
 		if (trackedLoot->empty()) {
 			trackedLoot.reset();
