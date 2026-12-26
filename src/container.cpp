@@ -248,6 +248,43 @@ void Container::updateItemWeight(int32_t diff)
 
 uint32_t Container::getWeight() const { return Item::getWeight() + totalWeight; }
 
+void Container::trackLoot()
+{
+	auto loot = std::make_unique<std::unordered_map<uint16_t, uint32_t>>();
+	for (ContainerIterator it = iterator(); it.hasNext(); it.advance()) {
+		const auto item = *it;
+		// Rewards are private and are taken from the reward chest.
+		if (item->getID() != ITEM_REWARD_CONTAINER) {
+			(*loot)[item->getID()] += item->isStackable() ? item->getItemCount() : 1;
+		}
+	}
+	if (!loot->empty()) {
+		trackedLoot = std::move(loot);
+	}
+}
+
+uint32_t Container::takeTrackedLoot(uint16_t itemId, uint32_t count)
+{
+	if (!trackedLoot) {
+		return 0;
+	}
+
+	const auto it = trackedLoot->find(itemId);
+	if (it == trackedLoot->end()) {
+		return 0;
+	}
+
+	const uint32_t taken = std::min(it->second, count);
+	it->second -= taken;
+	if (it->second == 0) {
+		trackedLoot->erase(it);
+		if (trackedLoot->empty()) {
+			trackedLoot.reset();
+		}
+	}
+	return taken;
+}
+
 bool Container::hasCapacityLimit() const
 {
 	return getID() != ITEM_GOLD_POUCH && !hasPagination() && !getDepotLocker() && !getRewardChest() &&

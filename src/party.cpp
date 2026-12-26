@@ -8,6 +8,7 @@
 #include "configmanager.h"
 #include "events.h"
 #include "game.h"
+#include "market.h"
 #include "scriptmanager.h"
 
 extern Game g_game;
@@ -16,12 +17,69 @@ namespace {
 uint64_t nextAnalyzerId = 0;
 }
 
-Party::Party(Player* leader) : analyzerId(++nextAnalyzerId), leader(g_game.getPlayerWeakRef(leader)) {}
+Party::Party(Player* leader) :
+    analyzerId(++nextAnalyzerId), analyzerStartTime(static_cast<uint32_t>(time(nullptr))), leader(g_game.getPlayerWeakRef(leader)) {}
 
 Party::AnalyzerMemberStats Party::getAnalyzerMemberStats(uint32_t playerId) const
 {
 	const auto it = analyzerStats.find(playerId);
-	return it != analyzerStats.end() ? it->second : AnalyzerMemberStats{};
+	AnalyzerMemberStats stats = it != analyzerStats.end() ? it->second : AnalyzerMemberStats{};
+
+	if (const auto collected = collectedLoot.find(playerId); collected != collectedLoot.end()) {
+		for (const auto& [itemId, count] : collected->second) {
+			// Never wraps around, whatever the prices are.
+			constexpr uint64_t limit = std::numeric_limits<int64_t>::max();
+			const uint64_t price = getAnalyzerPrice(itemId);
+			const uint64_t value = price != 0 && count > limit / price ? limit : count * price;
+			stats.loot = value > limit - std::min(limit, stats.loot) ? limit : stats.loot + value;
+		}
+	}
+	return stats;
+}
+
+void Party::resetAnalyzerStats()
+{
+	analyzerStats.clear();
+	collectedLoot.clear();
+	analyzerStartTime = static_cast<uint32_t>(time(nullptr));
+}
+
+void Party::addCollectedLoot(uint32_t playerId, uint16_t itemId, uint32_t count)
+{
+	collectedLoot[playerId][itemId] += count;
+}
+
+bool Party::setAnalyzerLeaderPrice(uint16_t itemId, uint64_t price)
+{
+	const ItemType& type = Item::items[itemId];
+	if (type.id == 0 || !type.isPickupable() || price > MAX_ANALYZER_PRICE) {
+		return false;
+	}
+
+	if (price == 0) {
+		analyzerLeaderPrices.erase(itemId);
+	} else {
+		analyzerLeaderPrices[itemId] = price;
+	}
+	return true;
+}
+
+// Coins by their value, then the leader's price if in use, the market average, and what the NPCs pay or charge.
+uint64_t Party::getAnalyzerPrice(uint16_t itemId) const
+{
+	const ItemType& type = Item::items[itemId];
+	if (type.worth > 0) {
+		return type.worth;
+	}
+	if (analyzerPriceType == AnalyzerPrices::Leader) {
+		if (const auto it = analyzerLeaderPrices.find(itemId); it != analyzerLeaderPrices.end()) {
+			return it->second;
+		}
+	}
+	if (const uint64_t average = Market::getAveragePrice(itemId); average > 0) {
+		return average;
+	}
+	return type.sellPrice > 0 ? type.sellPrice : type.buyPrice;
 }
 
 std::shared_ptr<Party> Party::create(Player* leader)
@@ -142,6 +200,7 @@ bool Party::leaveParty(Player* player, bool forceRemove /* = false */)
 		player->sendCreatureSkull(player);
 		clearPlayerPoints(player);
 		analyzerStats.erase(player->getID());
+		collectedLoot.erase(player->getID());
 
 		// The disband may still be vetoed; keep the surviving party consistent.
 		for (auto& memberWeak : memberList) {
@@ -228,6 +287,7 @@ bool Party::leaveParty(Player* player, bool forceRemove /* = false */)
 
 	clearPlayerPoints(player);
 	analyzerStats.erase(player->getID());
+	collectedLoot.erase(player->getID());
 
 	broadcastPartyMessage(MESSAGE_INFO_DESCR, fmt::format("{:s} has left the party.", player->getName()));
 
@@ -271,6 +331,7 @@ bool Party::passPartyLeadership(Player* player, bool forceRemove /* = false*/)
 
 	auto oldLeader = currentLeader;
 	leader = g_game.getPlayerWeakRef(player);
+	clearAnalyzerLeaderPrices();
 
 	if (oldLeader) {
 		memberList.insert(memberList.begin(), g_game.getPlayerWeakRef(oldLeader.get()));

@@ -69,11 +69,23 @@ public:
 		uint64_t damage = 0;
 		uint64_t healing = 0;
 	};
+	enum class AnalyzerPrices : uint8_t { Market = 0, Leader = 1 };
+	static constexpr uint64_t MAX_ANALYZER_PRICE = 999'999'999'999;
 
 	uint64_t getAnalyzerId() const { return analyzerId; }
 	AnalyzerMemberStats& analyzerMemberStats(uint32_t playerId) { return analyzerStats[playerId]; }
 	AnalyzerMemberStats getAnalyzerMemberStats(uint32_t playerId) const;
-	void resetAnalyzerStats() { analyzerStats.clear(); }
+	void resetAnalyzerStats();
+	// Seconds since the epoch, when the party was created or its analyzer last reset.
+	uint32_t getAnalyzerStartTime() const { return analyzerStartTime; }
+
+	void addCollectedLoot(uint32_t playerId, uint16_t itemId, uint32_t count);
+	AnalyzerPrices getAnalyzerPriceType() const { return analyzerPriceType; }
+	void setAnalyzerPriceType(AnalyzerPrices type) { analyzerPriceType = type; }
+	// Only for this report. Forgotten when the leader changes. A price of 0 removes it.
+	bool setAnalyzerLeaderPrice(uint16_t itemId, uint64_t price);
+	void clearAnalyzerLeaderPrices() { analyzerLeaderPrices.clear(); }
+	uint64_t getAnalyzerPrice(uint16_t itemId) const;
 
 private:
 	bool canEnableSharedExperience();
@@ -81,7 +93,12 @@ private:
 
 	std::unordered_map<uint32_t, int64_t> ticksMap;
 	const uint64_t analyzerId;
+	uint32_t analyzerStartTime;
+	AnalyzerPrices analyzerPriceType = AnalyzerPrices::Market;
 	std::unordered_map<uint32_t, AnalyzerMemberStats> analyzerStats;
+	// Collected items by member and item id. Their value is worked out when asked, with the prices of that moment.
+	std::unordered_map<uint32_t, std::unordered_map<uint16_t, uint64_t>> collectedLoot;
+	std::unordered_map<uint16_t, uint64_t> analyzerLeaderPrices;
 
 	PlayerVector memberList;
 	PlayerVector inviteList;

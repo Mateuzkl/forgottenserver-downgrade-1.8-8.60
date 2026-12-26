@@ -46,6 +46,7 @@
 #include "tools.h"
 #include "weapons.h"
 #include "logger.h"
+#include "lootcollection.h"
 #include "mailbox.h"
 #include <fmt/format.h>
 #include <fmt/color.h>
@@ -2851,6 +2852,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 	int32_t itemIndex = fromCylinder->getThingIndex(item);
 	Item* updateItem = nullptr;
 	std::shared_ptr<Item> clonedMoveItem;
+	const LootCollection loot(fromCylinder, *item, m);
 	fromCylinder->removeThing(item, m);
 
 	// update item(s)
@@ -2886,6 +2888,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 		moveItem->setInstanceID(destinationInstanceId);
 		toCylinder->addThing(index, moveItem);
 	}
+	loot.finish(toCylinder);
 
 	if (!moveWhole && itemIndex != -1) {
 		if (moveItem == item) {

@@ -221,6 +221,7 @@
     <ClCompile Include="..\src\kv\kv.cpp" />
     <ClCompile Include="..\src\kv\value_wrapper.cpp" />
     <ClCompile Include="..\src\logger.cpp" />
+    <ClCompile Include="..\src\lootcollection.cpp" />
     <ClCompile Include="..\src\luaactions.cpp" />
     <ClCompile Include="..\src\luachatchannel.cpp" />
     <ClCompile Include="..\src\luacombat.cpp" />
@@ -380,6 +381,7 @@
     <ClInclude Include="..\src\item.h" />
     <ClInclude Include="..\src\itemloader.h" />
     <ClInclude Include="..\src\logger.h" />
+    <ClInclude Include="..\src\lootcollection.h" />
     <ClInclude Include="..\src\items.h" />
     <ClInclude Include="..\src\imbuement.h" />
     <ClInclude Include="..\src\instance_utils.h" />

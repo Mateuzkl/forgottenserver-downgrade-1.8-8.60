@@ -3432,6 +3432,7 @@ void Monster::dropLoot(Container* corpse, Creature*)
 	}
 
 	g_echoRaidManager.addWardenLoot(*this, *corpse);
+	corpse->trackLoot();
 }
 
 void Monster::setNormalCreatureLight() { internalLight = mType->info.light; }

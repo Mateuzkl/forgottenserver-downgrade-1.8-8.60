@@ -97,8 +97,11 @@ public:
 	                                                                    uint32_t firstDay, uint32_t limit);
 
 	[[nodiscard]] static bool refreshStatistics(uint32_t firstDay, uint8_t acceptedState);
+	// Average price of the sales in the statistics, from memory. 0 when the item was not sold.
+	[[nodiscard]] static uint64_t getAveragePrice(uint16_t itemId);
 
 private:
+	static void loadAveragePrices();
 	[[nodiscard]] static bool processDeliveryBatch(Player* player, size_t& rowsLeft, size_t& itemsLeft);
 	[[nodiscard]] static bool createOffer(const MarketOfferRecord& offer);
 	[[nodiscard]] static bool claimOffer(uint32_t offerId, uint32_t expectedAmount, uint32_t acceptedAmount,

@@ -175,6 +175,58 @@ int luaPartyAddAnalyzerLoot(lua_State* L)
 	return 0;
 }
 
+int luaPartyGetAnalyzerStartTime(lua_State* L)
+{
+	// party:getAnalyzerStartTime()
+	if (const auto party = getLuaParty(L, 1)) {
+		lua_pushinteger(L, party->getAnalyzerStartTime());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPartyGetAnalyzerPriceType(lua_State* L)
+{
+	// party:getAnalyzerPriceType(), 0: market, 1: leader
+	if (const auto party = getLuaParty(L, 1)) {
+		lua_pushinteger(L, static_cast<uint8_t>(party->getAnalyzerPriceType()));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPartySetAnalyzerPriceType(lua_State* L)
+{
+	// party:setAnalyzerPriceType(type), 0: market, 1: leader
+	if (const auto party = getLuaParty(L, 1)) {
+		party->setAnalyzerPriceType(getInteger<uint8_t>(L, 2) == 0 ? Party::AnalyzerPrices::Market
+		                                                           : Party::AnalyzerPrices::Leader);
+	}
+	return 0;
+}
+
+int luaPartySetAnalyzerLeaderPrice(lua_State* L)
+{
+	// party:setAnalyzerLeaderPrice(itemId, price)
+	const auto party = getLuaParty(L, 1);
+	const int64_t itemId = lua_tointeger(L, 2);
+	const int64_t price = lua_tointeger(L, 3);
+	pushBoolean(L, party && itemId > 0 && itemId <= std::numeric_limits<uint16_t>::max() && price >= 0 &&
+	                   party->setAnalyzerLeaderPrice(static_cast<uint16_t>(itemId), static_cast<uint64_t>(price)));
+	return 1;
+}
+
+int luaPartyClearAnalyzerLeaderPrices(lua_State* L)
+{
+	// party:clearAnalyzerLeaderPrices()
+	if (const auto party = getLuaParty(L, 1)) {
+		party->clearAnalyzerLeaderPrices();
+	}
+	return 0;
+}
+
 int luaPartyResetAnalyzerStats(lua_State* L)
 {
 	if (const auto party = getLuaParty(L, 1)) {
@@ -350,6 +402,11 @@ void LuaScriptInterface::registerParty()
 	registerMethod("Party", "getAnalyzerMemberStats", luaPartyGetAnalyzerMemberStats);
 	registerMethod("Party", "addAnalyzerLoot", luaPartyAddAnalyzerLoot);
 	registerMethod("Party", "resetAnalyzerStats", luaPartyResetAnalyzerStats);
+	registerMethod("Party", "getAnalyzerStartTime", luaPartyGetAnalyzerStartTime);
+	registerMethod("Party", "getAnalyzerPriceType", luaPartyGetAnalyzerPriceType);
+	registerMethod("Party", "setAnalyzerPriceType", luaPartySetAnalyzerPriceType);
+	registerMethod("Party", "setAnalyzerLeaderPrice", luaPartySetAnalyzerLeaderPrice);
+	registerMethod("Party", "clearAnalyzerLeaderPrices", luaPartyClearAnalyzerLeaderPrices);
 
 	registerMethod("Party", "getInvitees", luaPartyGetInvitees);
 	registerMethod("Party", "getInviteeCount", luaPartyGetInviteeCount);
