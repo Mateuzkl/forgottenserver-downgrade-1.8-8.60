@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Public announcements. Editing this file does not change game rates.
+     Use inclusive server dates (YYYY-MM-DD), one row per event, up to 96 rows.
+     Lower priority numbers appear first. Colors: green, orange, red, gold, blue.
+     The server checks for changes once per minute when the login panel requests data.
+     Example (remove the comment delimiters around the event to publish it):
+-->
+<schedule showBoosted="true">
+    <!-- <event start="2026-12-30" end="2027-01-02" name="New Year Hunt" description="Join the holiday hunt." color="gold" priority="10" /> -->
+</schedule>
