@@ -64,11 +64,11 @@ int LuaScriptInterface::luaItemAddImbuementSlots(lua_State* L)
 		}
 
 		const auto amount = static_cast<uint16_t>(getNumber<uint32_t>(L, 2));
-		if (amount != 0 && !g_game.closeTradeOfChangedItem(item)) {
-			pushBoolean(L, false);
-			return 1;
+		const bool added = item->addImbuementSlots(amount);
+		if (added && amount != 0) {
+			(void)g_game.closeTradeOfChangedItem(item);
 		}
-		pushBoolean(L, item->addImbuementSlots(amount));
+		pushBoolean(L, added);
 	} else {
 		lua_pushnil(L);
 	}
@@ -154,11 +154,12 @@ int LuaScriptInterface::luaItemAddImbuement(lua_State* L)
 
 		const auto& imbue = getSharedPtr<Imbuement>(L, 2);
 		if (imbue) {
-			if (item->canImbue() && !item->hasImbuement(imbue) && !g_game.closeTradeOfChangedItem(item)) {
-				pushBoolean(L, false);
-				return 1;
+			// A full item or its onImbue script may refuse it.
+			const bool added = item->addImbuement(imbue, true);
+			if (added) {
+				(void)g_game.closeTradeOfChangedItem(item);
 			}
-			pushBoolean(L, item->addImbuement(imbue, true));
+			pushBoolean(L, added);
 		}
 	} else {
 		lua_pushnil(L);

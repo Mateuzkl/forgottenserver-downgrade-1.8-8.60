@@ -566,12 +566,14 @@ int luaItemSetAttribute(lua_State* L)
 				return 1;
 			}
 			case ITEM_ATTRIBUTE_DURATION: {
-				if (!g_game.closeTradeOfChangedItem(item)) {
+				const int32_t duration = getInteger<int32_t>(L, 3);
+				if ((item->getDuration() != duration || item->getDecaying() == DECAYING_FALSE) &&
+				    !g_game.closeTradeOfChangedItem(item)) {
 					pushBoolean(L, false);
 					return 1;
 				}
 				item->setDecaying(DECAYING_PENDING);
-				item->setDuration(getInteger<int32_t>(L, 3));
+				item->setDuration(duration);
 				g_game.startDecay(item);
 				refreshClientItemState(item, attribute);
 				pushBoolean(L, true);
@@ -585,7 +587,10 @@ int luaItemSetAttribute(lua_State* L)
 			default: break;
 		}
 
-		const int64_t value = getInteger<int64_t>(L, 3);
+		int64_t value = getInteger<int64_t>(L, 3);
+		if (attribute == ITEM_ATTRIBUTE_ATTACK_SPEED) {
+			value = std::max<int64_t>(100, value); // as ItemAttributes::setIntAttr does
+		}
 		// An unknown name ends up here as ITEM_ATTRIBUTE_NONE and changes nothing.
 		if (attribute != ITEM_ATTRIBUTE_NONE &&
 		    (!item->hasAttribute(attribute) || item->getIntAttr(attribute) != value) &&
@@ -781,11 +786,16 @@ int luaItemUnserializeAttributes(lua_State* L)
 	const char* attributes = luaL_checklstring(L, 2, &attributesSize);
 	PropStream stream;
 	stream.init(attributes, attributesSize);
-	if (!g_game.closeTradeOfChangedItem(item)) {
-		pushBoolean(L, false);
-		return 1;
+	// Only the result tells whether the data was new. Malformed data may still have changed a part.
+	PropWriteStream before;
+	item->serializeAttr(before);
+	const bool read = item->unserializeAttr(stream);
+	PropWriteStream after;
+	item->serializeAttr(after);
+	if (before.getStream() != after.getStream()) {
+		(void)g_game.closeTradeOfChangedItem(item);
 	}
-	pushBoolean(L, item->unserializeAttr(stream));
+	pushBoolean(L, read);
 	return 1;
 }
 

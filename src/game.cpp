@@ -5027,10 +5027,8 @@ void Game::playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Posi
 		return;
 	}
 
-	if (!closeTradeOfChangedItem(itemRef.get())) {
-		player->sendCancelMessage(RETURNVALUE_NOTPOSSIBLE);
-		return;
-	}
+	PropWriteStream before;
+	itemRef->serializeAttr(before);
 
 	if (raceId != 0) {
 		itemRef->setCustomAttribute("PodiumMonsterRaceId", static_cast<int64_t>(raceId));
@@ -5060,6 +5058,12 @@ void Game::playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Posi
 	itemRef->setCustomAttribute("PodiumVisible", static_cast<int64_t>(podiumVisible));
 	itemRef->setCustomAttribute("MonsterVisible", static_cast<int64_t>(creatureVisible));
 	itemRef->setCustomAttribute("LookDirection", static_cast<int64_t>(direction));
+
+	PropWriteStream after;
+	itemRef->serializeAttr(after);
+	if (before.getStream() != after.getStream() && !closeTradeOfChangedItem(itemRef.get())) {
+		return;
+	}
 
 	if (Tile* tile = map.getTile(pos)) {
 		SpectatorVec spectators;

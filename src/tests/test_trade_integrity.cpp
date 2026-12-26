@@ -268,7 +268,8 @@ TEST_CASE(removing_existing_data_closes_the_trade)
 	         {"return item:addImbuementSlots(2)", "return item:removeImbuementSlots(1)"},
 	         {"return item:addImbuementSlots(2)",
 	          "return item:addImbuement(Imbuement(IMBUEMENT_TYPE_SWORD_SKILL, 1, 100, IMBUEMENT_DECAY_EQUIPPED))"},
-	         {"return true", "return item:unserializeAttributes('')"},
+	         {"item:setAttribute(ITEM_ATTRIBUTE_ATTACK, 50); saved = item:serializeAttributes(); "
+	          "return item:removeAttribute(ITEM_ATTRIBUTE_ATTACK)", "return item:unserializeAttributes(saved)"},
 	     }) {
 		Fixture f;
 		CHECK(f.run(f.sword, prepare) == "true");
@@ -281,7 +282,11 @@ TEST_CASE(removing_existing_data_closes_the_trade)
 TEST_CASE(rejected_or_empty_changes_keep_the_trade_open)
 {
 	Fixture f;
-	CHECK(f.run(f.sword, "item:setActionId(10); item:setCustomAttribute('k', 1); return item:setTier(2)") == "true");
+	CHECK(f.run(f.sword, "item:setActionId(10); item:setCustomAttribute('k', 1); "
+	                     "item:setAttribute(ITEM_ATTRIBUTE_ATTACK_SPEED, 100); item:addImbuementSlots(1); "
+	                     "for _ = 1, item:getImbuementSlots() do "
+	                     "item:addImbuement(Imbuement(IMBUEMENT_TYPE_SWORD_SKILL, 1, 100, IMBUEMENT_DECAY_EQUIPPED)) end "
+	                     "return item:setTier(2)") == "true");
 	f.offerHeld();
 	for (const char* change : {
 	         "return item:setAttribute('no such attribute', 1)",
@@ -296,6 +301,11 @@ TEST_CASE(rejected_or_empty_changes_keep_the_trade_open)
 	         "return item:setTier(2)",
 	         "return item:setTier('x')",
 	         "return item:removeImbuementSlots(9)",
+	         "return item:addImbuementSlots(65535)",
+	         "return item:addImbuement(Imbuement(IMBUEMENT_TYPE_AXE_SKILL, 1, 100, IMBUEMENT_DECAY_EQUIPPED))", // full
+	         "return item:setAttribute(ITEM_ATTRIBUTE_ATTACK_SPEED, 50)",
+	         "return item:unserializeAttributes('')",
+	         "return item:unserializeAttributes(item:serializeAttributes())",
 	         "return item:getAttribute(ITEM_ATTRIBUTE_ATTACK)",
 	     }) {
 		f.run(f.sword, change);
@@ -357,7 +367,9 @@ TEST_CASE(on_trade_accept_may_change_the_offers_it_is_finishing)
 	Fixture f;
 	TradeIntegrityTestAccess::acceptHook(*f.events, "function auditOnTradeAccept(player, target, item, targetItem) "
 	                                                "item:setCustomAttribute('tradedBy', player:getName()) "
-	                                                "targetItem:setAttribute(ITEM_ATTRIBUTE_DESCRIPTION, 'traded') return true end");
+	                                                "targetItem:setAttribute(ITEM_ATTRIBUTE_DESCRIPTION, 'traded') "
+	                                                "item:setAttribute(ITEM_ATTRIBUTE_CHARGES, 3) " // refreshes the client
+	                                                "return true end");
 	f.offerHeld();
 	f.accept(f.a);
 	f.accept(f.b);
