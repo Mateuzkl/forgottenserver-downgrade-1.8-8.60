@@ -110,7 +110,7 @@ LUA
 (cd "$run1" && exec ./tfs > server.log 2>&1) & p1=$!
 wait_online "$run1/server.log" "$p1" || exit 1
 check "world 1 row filled from config.lua" "Astra Server 127.0.0.1 7172" "$(q "SELECT name, ip, port FROM worlds WHERE id = 1" | tr '\t' ' ')"
-check "db_version after migrations" "74" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
+check "db_version after migrations" "75" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
 check "no duplicate house foreign keys" "1 1 1" "$(q "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME IN ('fk_house_lists_house_world') UNION ALL SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'house_guests' AND REFERENCED_TABLE_NAME = 'houses' UNION ALL SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'tile_store' AND REFERENCED_TABLE_NAME = 'houses'" | tr '\n' ' ' | sed 's/ $//')"
 
 echo "== world 2 row, accounts and characters =="

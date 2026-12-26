@@ -62,7 +62,7 @@ return function(actions, send, integer, publicInspect)
         local rows = {}
         local r = db.storeQuery(([[
             SELECT links.* FROM (SELECT 1) seed LEFT JOIN (
-            SELECT p.id,p.name,p.level,p.vocation,s.privacy,l.sender,l.created,l.accepted,
+            SELECT p.id,p.name,p.level,p.vocation,s.privacy,l.sender,l.created,l.accepted,l.request_id,
               IF(l.first_id=%d,l.first_group,l.second_group) AS mine,
               IF(l.first_id=%d,l.second_group,l.first_group) AS theirs
             FROM social_links l JOIN players p ON p.id=IF(l.first_id=%d,l.second_id,l.first_id)
@@ -81,7 +81,12 @@ return function(actions, send, integer, publicInspect)
                     local flags = result.getString(r, "privacy") or ""
                     local visible = group == "friends" and allowed(flags, theirs, 1)
                     local inspect = group == "friends" and canInspect(Game.getPlayerByGUID(result.getNumber(r,"id")), flags, theirs)
-                    rows[#rows+1] = {id = result.getNumber(r,"id"), name = result.getString(r,"name"),
+                    -- OTC echoes this row key unchanged. Keep BIGINTs as strings.
+                    local key = result.getNumber(r,"id")
+                    if group == "received" or group == "sent" then
+                        key = key .. ":" .. result.getString(r, "request_id")
+                    end
+                    rows[#rows+1] = {id = key, name = result.getString(r,"name"),
                         group = mine, state = group, canInspect = inspect, date = result.getNumber(r,"created"),
                         level = visible and result.getNumber(r,"level") or "-",
                         vocation = visible and role(result.getNumber(r,"vocation")) or "-"}
@@ -167,28 +172,37 @@ return function(actions, send, integer, publicInspect)
         return lookup(player, a, true)
     end
 
-    -- Incoming requests have their own bounded inbox. Only accepted friends,
-    -- outgoing requests and my blocks spend my contact capacity.
-    local function checkCapacity(id, inbox)
+    -- Incoming requests and blocks have separate limits. Only accepted friends
+    -- and outgoing requests spend address book capacity.
+    local function checkCapacity(id, bucket)
+        -- A full address book must not prevent blocking an incoming request.
+        local filter = bucket == "blocked" and "mine=4"
+            or bucket == "inbox" and "mine<>4 AND accepted=0 AND sender<>%d"
+            or "mine<>4 AND (accepted=1 OR sender=%d)"
         local r = db.storeQuery(([[
-            SELECT COUNT(*) AS n FROM social_links l
-            JOIN players p ON p.id=IF(l.first_id=%d,l.second_id,l.first_id)
-            WHERE (l.first_id=%d OR l.second_id=%d) AND p.deletion=0 %s
-              AND IF(l.first_id=%d,l.second_group,l.first_group)<>4
-              AND (l.accepted=0 AND l.sender<>%d AND IF(l.first_id=%d,l.first_group,l.second_group)<>4)=%d
-        ]]):format(id,id,id,MultiWorld.sqlFilter("p"),id,id,id,inbox and 1 or 0))
+            SELECT COUNT(*) AS n FROM (
+                SELECT l.accepted,l.sender,IF(l.first_id=%d,l.first_group,l.second_group) AS mine
+                FROM social_links l JOIN players p ON p.id=IF(l.first_id=%d,l.second_id,l.first_id)
+                WHERE (l.first_id=%d OR l.second_id=%d) AND p.deletion=0 %s
+                  AND IF(l.first_id=%d,l.second_group,l.first_group)<>4
+            ) links WHERE %s
+        ]]):format(id,id,id,id,MultiWorld.sqlFilter("p"),id,filter:format(id)))
         if not r then return "Unable to check contact capacity." end
         local n = result.getNumber(r,"n")
         result.free(r)
-        if n >= 200 then return inbox and "Invitation inbox full." or "Contact list full." end
+        if n >= 200 then
+            if bucket == "blocked" then return "Block list full." end
+            return bucket == "inbox" and "Invitation inbox full." or "Contact list full."
+        end
     end
 
     function actions.link(player, a)
-        local id, target, op = player:getGuid(), integer(a[1],1,2147483647), a[2]
+        local guid, requestId = (a[1] or ""):match("^(%d+):(%d+)$")
+        local id, target, op = player:getGuid(), integer(guid or a[1],1,2147483647), a[2]
         if not target or id == target then return "Invalid character." end
         local where, mine, theirs, low, high = pair(id, target)
         local r = db.storeQuery(([[
-            SELECT p.id,l.sender,l.accepted,l.first_group,l.second_group
+            SELECT p.id,l.sender,l.accepted,l.first_group,l.second_group,l.request_id
             FROM (SELECT 1) seed LEFT JOIN players p ON p.id=%d AND p.deletion=0 %s
             LEFT JOIN social_links l ON l.first_id=%d AND l.second_id=%d
         ]]):format(target, MultiWorld.sqlFilter("p"), low, high))
@@ -197,9 +211,19 @@ return function(actions, send, integer, publicInspect)
         local blocked = result.getNumber(r,mine) == 4
         local accepted = result.getNumber(r,"accepted") == 1
         local sender = result.getNumber(r,"sender")
+        local current = result.getString(r, "request_id")
         result.free(r)
         if unavailable then return "Character not available." end
         local previous, received = sender > 0, sender == target
+        local pending = previous and not accepted and not blocked
+        if requestId then
+            if not pending or requestId ~= current or (op ~= "accept" and op ~= "remove" and op ~= "block") then
+                return "Invitation no longer available."
+            end
+            where = where .. " AND accepted=0 AND request_id=" .. requestId
+        elseif op == "accept" or (op == "remove" and pending) then
+            return "Refresh your invitations before responding."
+        end
         if previous then
             if op == "invite" or (blocked and op ~= "unblock") or (op == "unblock" and not blocked)
                 or (op == "accept" and (accepted or not received)) or (op == "group" and not accepted) then
@@ -208,9 +232,9 @@ return function(actions, send, integer, publicInspect)
         elseif op ~= "invite" and op ~= "block" then
             return "Contact not found."
         end
-        if op == "invite" or op == "accept" or (op == "block" and (not previous or (received and not accepted))) then
-            local err = checkCapacity(id)
-            if not err and op == "invite" then err = checkCapacity(target, true) end
+        if op == "invite" or op == "accept" or op == "block" then
+            local err = checkCapacity(id, op == "block" and "blocked" or "contacts")
+            if not err and op == "invite" then err = checkCapacity(target, "inbox") end
             if err then return err end
         end
         local query

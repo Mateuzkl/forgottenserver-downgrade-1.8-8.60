@@ -65,7 +65,7 @@ sed -e "s|^mysqlDatabase = .*|mysqlDatabase = \"mwup\"|" -e "s|^mysqlSock = .*|m
 (cd "$run" && exec ./tfs > server.log 2>&1) & p1=$!
 for ((i=0; i<900; i++)); do grep -q "SERVER ONLINE" "$run/server.log" && break; kill -0 "$p1" 2>/dev/null || break; sleep 0.2; done
 check "server online after the upgrade" "1" "$(grep -c 'SERVER ONLINE' "$run/server.log")"
-check "db_version after the upgrade" "74" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
+check "db_version after the upgrade" "75" "$(q "SELECT value FROM server_config WHERE config = 'db_version'")"
 grep -iE "migration|failed|error" "$run/server.log" | grep -viE "condition.lua|promote|Lua Script Error|Scripts Interface|^\s*\[ERROR *\] \^ *$" | head -10 | sed 's/^/LOG /'
 kill -TERM "$p1"; wait "$p1"; p1=
 check "world 1 row" "1" "$(q "SELECT COUNT(*) FROM worlds WHERE id = 1")"

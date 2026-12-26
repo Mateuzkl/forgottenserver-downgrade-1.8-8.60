@@ -281,7 +281,11 @@ bool Party::passPartyLeadership(Player* player, bool forceRemove /* = false*/)
 		const auto id = *teamInvitees.begin();
 		teamInvitees.erase(id);
 		if (auto invitee = g_game.getPlayerByID(id)) {
-			removeInvite(*invitee);
+			if (removeInvite(*invitee) && oldLeader) {
+				// removeInvite only refreshes the current leader's shields.
+				invitee->sendCreatureShield(oldLeader.get());
+				oldLeader->sendCreatureShield(invitee.get());
+			}
 		}
 	}
 	updateSharedExperience();

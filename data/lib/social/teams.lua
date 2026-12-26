@@ -1,5 +1,9 @@
 return function(actions, send, integer, vocation)
-    local teams, membership = {}, {}
+    -- Script reload replaces the packet handler while players, native party
+    -- invitations and scheduled expirations are still live. Share their state.
+    SocialTeamState = SocialTeamState or {teams = {}, membership = {}, nextApplication = 0x80000000}
+    local state = SocialTeamState
+    local teams, membership = state.teams, state.membership
     local roles = {"Druid", "Knight", "Paladin", "Sorcerer", "Monk"}
     local catalogue = {
         Boss = {"-- unspecified --"}, Hunt = {"-- unspecified --", "Experience", "Loot", "Bestiary"},
@@ -184,7 +188,6 @@ return function(actions, send, integer, vocation)
 
     -- The client echoes the pending row id in decide. Give each application
     -- a fresh id so an old menu cannot accept a withdrawn and refiled request.
-    local nextApplication = 0x80000000
     function actions.apply(player, a)
         prune()
         local t, id = teams[integer(a[1], 1, 4294967295)], player:getId()
@@ -195,8 +198,8 @@ return function(actions, send, integer, vocation)
         for _ in pairs(t.people) do count = count + 1 end
         if count >= 60 then return "Too many applications." end
         membership[id], t.people[id] = t.leader, "Pending"
-        nextApplication = nextApplication + 1
-        t.applications[id] = nextApplication
+        state.nextApplication = state.nextApplication + 1
+        t.applications[id] = state.nextApplication
         refresh(player)
         refresh(Player(t.leader))
     end

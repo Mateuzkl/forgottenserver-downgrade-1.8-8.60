@@ -93,8 +93,11 @@ request(2, "apply|1", true)
 local token = edited.members[2].id
 request(3, "decide|" .. token .. "|accept", true)
 request(2, "leave")
+dofile("data/scripts/network/social.lua")
+assert(#request(1, "teams").teams == 1)
 request(2, "apply|1")
 request(1, "decide|" .. token .. "|accept", true)
+request(1, "decide|" .. token .. "|decline", true)
 token = request(1, "teams").members[2].id
 request(1, "decide|" .. token .. "|invalid", true)
 players[1].veto = true
@@ -132,6 +135,7 @@ local function inviteDruid()
     assert(players[1].party:hasTeamInvite(2))
 end
 inviteDruid()
+dofile("data/scripts/network/social.lua")
 timer.callback(timer.id, timer.start)
 assert(not players[1].party.invited)
 assert(#request(1, "teams").teams == 0)
@@ -140,6 +144,8 @@ local party = players[1].party
 local listing = "create|2||1|100|11111|Hunt|1|0|"
 request(1, listing .. "0")
 inviteDruid()
+dofile("data/scripts/network/social.lua")
+assert(request(1, "teams").members[2].status == "Accepted")
 request(1, "leave")
 assert(not party.invited)
 request(1, listing .. "0")
@@ -223,7 +229,9 @@ players[2] = nil
 request(1, query, true)
 -- Exercise contact transitions through the wire handler, including failed reads.
 local link = {id = 2, sender = 0, accepted = 0, first_group = 0, second_group = 0}
-local used, incoming, write = 199, 199
+local used, incoming, blocks, write = 199, 199, 0
+local row = {id = 0}
+result.next = function() return false end
 MultiWorld.isEnabled = function() return true end
 Game.getWorldName = function() return "Test" end
 MultiWorld.sqlFilter = function(alias) return "AND " .. alias .. ".world_id=1" end
@@ -232,9 +240,10 @@ db.storeQuery = function(sql)
     if sql:find("SELECT p.id,l.sender", 1, true) then return link end
     if sql:find("COUNT(*) AS n", 1, true) then
         assert(sql:find("p.deletion=0 AND p.world_id=1", 1, true))
-        return {n = sql:match("%)=1%s*$") and incoming or used}
+        if sql:find("WHERE mine=4", 1, true) then return {n = blocks} end
+        return {n = sql:find("sender<>", 1, true) and incoming or used}
     end
-    if sql:find("SELECT links.*", 1, true) then return {id = 0} end
+    if sql:find("SELECT links.*", 1, true) then return row end
     if sql:find("SELECT COALESCE", 1, true) then return {privacy = "000000000000", badges = "1100"} end
     error(sql)
 end
@@ -242,12 +251,30 @@ request(1, "link|2|invite")
 assert(write:find("INSERT INTO social_links", 1, true))
 write, incoming = nil, 200
 request(1, "link|2|invite", true)
-link.sender, used = 2, 200
+link.sender, link.request_id, used = 2, "9007199254740993", 200
+row = {id = 2, name = "Elder Druid", mine = 2, theirs = 2, sender = 2, accepted = 0,
+    created = 1000, request_id = link.request_id}
+local old = request(1, "contacts").contacts[1].id
+assert(old == "2:9007199254740993")
+-- The same player cancels and sends a new request in the same second.
+link.request_id, row.request_id = "9007199254740994", "9007199254740994"
+local fresh = request(1, "contacts").contacts[1].id
+assert(fresh ~= old)
+request(1, "link|" .. fresh .. "|accept", true)
+request(1, "link|" .. fresh .. "|block")
+assert(write:find("first_group=4", 1, true))
+blocks, write = 200, nil
+request(1, "link|" .. fresh .. "|block", true)
+blocks, used = 0, 199
 request(1, "link|2|accept", true)
+for _, op in ipairs({"accept", "remove", "block"}) do
+    request(1, "link|" .. old .. "|" .. op, true)
+end
 assert(not write)
-used = 199
-request(1, "link|2|accept")
+row = {id = 0}
+request(1, "link|" .. fresh .. "|accept")
 assert(write:find("SET accepted=1", 1, true))
+assert(write:find("AND accepted=0 AND request_id=9007199254740994", 1, true))
 link.accepted = 1
 request(1, "link|2|group|1")
 assert(write:find("SET first_group=1", 1, true))

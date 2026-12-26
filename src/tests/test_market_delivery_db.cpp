@@ -149,7 +149,9 @@ TEST_CASE(market_atomic_delivery_database_regressions)
 	sql("ALTER TABLE `market_delivery_pending` DROP COLUMN `delivered_amount`, DROP COLUMN `retry_after`");
 	CHECK(!DatabaseManager::isMarketSchemaReady());
 	DatabaseManager::updateDatabase();
-	CHECK(number("SELECT `value` FROM `server_config` WHERE `config`='db_version'") == 74);
+	CHECK(number("SELECT `value` FROM `server_config` WHERE `config`='db_version'") == 75);
+	CHECK(number("SELECT COUNT(*) AS value FROM information_schema.columns WHERE table_schema=DATABASE() "
+	             "AND table_name='social_links' AND column_name='request_id' AND extra='auto_increment'") == 1);
 	CHECK(DatabaseManager::isMarketSchemaReady());
 	// A partial table must fail even when all three migration-69 columns exist.
 	for (const auto& [table, column] : {
