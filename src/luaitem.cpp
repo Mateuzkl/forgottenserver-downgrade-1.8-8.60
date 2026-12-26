@@ -553,7 +553,10 @@ int luaItemSetAttribute(lua_State* L)
 			case ITEM_ATTRIBUTE_DECAYSTATE: {
 				ItemDecayState_t decayState = getNumber<ItemDecayState_t>(L, 3);
 				const bool stop = decayState == DECAYING_FALSE || decayState == DECAYING_STOPPING;
-				if (stop != (item->getDecaying() == DECAYING_FALSE) && !g_game.closeTradeOfChangedItem(item)) {
+				const bool decaying = item->getDecaying() != DECAYING_FALSE;
+				// startDecay ignores an item that cannot decay.
+				const bool changes = stop ? decaying : !decaying && item->canDecay();
+				if (changes && !g_game.closeTradeOfChangedItem(item)) {
 					pushBoolean(L, false);
 					return 1;
 				}
@@ -765,6 +768,20 @@ int luaItemSerializeAttributes(lua_State* L)
 	return 1;
 }
 
+// serializeAttr leaves out the reflect and boost values, which unserializeAttr can change.
+std::string getAttributesSnapshot(const Item& item)
+{
+	PropWriteStream stream;
+	item.serializeAttr(stream);
+	std::string snapshot{stream.getStream()};
+	for (size_t i = 0; i < COMBAT_COUNT; ++i) {
+		const auto combatType = indexToCombatType(i);
+		const auto reflect = item.getReflect(combatType, false);
+		snapshot += fmt::format(";{:d},{:d},{:d}", reflect.percent, reflect.chance, item.getBoostPercent(combatType, false));
+	}
+	return snapshot;
+}
+
 /**
  * @brief Unserializes serialized item attributes from a Lua string into the item.
  *
@@ -787,12 +804,9 @@ int luaItemUnserializeAttributes(lua_State* L)
 	PropStream stream;
 	stream.init(attributes, attributesSize);
 	// Only the result tells whether the data was new. Malformed data may still have changed a part.
-	PropWriteStream before;
-	item->serializeAttr(before);
+	const auto before = getAttributesSnapshot(*item);
 	const bool read = item->unserializeAttr(stream);
-	PropWriteStream after;
-	item->serializeAttr(after);
-	if (before.getStream() != after.getStream()) {
+	if (before != getAttributesSnapshot(*item)) {
 		(void)g_game.closeTradeOfChangedItem(item);
 	}
 	pushBoolean(L, read);

@@ -17,6 +17,7 @@
 #include "../tile.h"
 #include "../vocation.h"
 #include "protocolgame_audit_support.h"
+#include "../reactor.h"
 #include "test_support.h"
 
 #include <filesystem>
@@ -270,6 +271,8 @@ TEST_CASE(removing_existing_data_closes_the_trade)
 	          "return item:addImbuement(Imbuement(IMBUEMENT_TYPE_SWORD_SKILL, 1, 100, IMBUEMENT_DECAY_EQUIPPED))"},
 	         {"item:setAttribute(ITEM_ATTRIBUTE_ATTACK, 50); saved = item:serializeAttributes(); "
 	          "return item:removeAttribute(ITEM_ATTRIBUTE_ATTACK)", "return item:unserializeAttributes(saved)"},
+	         // The boost of one element, which serializeAttributes does not return.
+	         {"return true", "return item:unserializeAttributes(string.pack('<BI2I2I2', 43, 1, 8, 10))"},
 	     }) {
 		Fixture f;
 		CHECK(f.run(f.sword, prepare) == "true");
@@ -304,6 +307,7 @@ TEST_CASE(rejected_or_empty_changes_keep_the_trade_open)
 	         "return item:addImbuementSlots(65535)",
 	         "return item:addImbuement(Imbuement(IMBUEMENT_TYPE_AXE_SKILL, 1, 100, IMBUEMENT_DECAY_EQUIPPED))", // full
 	         "return item:setAttribute(ITEM_ATTRIBUTE_ATTACK_SPEED, 50)",
+	         "return item:setAttribute(ITEM_ATTRIBUTE_DECAYSTATE, 1)",
 	         "return item:unserializeAttributes('')",
 	         "return item:unserializeAttributes(item:serializeAttributes())",
 	         "return item:getAttribute(ITEM_ATTRIBUTE_ATTACK)",
@@ -437,4 +441,15 @@ TEST_CASE(expiring_imbuement_closes_the_trade)
 	CHECK(!f.sword->hasImbuements());
 }
 
-TFS_TEST_MAIN()
+// Debug builds check that the game runs on the dispatcher thread.
+struct TaskReactorTestAccess
+{
+	TaskReactorTestAccess() { TaskReactor::currentReactor = &g_reactor; }
+	~TaskReactorTestAccess() { TaskReactor::currentReactor = nullptr; }
+};
+
+int main()
+{
+	const TaskReactorTestAccess onDispatcher;
+	return ::tfs::tests::run();
+}
