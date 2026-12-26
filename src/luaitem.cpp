@@ -768,12 +768,13 @@ int luaItemSerializeAttributes(lua_State* L)
 	return 1;
 }
 
-// serializeAttr leaves out the reflect and boost values, which unserializeAttr can change.
+// serializeAttr leaves out the unique id and the reflect and boost values, which unserializeAttr can change.
 std::string getAttributesSnapshot(const Item& item)
 {
 	PropWriteStream stream;
 	item.serializeAttr(stream);
 	std::string snapshot{stream.getStream()};
+	snapshot += fmt::format(";{:d}", item.getUniqueId());
 	for (size_t i = 0; i < COMBAT_COUNT; ++i) {
 		const auto combatType = indexToCombatType(i);
 		const auto reflect = item.getReflect(combatType, false);

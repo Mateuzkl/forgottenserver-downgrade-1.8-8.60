@@ -271,8 +271,9 @@ TEST_CASE(removing_existing_data_closes_the_trade)
 	          "return item:addImbuement(Imbuement(IMBUEMENT_TYPE_SWORD_SKILL, 1, 100, IMBUEMENT_DECAY_EQUIPPED))"},
 	         {"item:setAttribute(ITEM_ATTRIBUTE_ATTACK, 50); saved = item:serializeAttributes(); "
 	          "return item:removeAttribute(ITEM_ATTRIBUTE_ATTACK)", "return item:unserializeAttributes(saved)"},
-	         // The boost of one element, which serializeAttributes does not return.
-	         {"return true", "return item:unserializeAttributes(string.pack('<BI2I2I2', 43, 1, 8, 10))"},
+	         // The boost of one element and the unique id, which serializeAttributes does not return.
+	         {"return true", "return item:unserializeAttributes(string.char(43, 1, 0, 8, 0, 10, 0))"},
+	         {"return true", "return item:unserializeAttributes(string.char(5, 57, 48))"},
 	     }) {
 		Fixture f;
 		CHECK(f.run(f.sword, prepare) == "true");
