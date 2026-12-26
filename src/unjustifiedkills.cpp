@@ -284,7 +284,10 @@ void UnjustifiedKills::flush()
 	while (!writes.empty()) {
 		// The first one may have been executed already, repeating it changes nothing.
 		if (!Database::getInstance().executeQuery(writes.front())) {
-			LOG_ERROR("[UnjustifiedKills] {} change(s) could not be saved.", writes.size());
+			LOG_ERROR("[UnjustifiedKills] {} change(s) could not be saved. Run them by hand, in this order:", writes.size());
+			for (const std::string& query : writes) {
+				LOG_ERROR("[UnjustifiedKills] {};", query);
+			}
 			return;
 		}
 		writes.pop_front();

@@ -45,7 +45,7 @@ Skulls that players already have stay until their time ends. If the table cannot
 start in this mode, instead of forgetting kills.
 
 Kills are kept in memory and written in order by the database thread. A failed write is repeated until it succeeds,
-and the shutdown waits for the pending ones. In a multi-world setup each world counts its own kills.
+and the shutdown writes the pending ones. If the database is down even then, the log lists them, ready to run by hand. In a multi-world setup each world counts its own kills.
 
 ## Going back
 

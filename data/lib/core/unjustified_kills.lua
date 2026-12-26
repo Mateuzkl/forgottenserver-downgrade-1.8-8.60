@@ -7,9 +7,9 @@ end
 
 function UnjustifiedKills.formatDuration(seconds)
 	seconds = math.max(0, math.floor(seconds or 0))
-	local days = seconds // 86400
-	local hours = seconds % 86400 // 3600
-	local minutes = seconds % 3600 // 60
+	local days = math.floor(seconds / 86400)
+	local hours = math.floor(seconds % 86400 / 3600)
+	local minutes = math.floor(seconds % 3600 / 60)
 	if days > 0 then
 		return string.format("%dd %dh %dm", days, hours, minutes)
 	elseif hours > 0 then

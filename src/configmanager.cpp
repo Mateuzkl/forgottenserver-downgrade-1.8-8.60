@@ -360,6 +360,8 @@ bool ConfigManager::load()
 	if (!loaded) { // info that must be loaded one time (unless we reset the modules involved)
 		booleans[Boolean::BIND_ONLY_GLOBAL_ADDRESS] = getGlobalBoolean(L, "bindOnlyGlobalAddress", false);
 		booleans[Boolean::OPTIMIZE_DATABASE] = getGlobalBoolean(L, "startupDatabaseOptimization", true);
+		// The startup checks the kills table before this mode is used.
+		booleans[Boolean::UNJUSTIFIED_KILLS_BY_PERIOD] = getGlobalBoolean(L, "unjustifiedKillsByPeriod", false);
 
 		if (strings[String::IP] == "") {
 			strings[String::IP] = getGlobalString(L, "ip", "127.0.0.1");
@@ -412,7 +414,6 @@ bool ConfigManager::load()
 	booleans[Boolean::REMOVE_WEAPON_CHARGES] = getGlobalBoolean(L, "removeWeaponCharges", true);
 	booleans[Boolean::REMOVE_POTION_CHARGES] = getGlobalBoolean(L, "removeChargesFromPotions", true);
 	booleans[Boolean::PZLOCK_SKULL_ATTACKER] = getGlobalBoolean(L, "pzLockSkullAttacker", false);
-	booleans[Boolean::UNJUSTIFIED_KILLS_BY_PERIOD] = getGlobalBoolean(L, "unjustifiedKillsByPeriod", false);
 	booleans[Boolean::EXPERIENCE_FROM_PLAYERS] = getGlobalBoolean(L, "experienceByKillingPlayers", false);
 	booleans[Boolean::FREE_PREMIUM] = getGlobalBoolean(L, "freePremium", false);
 	booleans[Boolean::REPLACE_KICK_ON_LOGIN] = getGlobalBoolean(L, "replaceKickOnLogin", true);
