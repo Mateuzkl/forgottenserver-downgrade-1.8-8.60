@@ -15,6 +15,7 @@
 #include "../tile.h"
 #include "../vocation.h"
 #include "protocolgame_audit_support.h"
+#include "../reactor.h"
 #include "test_support.h"
 
 #include <filesystem>
@@ -478,4 +479,15 @@ TEST_CASE(the_script_sends_one_report_in_the_layout_the_client_reads)
 	CHECK(f.leader.sent().empty());
 }
 
-TFS_TEST_MAIN()
+// Debug builds check that the game runs on the dispatcher thread.
+struct TaskReactorTestAccess
+{
+	TaskReactorTestAccess() { TaskReactor::currentReactor = &g_reactor; }
+	~TaskReactorTestAccess() { TaskReactor::currentReactor = nullptr; }
+};
+
+int main()
+{
+	const TaskReactorTestAccess onDispatcher;
+	return ::tfs::tests::run();
+}
