@@ -13,6 +13,7 @@ on:
       - ".github/tests/bestiary_kill_cache.lua"
       - ".github/tests/forge_proficiency_transactions.lua"
       - ".github/tests/coin_purchase.lua"
+      - ".github/tests/task_reward_rates.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
       - "src/**"
@@ -30,6 +31,7 @@ on:
       - ".github/tests/bestiary_kill_cache.lua"
       - ".github/tests/forge_proficiency_transactions.lua"
       - ".github/tests/coin_purchase.lua"
+      - ".github/tests/task_reward_rates.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
       - "src/**"
@@ -87,6 +89,9 @@ jobs:
 
       - name: Test Tibia Coin purchase payment and refund
         run: lua5.4 .github/tests/coin_purchase.lua
+
+      - name: Test task reward rates
+        run: lua5.4 .github/tests/task_reward_rates.lua
 
       - name: Test NPC conversation timeout signaling
         run: |
