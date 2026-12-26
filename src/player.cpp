@@ -34,6 +34,7 @@
 #include "spells.h"
 #include "vocation.h"
 #include "logger.h"
+#include "lootcollection.h"
 #include <fmt/format.h>
 #include <openssl/crypto.h>
 #include <cstdlib>
@@ -8108,9 +8109,13 @@ void Player::lootCorpse(Container* container)
 	uint64_t totalDepositValue = 0;
 	if (autobankEnabled) {
 		for (const auto& [item, value] : moneyItemsToDeposit) {
-			if (isPendingLoot(item.get()) &&
-			    g_game.internalRemoveItem(item.get(), item->getItemCount()) == RETURNVALUE_NOERROR) {
+			if (!isPendingLoot(item.get())) {
+				continue;
+			}
+			const LootCollection loot(item->getParent(), nullptr, *item, item->getItemCount());
+			if (g_game.internalRemoveItem(item.get(), item->getItemCount()) == RETURNVALUE_NOERROR) {
 				totalDepositValue += value;
+				loot.finish(this);
 			}
 		}
 	}

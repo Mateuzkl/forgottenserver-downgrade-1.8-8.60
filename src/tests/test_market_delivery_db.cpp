@@ -655,6 +655,24 @@ TEST_CASE(market_atomic_delivery_database_regressions)
 	CHECK(online->getLoginPosition() == savedLoginPosition);
 	CHECK(!g_game.getPlayerByGUID(BUYER));
 	CHECK(!g_saveManager.hasPendingPlayerSave(BUYER));
+
+	// Average prices stay in memory, weighted by the sales of each day, and follow every refresh.
+	sql("DELETE FROM `market_history`");
+	const auto addSale = [](uint32_t price, uint32_t amount, uint32_t day) {
+		sql(fmt::format("INSERT INTO `market_history` (`player_id`,`sale`,`itemtype`,`amount`,`price`,`expires_at`,"
+		                "`inserted`,`state`) VALUES ({},0,3264,{},{},0,{},255)", SELLER, amount, price, day * 86400));
+	};
+	addSale(100, 1, 20000);
+	addSale(300, 3, 20000);
+	addSale(1000, 1, 20001);
+	CHECK(Market::refreshStatistics(0, 255));
+	CHECK(Market::getAveragePrice(3264) == (250 * 2 + 1000) / 3);
+	CHECK(Market::getAveragePrice(3274) == 0);
+	CHECK(Market::refreshStatistics(20001 * 86400, 255));
+	CHECK(Market::getAveragePrice(3264) == 1000);
+	sql("DELETE FROM `market_history`");
+	CHECK(Market::refreshStatistics(0, 255));
+	CHECK(Market::getAveragePrice(3264) == 0);
 }
 
 int main()
