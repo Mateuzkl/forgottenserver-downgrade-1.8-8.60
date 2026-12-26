@@ -44,6 +44,7 @@
 #include "talkaction.h"
 #include "scriptmanager.h"
 #include "tools.h"
+#include "unjustifiedkills.h"
 #include "weapons.h"
 #include "logger.h"
 #include "mailbox.h"
@@ -9373,6 +9374,7 @@ void Game::shutdown()
 
 	g_scheduler.shutdown();
 	g_databaseTasks.shutdown();
+	g_unjustifiedKills.flush();
 	g_dispatcher.shutdown();
 
 #ifdef STATS_ENABLED

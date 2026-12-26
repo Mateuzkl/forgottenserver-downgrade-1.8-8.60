@@ -17,6 +17,7 @@
 #include "echo_raid.h"
 #include "instance_utils.h"
 #include "tools.h"
+#include "unjustifiedkills.h"
 
 extern Game g_game;
 
@@ -655,6 +656,11 @@ void Creature::onDeath()
 	int32_t mostDamage = 0;
 	std::unordered_map<std::shared_ptr<Creature>, uint64_t> experienceMap;
 
+	// The player with the most damage is judged after this loop. The kills by period need to know then that it had
+	// attacked, the frag timer never did.
+	const bool judgeMostDamage = getPlayer() && UnjustifiedKills::usesPeriods();
+	std::vector<std::shared_ptr<Player>> attackers;
+
 	for (const auto& it : damageMapSnapshot) {
 		auto attacker = g_game.getCreatureByIDShared(it.first);
 		if (attacker) {
@@ -668,7 +674,11 @@ void Creature::onDeath()
 				const uint64_t gainExp =
 				    getGainedExperience(attacker, getDamageRatio(attacker, damageMapSnapshot));
 				if (Player* attackerPlayer = attacker->getPlayer()) {
-					attackerPlayer->removeAttacked(getPlayer());
+					if (judgeMostDamage) {
+						attackers.push_back(std::static_pointer_cast<Player>(attacker));
+					} else {
+						attackerPlayer->removeAttacked(getPlayer());
+					}
 
 					Party* party = attackerPlayer->getParty();
 					auto partyLeader = party ? party->getLeader() : nullptr;
@@ -790,6 +800,10 @@ void Creature::onDeath()
 				mostDamageUnjustified = mostDamageCreature->onKilledCreature(self, false);
 			}
 		}
+	}
+
+	for (const auto& attacker : attackers) {
+		attacker->removeAttacked(getPlayer());
 	}
 
 	bool droppedCorpse = dropCorpse(lastHitCreature.get(), mostDamageCreature.get(), lastHitUnjustified,
@@ -1389,8 +1403,9 @@ void Creature::onAttackedCreatureDrainHealth(const std::shared_ptr<Creature>& ta
 
 bool Creature::onKilledCreature(const std::shared_ptr<Creature>& target, bool)
 {
+	bool unjustified = false;
 	if (auto m = master.lock()) {
-		m->onKilledCreature(target);
+		unjustified = m->onKilledCreature(target);
 	}
 
 	// scripting event - onKill
@@ -1398,7 +1413,7 @@ bool Creature::onKilledCreature(const std::shared_ptr<Creature>& target, bool)
 	for (CreatureEvent* killEvent : killEvents) {
 		killEvent->executeOnKill(this, target.get());
 	}
-	return false;
+	return unjustified;
 }
 
 void Creature::onGainExperience(uint64_t gainExp, const std::shared_ptr<Creature>& target)

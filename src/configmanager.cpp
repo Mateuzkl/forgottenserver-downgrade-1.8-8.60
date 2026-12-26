@@ -412,6 +412,7 @@ bool ConfigManager::load()
 	booleans[Boolean::REMOVE_WEAPON_CHARGES] = getGlobalBoolean(L, "removeWeaponCharges", true);
 	booleans[Boolean::REMOVE_POTION_CHARGES] = getGlobalBoolean(L, "removeChargesFromPotions", true);
 	booleans[Boolean::PZLOCK_SKULL_ATTACKER] = getGlobalBoolean(L, "pzLockSkullAttacker", false);
+	booleans[Boolean::UNJUSTIFIED_KILLS_BY_PERIOD] = getGlobalBoolean(L, "unjustifiedKillsByPeriod", false);
 	booleans[Boolean::EXPERIENCE_FROM_PLAYERS] = getGlobalBoolean(L, "experienceByKillingPlayers", false);
 	booleans[Boolean::FREE_PREMIUM] = getGlobalBoolean(L, "freePremium", false);
 	booleans[Boolean::REPLACE_KICK_ON_LOGIN] = getGlobalBoolean(L, "replaceKickOnLogin", true);
@@ -623,6 +624,15 @@ bool ConfigManager::load()
 	integers[Integer::DEATH_LOSE_PERCENT] = getGlobalInteger(L, "deathLosePercent", -1);
 	integers[Integer::STATUSQUERY_TIMEOUT] = getGlobalInteger(L, "statusTimeout", 5000);
 	integers[Integer::FRAG_TIME] = getGlobalInteger(L, "timeToDecreaseFrags", 24 * 60 * 60);
+	integers[Integer::RED_SKULL_DAY_KILLS] = getGlobalInteger(L, "redSkullDayKills", 3);
+	integers[Integer::RED_SKULL_WEEK_KILLS] = getGlobalInteger(L, "redSkullWeekKills", 5);
+	integers[Integer::RED_SKULL_MONTH_KILLS] = getGlobalInteger(L, "redSkullMonthKills", 10);
+	integers[Integer::RED_SKULL_DURATION] = getGlobalInteger(L, "redSkullDuration", 30 * 24 * 60 * 60);
+	integers[Integer::BLACK_SKULL_DAY_KILLS] = getGlobalInteger(L, "blackSkullDayKills", 6);
+	integers[Integer::BLACK_SKULL_WEEK_KILLS] = getGlobalInteger(L, "blackSkullWeekKills", 10);
+	integers[Integer::BLACK_SKULL_MONTH_KILLS] = getGlobalInteger(L, "blackSkullMonthKills", 20);
+	integers[Integer::BLACK_SKULL_DURATION] = getGlobalInteger(L, "blackSkullDuration", 45 * 24 * 60 * 60);
+	integers[Integer::REVENGE_TIME] = getGlobalInteger(L, "revengeTime", 7 * 24 * 60 * 60);
 	integers[Integer::WHITE_SKULL_TIME] = getGlobalInteger(L, "whiteSkullTime", 15 * 60);
 	integers[Integer::STAIRHOP_DELAY] = getGlobalInteger(L, "stairJumpExhaustion", 2000);
 	integers[Integer::EXP_SHARE_RANGE] = getGlobalInteger(L, "experienceShareRange", 30);

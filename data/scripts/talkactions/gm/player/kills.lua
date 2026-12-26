@@ -1,6 +1,16 @@
 local talkaction = TalkAction("!kills")
 
 function talkaction.onSay(player, words, param)
+	if UnjustifiedKills.usesPeriods() then
+		for _, line in ipairs(UnjustifiedKills.getCountLines(player)) do
+			player:sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, line)
+		end
+		for _, line in ipairs(UnjustifiedKills.getRevengeLines(player)) do
+			player:sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE, line)
+		end
+		return false
+	end
+
 	local fragTime = configManager.getNumber(configKeys.FRAG_TIME)
 	if fragTime <= 0 then
 		player:sendTextMessage(MESSAGE_STATUS_CONSOLE_BLUE,

@@ -31,4 +31,5 @@ dofile(CORE_DIRECTORY .. "/lib/core/workbench.lua")
 
 dofile(CORE_DIRECTORY .. "/lib/core/teleport.lua")
 dofile(CORE_DIRECTORY .. "/lib/core/tile.lua")
+dofile(CORE_DIRECTORY .. "/lib/core/unjustified_kills.lua")
 dofile(CORE_DIRECTORY .. "/lib/core/vocation.lua")
