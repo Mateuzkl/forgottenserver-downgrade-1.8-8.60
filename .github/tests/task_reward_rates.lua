@@ -273,6 +273,21 @@ newPlayer() start() weekly.selectDifficulty(player, 0) completeWeekly(0, 5)
 weekly.saveOnLogout(player) start({ RATE_WEEKLY_TASK_POINTS = 10, RATE_WEEKLY_TASK_SOULSEALS = 10 }) closeWeek()
 equal(player.balance.TaskHuntingPoints, 750, "pending points") equal(player.balance.SoulsealsPoints, 5, "pending soulseals")
 
+-- Other rates change the pending total only when another task is finished.
+newPlayer() start() weekly.selectDifficulty(player, 0) completeWeekly(0, 5)
+rates = { RATE_WEEKLY_TASK_POINTS = 10 }
+for _ = 1, kills - 1 do weekly.onKill(player, 1) end
+weekly.saveOnLogout(player)
+equal(rows.player_weekly_tasks.reward_hunting_points, 750, "unfinished task")
+weekly.onKill(player, 1)
+equal(rows.player_weekly_tasks.reward_hunting_points, 8000, "finished task")
+
+-- The copy of a balance above 32 bits still fits its column.
+player.balance.BountyPoints, player.balance.SoulsealsPoints = 2 ^ 33, 2 ^ 33
+weekly.saveOnLogout(player) bounty.saveOnLogout(player)
+equal(rows.player_weekly_tasks.soulseals_points, 0xFFFFFFFF, "soulseals copy")
+equal(rows.player_bounty_tasks.bounty_points, 0xFFFFFFFF, "bounty copy")
+
 -- ---------------------------------------------------------------- Hunting Tasks
 local function getUpvalue(fn, name)
 	for i = 1, 60 do
@@ -313,7 +328,8 @@ end
 equal(hunt(0), 0, "rate 0")
 equal(hunt(10000), 100000, "above the packet") assert(hasMessage("the reward is 100000 Task Hunting Points"))
 
-rates = { A = 0.7, B = 1.1, C = 0.29 }
+rates = { A = 0.7, B = 1.1, C = 0.29, D = 0.9999999 }
+equal(TaskBoard.scaleReward(5, "D"), 4, "0.9999999")
 equal(TaskBoard.scaleReward(10, "A"), 7, "0.7") equal(TaskBoard.scaleReward(10, "B"), 11, "1.1")
 equal(TaskBoard.scaleReward(100, "C"), 29, "0.29") equal(TaskBoard.scaleReward(3, "A"), 2, "rounds down")
 

@@ -34,11 +34,17 @@ end
 local MAX_REWARD = 0xFFFFFFFF
 local MAX_WINDOW_REWARD = 0xFFFF
 
+-- The task tables keep a copy of the balance in 32 bits. The real one is in `players`.
+function TaskBoard.clampSavedBalance(balance)
+    return math.min(balance, MAX_REWARD)
+end
+
 -- The base reward already has grade, difficulty and natural bonuses. Call it once per reward.
 function TaskBoard.scaleReward(base, rateKey)
     -- The config keeps a float, so 0.7 arrives as 0.69999999. Seven digits give 0.7 back.
     local rate = tonumber(string.format("%.7g", configManager.getFloat(rateKey))) or 1
-    return math.floor(math.min(base * rate + 0.000001, MAX_REWARD))
+    -- The last factor covers products like 0.29 * 100, which is 28.999999999999996.
+    return math.floor(math.min(base * rate * (1 + 1e-12), MAX_REWARD))
 end
 
 -- Some windows have 16 bits for a reward. The player reads the exact value in the Server Log tab.

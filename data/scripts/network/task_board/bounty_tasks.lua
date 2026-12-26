@@ -291,7 +291,7 @@ local function saveBountyData(playerGuid)
 		"`talisman_damage`, `talisman_lifeleech`, `talisman_loot`, `talisman_bestiary`, " ..
 		"`talisman_damage_upgrade`, `talisman_lifeleech_upgrade`, `talisman_loot_upgrade`, `talisman_bestiary_upgrade`, " ..
 		"`preferred_lists`, `creatures_list`, `reroll_mode`, `upgrade`) " ..
-		"VALUES (" .. playerGuid .. ", " .. data.state .. ", " .. data.difficulty .. ", " .. data.bountyPoints .. ", " ..
+		"VALUES (" .. playerGuid .. ", " .. data.state .. ", " .. data.difficulty .. ", " .. TaskBoard.clampSavedBalance(data.bountyPoints) .. ", " ..
 		data.rerollTokens .. ", " .. data.freeRerollTimestamp .. ", " .. activeRaceId .. ", " .. activeKills .. ", " ..
 		activeRequired .. ", " .. activeRewardExp .. ", " .. activeRewardPts .. ", " .. activeGrade .. ", " ..
 		activeDifficulty .. ", " .. activeIndex .. ", " .. activeClaimState .. ", " ..

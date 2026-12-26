@@ -278,7 +278,7 @@ local function saveWeeklyData(playerGuid)
 		data.completedKillTasks .. ", " .. data.completedDeliveryTasks .. ", " ..
 		data.killTaskRewardExp .. ", " .. data.deliveryTaskRewardExp .. ", " ..
 		data.rewardHTP .. ", " .. data.rewardSoulseals .. ", " ..
-		data.soulsealsPoints .. ", " .. (data.needsReward and 1 or 0) .. ", " .. data.weeklyProgressFinished .. ", " ..
+		TaskBoard.clampSavedBalance(data.soulsealsPoints) .. ", " .. (data.needsReward and 1 or 0) .. ", " .. data.weeklyProgressFinished .. ", " ..
 		db.escapeString(ktJson) .. ", " .. db.escapeString(dtJson) .. ", " .. db.escapeString(data.lastWeek or "") .. ", " .. data.lastItemNotify .. ") " ..
 		"ON DUPLICATE KEY UPDATE `has_expansion` = VALUES(`has_expansion`), `difficulty` = VALUES(`difficulty`), " ..
 		"`any_creature_total` = VALUES(`any_creature_total`), `any_creature_current` = VALUES(`any_creature_current`), " ..
@@ -599,7 +599,10 @@ function WeeklyTasks.onKill(player, raceId)
 	end
 
 	if matchedTask then
-		recalculateRewards(data)
+		-- Only a finished task changes the total. A kill alone must not apply a new rate to it.
+		if shouldFullSync then
+			recalculateRewards(data)
+		end
 
 		-- Check if all tasks done
 		local allKillDone = (data.completedKillTasks or 0) >= (#data.killTasks + 1)
