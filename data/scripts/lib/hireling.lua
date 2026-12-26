@@ -544,7 +544,7 @@ function Hireling:returnToLamp(playerId)
 	if not player or self:getOwnerId() ~= playerId then
 		if player then
 			player:getPosition():sendMagicEffect(CONST_ME_POFF)
-			player:sendTextMessage(MESSAGE_FAILURE, "You are not the master of this hireling.")
+			player:sendTextMessage(MESSAGE_STATUS_SMALL, "You are not the master of this hireling.")
 		end
 		return false
 	end
@@ -566,7 +566,7 @@ function Hireling:returnToLamp(playerId)
 		local returned, failureReason = persistHirelingReturn(owner, hireling)
 		if not returned then
 			owner:getPosition():sendMagicEffect(CONST_ME_POFF)
-			owner:sendTextMessage(MESSAGE_FAILURE, failureReason)
+			owner:sendTextMessage(MESSAGE_STATUS_SMALL, failureReason)
 			hireling._returning = nil
 			return
 		end

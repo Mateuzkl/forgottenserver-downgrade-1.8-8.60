@@ -91,7 +91,7 @@ function spell.onCastSpell(creature, var)
 
 	local grade = creature:upgradeSpellsWOD("Great Death Beam")
 	-- Vocation Adjustment: regular spell learnable from level 66; Wheel grade only upgrades beam length
-	local beamIndex = (grade == WHEEL_GRADE_NONE) and 1 or grade
+	local beamIndex = math.max(1, grade)
 	local result = combat[beamIndex]:execute(creature, var)
 	-- Beam Mastery: fire the parallel left + right beams (damage scaled inside the flank formula).
 	if creature:revelationStageWOD("Beam Mastery") > 0 then

@@ -2,7 +2,7 @@ local talk = TalkAction("/condition")
 
 function talk.onSay(player, words, param)
 	if param == "" then
-		player:sendTextMessage(MESSAGE_ADMIN, "Usage: /condition root|fear|agony|bleed,seconds,[name]")
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "Usage: /condition root|fear|agony|bleed,seconds,[name]")
 		return false
 	end
 
@@ -28,16 +28,19 @@ function talk.onSay(player, words, param)
 	end
 
 	if not condName then
-		player:sendTextMessage(MESSAGE_ADMIN, "Usage: /condition root|fear|agony|bleed,seconds,[name]")
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "Usage: /condition root|fear|agony|bleed,seconds,[name]")
 		return false
 	end
 
 	condName = condName:lower()
 	seconds = seconds or 10
-	local target = targetName and Player(targetName) or player
+	local target = player
+	if targetName and targetName ~= "" then
+		target = Player(targetName)
+	end
 
 	if not target then
-		player:sendTextMessage(MESSAGE_ADMIN, "Player not found.")
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "Player not found.")
 		return false
 	end
 
@@ -51,25 +54,28 @@ function talk.onSay(player, words, param)
 	elseif condName == "bleed" or condName == "bleeding" then
 		conditionType = CONDITION_BLEEDING
 	else
-		player:sendTextMessage(MESSAGE_ADMIN, "Unknown condition: " .. condName)
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "Unknown condition: " .. condName)
 		return false
 	end
 
-	local ticks = seconds * 1000
+	local ticks = math.floor(seconds * 1000)
 	local condition = Condition(conditionType, CONDITIONID_DEFAULT)
 	if not condition then
-		player:sendTextMessage(MESSAGE_ADMIN, "Failed to create condition!")
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "Failed to create condition!")
 		return false
 	end
 
 	condition:setParameter(CONDITION_PARAM_TICKS, ticks)
-	local ok = target:addCondition(condition)
-	player:sendTextMessage(MESSAGE_ADMIN, string.format("Applied %s to %s for %ds", condName, target:getName(), seconds))
+	if not target:addCondition(condition) then
+		player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("%s did not accept %s (immune?).", target:getName(), condName))
+		return false
+	end
+	player:sendTextMessage(MESSAGE_INFO_DESCR, string.format("Applied %s to %s for %gs", condName, target:getName(), seconds))
 	return false
 end
 
-promote:separator(" ")
-promote:accountType(ACCOUNT_TYPE_GAMEMASTER)
-promote:access(true)
-promote:register()
+talk:separator(" ")
+talk:accountType(ACCOUNT_TYPE_GAMEMASTER)
+talk:access(true)
+talk:register()
 

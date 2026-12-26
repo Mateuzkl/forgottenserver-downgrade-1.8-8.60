@@ -71,7 +71,7 @@ monster.light = {
 monster.summon = {
 	maxSummons = 3,
 	summons = {
-		{ name = "Evil Sheep", chance = 30, interval = 2000, count = X },
+		{ name = "Evil Sheep", chance = 30, interval = 2000, count = 3 },
 	},
 }
 

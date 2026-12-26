@@ -2,9 +2,16 @@
 -- 0xF3 is a Cipsoft custom packet the server normally ignores. On this fork,
 -- custom network packets are wired through PacketHandler under data/scripts/network.
 
+-- Off by default: it would let any client write to the log without limit.
+local DUMP_ENABLED = false
+
 local handler = PacketHandler(0xF3)
 
 function handler.onReceive(player, msg)
+	if not DUMP_ENABLED then
+		return
+	end
+
 	local remaining = NetworkGuard.remaining(msg)
 	local parts = {}
 	local count = math.min(remaining, 24)

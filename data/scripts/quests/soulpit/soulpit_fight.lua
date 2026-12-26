@@ -86,7 +86,7 @@ local function getMonstersInZone()
 	end
 
 	local monsters = {}
-	local spectators = Game.getSpectators(SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos, false, false)
+	local spectators = SoulPit.getArenaCreatures(false)
 	if spectators then
 		for _, creature in ipairs(spectators) do
 			if creature and creature:isMonster() then
@@ -103,7 +103,7 @@ local function getPlayersInZone()
 	end
 
 	local players = {}
-	local spectators = Game.getSpectators(SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos, false, true)
+	local spectators = SoulPit.getArenaCreatures(true)
 	if spectators then
 		for _, creature in ipairs(spectators) do
 			if creature and creature:isPlayer() then
@@ -129,12 +129,12 @@ local function spawnMonsterWave(monsterName, waveIndex)
 		for i = 1, count do
 			local spawnPos
 			if stack == 40 then
-				-- Boss spawns at center
-				spawnPos = SoulPit.obeliskPos
+				spawnPos = SoulPit.getBossPosition()
 			else
 				if not SoulPit.zone then return end
-				spawnPos = SoulPit.zone:randomPosition()
+				spawnPos = SoulPit.getRandomSpawnPosition()
 			end
+			if not spawnPos then return end
 
 			-- Visual effect
 			local effect = SoulPit.effects[stack] or CONST_ME_TELEPORT
@@ -344,6 +344,11 @@ function soulPitAction.onUse(player, item, fromPosition, target, toPosition, isH
 	-- Check if encounter is already running
 	if SoulPit.encounter then
 		player:sendTextMessage(MESSAGE_INFO_DESCR, "A Soulpit encounter is already in progress.")
+		return false
+	end
+
+	if not SoulPit.isArenaReady() then
+		player:sendTextMessage(MESSAGE_INFO_DESCR, "The Soulpit arena is not available.")
 		return false
 	end
 

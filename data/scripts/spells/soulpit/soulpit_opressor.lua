@@ -35,7 +35,7 @@ combatFear:setArea(createCombatArea({
 	{0, 1, 1, 1, 0},
 	{0, 0, 0, 0, 0},
 }))
-combatFear:setParameter(COMBAT_PARAM_EFFECT, CONST_ME_FEAR)
+combatFear:setParameter(COMBAT_PARAM_EFFECT, CONST_ME_STUN)
 combatFear:addCondition(createConditionObject(CONDITION_FEARED, 3000))
 
 local spell = Spell(SPELL_INSTANT)

@@ -1,5 +1,10 @@
 local wheelSystemConfigKey = configKeys and configKeys.WHEEL_SYSTEM_ENABLED or WHEEL_SYSTEM_ENABLED
 if wheelSystemConfigKey and not configManager.getBoolean(wheelSystemConfigKey) then
+	-- Spells call these whether or not the Wheel is on: without it nobody has a bonus.
+	function Player.upgradeSpellsWOD() return 0 end
+	function Player.getWheelSpellHealingPercentBonus() return 0 end
+	function Player.applyWheelHealingLinkSelfHeal() end
+	function Player.applyWheelBattleHealingForChallenge() end
 	return
 end
 

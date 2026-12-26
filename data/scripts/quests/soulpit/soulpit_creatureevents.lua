@@ -25,7 +25,7 @@ function enrage.onHealthChange(creature, attacker, primaryDamage, primaryType, s
 	end
 
 	-- Only reduce damage for monsters inside the zone
-	local spectators = Game.getSpectators(SoulPit.zoneArea.fromPos, SoulPit.zoneArea.toPos, false, false)
+	local spectators = SoulPit.getArenaCreatures(false)
 	local isInArena = false
 	if spectators then
 		for _, spec in ipairs(spectators) do
