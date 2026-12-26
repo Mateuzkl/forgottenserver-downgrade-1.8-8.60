@@ -405,6 +405,10 @@ public:
 
 	bool internalStartTrade(Player* player, Player* tradePartner, Item* tradeItem);
 	void internalCloseTrade(Player* player, bool sendCancel = true);
+	// Call right before changing what a buyer can see of an item (attributes, tier, imbuements...).
+	// Closes the pending trade that offers the item or a container holding it. Returns false when the
+	// item was removed while the trade was being cancelled: the caller must not touch it anymore.
+	[[nodiscard]] bool closeTradeOfChangedItem(Item* item);
 	bool playerBroadcastMessage(Player* player, std::string_view text) const;
 	void broadcastMessage(std::string_view text, MessageClasses type) const;
 
@@ -744,6 +748,7 @@ public:
 private:
 	friend struct LootHighlightTestAccess;
 	friend struct PartyLifetimeTestAccess;
+	friend struct TradeIntegrityTestAccess;
 	friend struct CombatReentryTestAccess;
 	friend struct CreatureUserdataCacheTestAccess;
 
