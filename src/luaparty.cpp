@@ -216,6 +216,13 @@ int luaPartyGetInviteeCount(lua_State* L)
 	return 1;
 }
 
+int luaPartyHasTeamInvite(lua_State* L)
+{
+	const auto party = getLuaParty(L, 1);
+	pushBoolean(L, party && party->hasTeamInvite(getInteger<uint32_t>(L, 2)));
+	return 1;
+}
+
 int luaPartyAddInvite(lua_State* L)
 {
 	// party:addInvite(player)
@@ -348,6 +355,7 @@ void LuaScriptInterface::registerParty()
 	registerMethod("Party", "getInviteeCount", luaPartyGetInviteeCount);
 
 	registerMethod("Party", "addInvite", luaPartyAddInvite);
+	registerMethod("Party", "hasTeamInvite", luaPartyHasTeamInvite);
 	registerMethod("Party", "removeInvite", luaPartyRemoveInvite);
 
 	registerMethod("Party", "addMember", luaPartyAddMember);

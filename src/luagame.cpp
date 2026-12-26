@@ -123,6 +123,17 @@ int luaGameGetSpectators(lua_State* L)
 	return 1;
 }
 
+int luaGameGetPlayerByGUID(lua_State* L)
+{
+	if (auto player = g_game.getPlayerByGUID(getInteger<uint32_t>(L, 1))) {
+		pushUserdata<Player>(L, player.get());
+		setCreatureMetatable(L, -1, player.get());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
 int luaGameGetPlayers(lua_State* L)
 {
 	// Game.getPlayers()
@@ -2115,6 +2126,7 @@ void LuaScriptInterface::registerGame()
 
 	registerMethod("Game", "getSpectators", luaGameGetSpectators);
 	registerMethod("Game", "getPlayers", luaGameGetPlayers);
+	registerMethod("Game", "getPlayerByGUID", luaGameGetPlayerByGUID);
 	registerMethod("Game", "getSpawnRate", luaGameGetSpawnRate);
 	registerMethod("Game", "getNpcs", luaGameGetNpcs);
 	registerMethod("Game", "getMonsters", luaGameGetMonsters);
