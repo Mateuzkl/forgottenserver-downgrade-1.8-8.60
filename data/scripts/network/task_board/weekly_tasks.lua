@@ -130,8 +130,10 @@ local function recalculateRewards(data)
 		(completedKills * (HTP_PER_KILL[data.difficulty] or HTP_PER_KILL[DIFFICULTY_BEGINNER])) +
 		(completedDeliveries * HTP_PER_DELIVERY)
 
-	data.rewardHTP = basePoints * getRewardMultiplier(totalCompleted)
-	data.rewardSoulseals = totalCompleted * SOULSEALS_PER_TASK
+	data.rewardHTP = TaskBoard.scaleReward(
+		basePoints * getRewardMultiplier(totalCompleted), configKeys.RATE_WEEKLY_TASK_POINTS)
+	data.rewardSoulseals = TaskBoard.scaleReward(
+		totalCompleted * SOULSEALS_PER_TASK, configKeys.RATE_WEEKLY_TASK_SOULSEALS)
 	data.needsReward = totalCompleted > 0
 end
 
@@ -171,6 +173,8 @@ function WeeklyTasks.invalidateCache(playerGuid)
 	invalidateCache(playerGuid)
 end
 
+-- Old rows had the experience of all tasks together. A rate can give the same number for one task,
+-- so the tasks saved by recalculateTaskExperience are marked.
 local function normalizeLegacyTaskExperience(data)
 	local difficulty = data.difficulty or DIFFICULTY_BEGINNER
 	local killExpBase = (HTP_PER_KILL[difficulty] or HTP_PER_KILL[DIFFICULTY_BEGINNER]) * 10
@@ -179,11 +183,11 @@ local function normalizeLegacyTaskExperience(data)
 	local normalDeliveryExp = DELIVERY_TASKS_NORMAL * DELIVERY_EXP_BASE
 	local expansionDeliveryExp = DELIVERY_TASKS_EXPANSION * DELIVERY_EXP_BASE
 
-	if #data.killTasks > 0
+	if #data.killTasks > 0 and not data.killTasks[1].expPerTask
 		and (data.killTaskRewardExp == normalKillExp or data.killTaskRewardExp == expansionKillExp) then
 		data.killTaskRewardExp = math.floor(data.killTaskRewardExp / #data.killTasks)
 	end
-	if #data.deliveryTasks > 0
+	if #data.deliveryTasks > 0 and not data.deliveryTasks[1].expPerTask
 		and (data.deliveryTaskRewardExp == normalDeliveryExp or data.deliveryTaskRewardExp == expansionDeliveryExp) then
 		data.deliveryTaskRewardExp = math.floor(data.deliveryTaskRewardExp / #data.deliveryTasks)
 	end
@@ -338,8 +342,8 @@ function WeeklyTasks.distributeRewards(player)
 	local playerGuid = getPlayerGuid(player)
 	local data = loadWeeklyData(playerGuid)
 	syncSoulsealBalance(player, data)
-	recalculateRewards(data)
 
+	-- Pay the saved total. Calculating it again would apply a rate changed after the week.
 	if not data.needsReward then return false end
 	if data.rewardHTP <= 0 and data.rewardSoulseals <= 0 then
 		data.needsReward = false
@@ -483,8 +487,16 @@ local function recalculateTaskExperience(data, killBudgetCount, deliveryBudgetCo
 	local totalKillExp = killBudgetCount * ((HTP_PER_KILL[difficulty] or HTP_PER_KILL[DIFFICULTY_BEGINNER]) * 10)
 	local totalDeliveryExp = deliveryBudgetCount * DELIVERY_EXP_BASE
 
-	data.killTaskRewardExp = killTaskCount > 0 and math.floor(totalKillExp / killTaskCount) or 0
-	data.deliveryTaskRewardExp = deliveryTaskCount > 0 and math.floor(totalDeliveryExp / deliveryTaskCount) or 0
+	data.killTaskRewardExp = killTaskCount > 0 and TaskBoard.scaleReward(
+		math.floor(totalKillExp / killTaskCount), configKeys.RATE_WEEKLY_KILL_TASK_EXPERIENCE) or 0
+	data.deliveryTaskRewardExp = deliveryTaskCount > 0 and TaskBoard.scaleReward(
+		math.floor(totalDeliveryExp / deliveryTaskCount), configKeys.RATE_WEEKLY_DELIVERY_TASK_EXPERIENCE) or 0
+
+	for _, tasks in ipairs({ data.killTasks, data.deliveryTasks }) do
+		for _, task in ipairs(tasks) do
+			task.expPerTask = 1
+		end
+	end
 end
 
 function WeeklyTasks.generateTasks(player)

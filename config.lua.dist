@@ -255,6 +255,25 @@ bountyTasksEnabled = false
 -- Requires taskHuntingSystemEnabled.
 weeklyTasksEnabled = false
 
+-- Task reward rates. 1.0 is the normal reward, 1.5 gives 50% more and 0 turns off only that reward.
+-- rateExp and the experience stages do not change these rewards, and these rates do not change the
+-- experience of the monsters.
+-- /reload config is enough, except for rateHuntingTaskPoints, which needs a restart.
+-- A task that a player already has keeps the reward it was created with.
+-- Hunting Tasks (Prey window): Hunting Task Points.
+rateHuntingTaskPoints = 1.0
+-- Bounty Tasks: experience and Bounty Points. The window shows at most 65535, and the exact value
+-- goes to the Server Log.
+rateBountyTaskExperience = 1.0
+rateBountyTaskPoints = 1.0
+-- Weekly Tasks: experience of each kill task and of each delivery task.
+rateWeeklyKillTaskExperience = 1.0
+rateWeeklyDeliveryTaskExperience = 1.0
+-- Weekly Tasks: Hunting Task Points and Soulseals paid when the week closes. The total follows
+-- the rate of the last completed task. See docs/task-reward-rates.pt-BR.md.
+rateWeeklyTaskPoints = 1.0
+rateWeeklyTaskSoulseals = 1.0
+
 -- Enable Soulpit arena / soul core system.
 soulpitSystemEnabled = false
 

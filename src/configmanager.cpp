@@ -14,6 +14,7 @@
 #include "pugicast.h"
 #include "tools.h"
 
+#include <cmath>
 #include <fmt/format.h>
 #include <fstream>
 #include <charconv>
@@ -192,6 +193,22 @@ float getGlobalFloat(lua_State* L, const char* identifier, const float defaultVa
 	float val = static_cast<float>(lua_tonumber(L, -1));
 	lua_pop(L, 1);
 	return val;
+}
+
+// A missing or invalid rate keeps the normal reward. Zero turns the reward off.
+float getGlobalRewardRate(lua_State* L, const char* identifier)
+{
+	lua_getglobal(L, identifier);
+	const bool missing = lua_isnil(L, -1);
+	const float rate = lua_isnumber(L, -1) ? static_cast<float>(lua_tonumber(L, -1)) : -1.0f;
+	lua_pop(L, 1);
+	if (std::isfinite(rate) && rate >= 0.0f) {
+		return rate;
+	}
+	if (!missing) {
+		LOG_WARN(fmt::format("[Warning - ConfigManager::load] {} must be a number from 0 up. Using 1.0.", identifier));
+	}
+	return 1.0f;
 }
 
 ExperienceStages loadLuaStages(lua_State* L)
@@ -705,6 +722,13 @@ bool ConfigManager::load()
 	floats[BOOSTED_SPAWN_MULTIPLIER] = getGlobalFloat(L, "boostedSpawnMultiplier", 0.5f);
 	floats[WEAPON_PROFICIENCY_EXPERIENCE_GAIN_MULTIPLIER] =
 	    getGlobalFloat(L, "weaponProficiencyExperienceGainMultiplier", 0.01f);
+	floats[RATE_HUNTING_TASK_POINTS] = getGlobalRewardRate(L, "rateHuntingTaskPoints");
+	floats[RATE_BOUNTY_TASK_EXPERIENCE] = getGlobalRewardRate(L, "rateBountyTaskExperience");
+	floats[RATE_BOUNTY_TASK_POINTS] = getGlobalRewardRate(L, "rateBountyTaskPoints");
+	floats[RATE_WEEKLY_KILL_TASK_EXPERIENCE] = getGlobalRewardRate(L, "rateWeeklyKillTaskExperience");
+	floats[RATE_WEEKLY_DELIVERY_TASK_EXPERIENCE] = getGlobalRewardRate(L, "rateWeeklyDeliveryTaskExperience");
+	floats[RATE_WEEKLY_TASK_POINTS] = getGlobalRewardRate(L, "rateWeeklyTaskPoints");
+	floats[RATE_WEEKLY_TASK_SOULSEALS] = getGlobalRewardRate(L, "rateWeeklyTaskSoulseals");
 	integers[Integer::BOOSTED_BOSS_LOOT_BONUS] = getGlobalInteger(L, "boostedBossLootBonus", 250);
 	integers[Integer::BOOSTED_BOSS_KILL_BONUS] = getGlobalInteger(L, "boostedBossKillBonus", 3);
 

@@ -4144,6 +4144,13 @@ void LuaScriptInterface::registerFunctions()
 	registerEnumIn("configKeys", ConfigManager::AUTOLOOT_GOLD_POUCH);
 	registerEnumIn("configKeys", ConfigManager::BOOSTED_EXP_MULTIPLIER);
 	registerEnumIn("configKeys", ConfigManager::BOOSTED_LOOT_MULTIPLIER);
+	registerEnumIn("configKeys", ConfigManager::RATE_HUNTING_TASK_POINTS);
+	registerEnumIn("configKeys", ConfigManager::RATE_BOUNTY_TASK_EXPERIENCE);
+	registerEnumIn("configKeys", ConfigManager::RATE_BOUNTY_TASK_POINTS);
+	registerEnumIn("configKeys", ConfigManager::RATE_WEEKLY_KILL_TASK_EXPERIENCE);
+	registerEnumIn("configKeys", ConfigManager::RATE_WEEKLY_DELIVERY_TASK_EXPERIENCE);
+	registerEnumIn("configKeys", ConfigManager::RATE_WEEKLY_TASK_POINTS);
+	registerEnumIn("configKeys", ConfigManager::RATE_WEEKLY_TASK_SOULSEALS);
 	registerEnumIn("configKeys", ConfigManager::BOOSTED_SPAWN_MULTIPLIER);
 	registerEnumIn("configKeys", ConfigManager::WEAPON_PROFICIENCY_EXPERIENCE_GAIN_MULTIPLIER);
 	registerEnumIn("configKeys", ConfigManager::BOOSTED_BOSS_LOOT_BONUS);

@@ -30,6 +30,25 @@ local function clamp(value, maxValue)
     return math.min(value, maxValue)
 end
 
+-- Columns and packets of the rewards hold 32 bits.
+local MAX_REWARD = 0xFFFFFFFF
+local MAX_WINDOW_REWARD = 0xFFFF
+
+-- The base reward already has grade, difficulty and natural bonuses. Call it once per reward.
+function TaskBoard.scaleReward(base, rateKey)
+    -- The config keeps a float, so 0.7 arrives as 0.69999999. Seven digits give 0.7 back.
+    local rate = tonumber(string.format("%.7g", configManager.getFloat(rateKey))) or 1
+    return math.floor(math.min(base * rate + 0.000001, MAX_REWARD))
+end
+
+-- Some windows have 16 bits for a reward. The exact value goes to the Server Log.
+function TaskBoard.sendRewardAboveWindow(player, task, amount, unit)
+    if amount > MAX_WINDOW_REWARD then
+        player:sendTextMessage(MESSAGE_STATUS_DEFAULT, string.format(
+            "%s: the reward is %d %s. The window shows at most %d.", task, amount, unit, MAX_WINDOW_REWARD))
+    end
+end
+
 function TaskBoard.getResourceBalance(player, resourceType)
     if not player then
         return 0
