@@ -247,6 +247,11 @@ int luaItemSetActionId(lua_State* L)
 	uint16_t actionId = getInteger<uint16_t>(L, 2);
 	Item* item = getItemUserdata<Item>(L, 1);
 	if (item) {
+		// Item::setActionId raises lower values to 100.
+		if (item->getActionId() != std::max<uint16_t>(100, actionId) && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
 		item->setActionId(actionId);
 		pushBoolean(L, true);
 	} else {
@@ -547,7 +552,16 @@ int luaItemSetAttribute(lua_State* L)
 			}
 			case ITEM_ATTRIBUTE_DECAYSTATE: {
 				ItemDecayState_t decayState = getNumber<ItemDecayState_t>(L, 3);
-				if (decayState == DECAYING_FALSE || decayState == DECAYING_STOPPING) {
+				const bool stop = decayState == DECAYING_FALSE || decayState == DECAYING_STOPPING;
+				const auto current = item->getDecaying();
+				// startDecay stops an item that is stopping or can no longer decay.
+				const bool starts = current == DECAYING_STOPPING || item->canDecay() != (current == DECAYING_TRUE);
+				const bool changes = stop ? current != DECAYING_FALSE : starts;
+				if (changes && !g_game.closeTradeOfChangedItem(item)) {
+					pushBoolean(L, false);
+					return 1;
+				}
+				if (stop) {
 					g_game.stopDecay(item);
 				} else {
 					g_game.startDecay(item);
@@ -556,8 +570,14 @@ int luaItemSetAttribute(lua_State* L)
 				return 1;
 			}
 			case ITEM_ATTRIBUTE_DURATION: {
+				const int32_t duration = getInteger<int32_t>(L, 3);
+				if ((item->getDuration() != duration || item->getDecaying() == DECAYING_FALSE) &&
+				    !g_game.closeTradeOfChangedItem(item)) {
+					pushBoolean(L, false);
+					return 1;
+				}
 				item->setDecaying(DECAYING_PENDING);
-				item->setDuration(getInteger<int32_t>(L, 3));
+				item->setDuration(duration);
 				g_game.startDecay(item);
 				refreshClientItemState(item, attribute);
 				pushBoolean(L, true);
@@ -571,11 +591,28 @@ int luaItemSetAttribute(lua_State* L)
 			default: break;
 		}
 
-		item->setIntAttr(attribute, getInteger<int64_t>(L, 3));
+		int64_t value = getInteger<int64_t>(L, 3);
+		if (attribute == ITEM_ATTRIBUTE_ATTACK_SPEED) {
+			value = std::max<int64_t>(100, value); // as ItemAttributes::setIntAttr does
+		}
+		// An unknown name ends up here as ITEM_ATTRIBUTE_NONE and changes nothing.
+		if (attribute != ITEM_ATTRIBUTE_NONE &&
+		    (!item->hasAttribute(attribute) || item->getIntAttr(attribute) != value) &&
+		    !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		item->setIntAttr(attribute, value);
 		refreshClientItemState(item, attribute);
 		pushBoolean(L, true);
 	} else if (ItemAttributes::isStrAttrType(attribute)) {
-		item->setStrAttr(attribute, getString(L, 3));
+		const std::string value = getString(L, 3);
+		// An empty string leaves the attribute as it is, see ItemAttributes::setStrAttr.
+		if (!value.empty() && item->getStrAttr(attribute) != value && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		item->setStrAttr(attribute, value);
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -605,6 +642,10 @@ int luaItemRemoveAttribute(lua_State* L)
 	if (ret) {
 		ret = (attribute != ITEM_ATTRIBUTE_DURATION_TIMESTAMP);
 		if (ret) {
+			if (item->hasAttribute(attribute) && !g_game.closeTradeOfChangedItem(item)) {
+				pushBoolean(L, false);
+				return 1;
+			}
 			if (attribute == ITEM_ATTRIBUTE_DURATION || attribute == ITEM_ATTRIBUTE_DECAYSTATE) {
 				g_game.stopDecay(item);
 			}
@@ -695,6 +736,11 @@ int luaItemSetCustomAttribute(lua_State* L)
 		return 1;
 	}
 
+	const auto* current = std::as_const(*item).getCustomAttribute(key);
+	if ((!current || current->value != val.value) && !g_game.closeTradeOfChangedItem(item)) {
+		pushBoolean(L, false);
+		return 1;
+	}
 	item->setCustomAttribute(key, val);
 	pushBoolean(L, true);
 	return 1;
@@ -723,6 +769,21 @@ int luaItemSerializeAttributes(lua_State* L)
 	return 1;
 }
 
+// serializeAttr leaves out the unique id and the reflect and boost values, which unserializeAttr can change.
+std::string getAttributesSnapshot(const Item& item)
+{
+	PropWriteStream stream;
+	item.serializeAttr(stream);
+	std::string snapshot{stream.getStream()};
+	snapshot += fmt::format(";{:d}", item.getUniqueId());
+	for (size_t i = 0; i < COMBAT_COUNT; ++i) {
+		const auto combatType = indexToCombatType(i);
+		const auto reflect = item.getReflect(combatType, false);
+		snapshot += fmt::format(";{:d},{:d},{:d}", reflect.percent, reflect.chance, item.getBoostPercent(combatType, false));
+	}
+	return snapshot;
+}
+
 /**
  * @brief Unserializes serialized item attributes from a Lua string into the item.
  *
@@ -744,7 +805,14 @@ int luaItemUnserializeAttributes(lua_State* L)
 	const char* attributes = luaL_checklstring(L, 2, &attributesSize);
 	PropStream stream;
 	stream.init(attributes, attributesSize);
-	pushBoolean(L, item->unserializeAttr(stream));
+	// Only the result tells whether the data was new. Malformed data may still have changed a part.
+	const auto before = getAttributesSnapshot(*item);
+	const bool read = item->unserializeAttr(stream);
+	if (before != getAttributesSnapshot(*item) && !g_game.closeTradeOfChangedItem(item)) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	pushBoolean(L, read);
 	return 1;
 }
 
@@ -767,9 +835,19 @@ int luaItemRemoveCustomAttribute(lua_State* L)
 	}
 
 	if (isInteger(L, 2)) {
-		pushBoolean(L, item->removeCustomAttribute(getInteger<int64_t>(L, 2)));
+		const int64_t key = getInteger<int64_t>(L, 2);
+		if (std::as_const(*item).getCustomAttribute(key) && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		pushBoolean(L, item->removeCustomAttribute(key));
 	} else if (isString(L, 2)) {
-		pushBoolean(L, item->removeCustomAttribute(getStringView(L, 2)));
+		const std::string key = getString(L, 2);
+		if (std::as_const(*item).getCustomAttribute(key) && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		pushBoolean(L, item->removeCustomAttribute(key));
 	} else {
 		lua_pushnil(L);
 	}
@@ -969,7 +1047,12 @@ int luaItemSetStoreItem(lua_State* L)
 		return 1;
 	}
 
-	item->setStoreItem(getBoolean(L, 2, false));
+	const bool storeItem = getBoolean(L, 2, false);
+	if (item->isStoreItem() != storeItem && !g_game.closeTradeOfChangedItem(item)) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	item->setStoreItem(storeItem);
 	pushBoolean(L, true);
 	return 1;
 }
@@ -995,7 +1078,14 @@ int luaItemSetReflect(lua_State* L)
 		return 1;
 	}
 
-	item->setReflect(getInteger<CombatType_t>(L, 2), getReflect(L, 3));
+	const CombatType_t combatType = getInteger<CombatType_t>(L, 2);
+	const Reflect reflect = getReflect(L, 3);
+	const Reflect current = std::as_const(*item).getReflect(combatType, false);
+	if ((current.percent != reflect.percent || current.chance != reflect.chance) && !g_game.closeTradeOfChangedItem(item)) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	item->setReflect(combatType, reflect);
 	pushBoolean(L, true);
 	return 1;
 }
@@ -1021,7 +1111,13 @@ int luaItemSetBoostPercent(lua_State* L)
 		return 1;
 	}
 
-	item->setBoostPercent(getInteger<CombatType_t>(L, 2), getInteger<uint16_t>(L, 3));
+	const CombatType_t combatType = getInteger<CombatType_t>(L, 2);
+	const uint16_t percent = getInteger<uint16_t>(L, 3);
+	if (item->getBoostPercent(combatType, false) != percent && !g_game.closeTradeOfChangedItem(item)) {
+		pushBoolean(L, false);
+		return 1;
+	}
+	item->setBoostPercent(combatType, percent);
 	pushBoolean(L, true);
 	return 1;
 }
@@ -1166,7 +1262,12 @@ int LuaScriptInterface::luaItemSetTier(lua_State *L)
 			return 1;
 		}
 
-		item->setTier(static_cast<uint8_t>(std::clamp<int32_t>(getInteger<int32_t>(L, 2), 0, 10)));
+		const auto tier = static_cast<uint8_t>(std::clamp<int32_t>(getInteger<int32_t>(L, 2), 0, 10));
+		if (item->getTier() != tier && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		item->setTier(tier);
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -1196,7 +1297,12 @@ int LuaScriptInterface::luaItemSetClassification(lua_State *L)
 			return 1;
 		}
 
-		item->setClassification(getInteger<uint8_t>(L, 2));
+		const uint8_t classification = getInteger<uint8_t>(L, 2);
+		if (item->getClassification() != classification && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		item->setClassification(classification);
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);

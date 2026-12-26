@@ -4,9 +4,12 @@
 #include "otpch.h"
 
 #include "configmanager.h"
+#include "game.h"
 #include "imbuement.h"
 #include "item.h"
 #include "luascript.h"
+
+extern Game g_game;
 
 namespace {
 using namespace Lua;
@@ -60,7 +63,13 @@ int LuaScriptInterface::luaItemAddImbuementSlots(lua_State* L)
 			return 1;
 		}
 
-		pushBoolean(L, item->addImbuementSlots(getNumber<uint32_t>(L, 2)));
+		const auto amount = static_cast<uint16_t>(getNumber<uint32_t>(L, 2));
+		const bool added = item->addImbuementSlots(amount);
+		if (added && amount != 0 && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		pushBoolean(L, added);
 	} else {
 		lua_pushnil(L);
 	}
@@ -77,7 +86,16 @@ int LuaScriptInterface::luaItemRemoveImbuementSlots(lua_State* L)
 			return 1;
 		}
 
-		pushBoolean(L, item->removeImbuementSlots(getNumber<uint32_t>(L, 2), getBoolean(L, 3, false)));
+		const auto amount = static_cast<uint16_t>(getNumber<uint32_t>(L, 2));
+		const bool destroy = getBoolean(L, 3, false);
+		const uint16_t slots = item->getImbuementSlots();
+		const bool removes = amount != 0 && amount <= slots &&
+		                     (destroy || item->getImbuements().size() <= static_cast<size_t>(slots - amount));
+		if (removes && !g_game.closeTradeOfChangedItem(item)) {
+			pushBoolean(L, false);
+			return 1;
+		}
+		pushBoolean(L, item->removeImbuementSlots(amount, destroy));
 	} else {
 		lua_pushnil(L);
 	}
@@ -137,7 +155,12 @@ int LuaScriptInterface::luaItemAddImbuement(lua_State* L)
 
 		const auto& imbue = getSharedPtr<Imbuement>(L, 2);
 		if (imbue) {
-			pushBoolean(L, item->addImbuement(imbue, true));
+			// A full item or its onImbue script may refuse it.
+			const bool added = item->addImbuement(imbue, true);
+			if (added) {
+				(void)g_game.closeTradeOfChangedItem(item);
+			}
+			pushBoolean(L, added);
 		}
 	} else {
 		lua_pushnil(L);
@@ -157,6 +180,10 @@ int LuaScriptInterface::luaItemRemoveImbuement(lua_State* L)
 
 		const auto& imbue = getSharedPtr<Imbuement>(L, 2);
 		if (imbue) {
+			if (item->hasImbuement(imbue) && !g_game.closeTradeOfChangedItem(item)) {
+				pushBoolean(L, false);
+				return 1;
+			}
 			pushBoolean(L, item->removeImbuement(imbue, false));
 		}
 	} else {

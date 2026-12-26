@@ -1948,6 +1948,9 @@ bool Item::decayImbuements(bool /*infight*/) {
 			expired.push_back(imbue);
 		}
 	}
+	if (!expired.empty() && !g_game.closeTradeOfChangedItem(this)) {
+		return false;
+	}
 	for (auto& imbue : expired) {
 		removeImbuement(imbue, true);
 		decayed = true;
