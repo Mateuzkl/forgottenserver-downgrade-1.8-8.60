@@ -35,6 +35,7 @@
 #include "luascript.h"
 #include "lua.hpp"
 #include "thread_pool.h"
+#include "unjustifiedkills.h"
 #include "zoneweather.h"
 #include "zones.h"
 
@@ -553,6 +554,15 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 	if (const auto guildCountResult = Database::getInstance().storeQuery(
 	        "SELECT COUNT(*) AS `count` FROM `guilds`")) {
 		runtimeState.guildCount = guildCountResult->getNumber<uint64_t>("count");
+	}
+
+	if (!g_unjustifiedKills.load()) {
+		if (UnjustifiedKills::usesPeriods()) {
+			// Without them every killer would start again from zero.
+			startupErrorMessage("Could not read the player_unjustified_kills table.");
+			return false;
+		}
+		LOG_ERROR("[UnjustifiedKills] Could not read the player_unjustified_kills table, kills are not recorded.");
 	}
 
 	// Recover any pending async saves from a previous crash

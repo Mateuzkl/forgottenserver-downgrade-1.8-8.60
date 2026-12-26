@@ -21,6 +21,7 @@
 #include "scriptmanager.h"
 #include "spells.h"
 #include "tile.h"
+#include "unjustifiedkills.h"
 #include "vocation.h"
 #include "familiar.h"
 #include "weapons.h"
@@ -473,6 +474,61 @@ int luaPlayerGetSkullTime(lua_State* L)
 	const Player* player = getUserdata<const Player>(L, 1);
 	if (player) {
 		lua_pushinteger(L, player->getSkullTicks());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetUnjustifiedKills(lua_State* L)
+{
+	// player:getUnjustifiedKills()
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+
+	const auto kills = g_unjustifiedKills.getCounts(player->getGUID());
+	lua_createtable(L, 0, 3);
+	setField(L, "day", kills.day);
+	setField(L, "week", kills.week);
+	setField(L, "month", kills.month);
+	return 1;
+}
+
+int luaPlayerGetRevengeTargets(lua_State* L)
+{
+	// player:getRevengeTargets()
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+
+	lua_newtable(L);
+	if (!UnjustifiedKills::usesPeriods()) {
+		return 1;
+	}
+
+	int index = 0;
+	for (const auto& revenge : g_unjustifiedKills.getRevenges(player->getGUID())) {
+		lua_createtable(L, 0, 3);
+		setField(L, "guid", revenge.killerGuid);
+		setField(L, "name", g_unjustifiedKills.getKillerName(revenge.killerGuid));
+		setField(L, "timeLeft", revenge.until - g_unjustifiedKills.now());
+		lua_rawseti(L, -2, ++index);
+	}
+	return 1;
+}
+
+int luaPlayerSendUnjustifiedPoints(lua_State* L)
+{
+	// player:sendUnjustifiedPoints()
+	Player* player = getUserdata<Player>(L, 1);
+	if (player) {
+		player->sendUnjustifiedPoints();
+		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
 	}
@@ -5279,6 +5335,9 @@ void LuaScriptInterface::registerPlayer()
 
 	registerMethod("Player", "getSkullTime", luaPlayerGetSkullTime);
 	registerMethod("Player", "setSkullTime", luaPlayerSetSkullTime);
+	registerMethod("Player", "getUnjustifiedKills", luaPlayerGetUnjustifiedKills);
+	registerMethod("Player", "getRevengeTargets", luaPlayerGetRevengeTargets);
+	registerMethod("Player", "sendUnjustifiedPoints", luaPlayerSendUnjustifiedPoints);
 	registerMethod("Player", "getDeathPenalty", luaPlayerGetDeathPenalty);
 	registerMethod("Player", "getDropBonus", luaPlayerGetDropBonus);
 	registerMethod("Player", "setTemporaryDeathLossReduction", luaPlayerSetTemporaryDeathLossReduction);

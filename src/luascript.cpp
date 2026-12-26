@@ -3572,6 +3572,7 @@ void LuaScriptInterface::registerFunctions()
 	registerEnum(SKULL_WHITE);
 	registerEnum(SKULL_RED);
 	registerEnum(SKULL_BLACK);
+	registerEnum(SKULL_ORANGE);
 
 	registerEnum(FORGE_DUST_STORAGE);
 	registerEnum(FORGE_DUST_LIMIT_STORAGE);
@@ -4104,6 +4105,16 @@ void LuaScriptInterface::registerFunctions()
 	registerEnumIn("configKeys", ConfigManager::DEATH_LOSE_PERCENT);
 	registerEnumIn("configKeys", ConfigManager::STATUSQUERY_TIMEOUT);
 	registerEnumIn("configKeys", ConfigManager::FRAG_TIME);
+	registerEnumIn("configKeys", ConfigManager::UNJUSTIFIED_KILLS_BY_PERIOD);
+	registerEnumIn("configKeys", ConfigManager::RED_SKULL_DAY_KILLS);
+	registerEnumIn("configKeys", ConfigManager::RED_SKULL_WEEK_KILLS);
+	registerEnumIn("configKeys", ConfigManager::RED_SKULL_MONTH_KILLS);
+	registerEnumIn("configKeys", ConfigManager::RED_SKULL_DURATION);
+	registerEnumIn("configKeys", ConfigManager::BLACK_SKULL_DAY_KILLS);
+	registerEnumIn("configKeys", ConfigManager::BLACK_SKULL_WEEK_KILLS);
+	registerEnumIn("configKeys", ConfigManager::BLACK_SKULL_MONTH_KILLS);
+	registerEnumIn("configKeys", ConfigManager::BLACK_SKULL_DURATION);
+	registerEnumIn("configKeys", ConfigManager::REVENGE_TIME);
 	registerEnumIn("configKeys", ConfigManager::WHITE_SKULL_TIME);
 	registerEnumIn("configKeys", ConfigManager::GAME_PORT);
 	registerEnumIn("configKeys", ConfigManager::LOGIN_PORT);

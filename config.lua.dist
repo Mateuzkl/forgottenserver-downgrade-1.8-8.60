@@ -48,6 +48,23 @@ whiteSkullTime = 15 * 60
 stairJumpExhaustion = 2000
 experienceByKillingPlayers = false
 pzLockSkullAttacker = false
+
+-- Unjustified kills by day, week and month
+-- false: red and black skulls follow killsToRedSkull, killsToBlackSkull and timeToDecreaseFrags above.
+-- true: they follow the limits below, counted over the last 24 hours, 7 days and 30 days. Reaching any of them is
+-- enough, 0 disables one. The skull lasts for its duration after the last unjustified kill, also while the player is
+-- offline or in a protection zone. The victim can take revenge once per unjustified kill, until revengeTime passes.
+-- Times are in seconds. A restart is required. See docs/unjustified-kills.md
+unjustifiedKillsByPeriod = false
+redSkullDayKills = 3
+redSkullWeekKills = 5
+redSkullMonthKills = 10
+redSkullDuration = 30 * 24 * 60 * 60
+blackSkullDayKills = 6
+blackSkullWeekKills = 10
+blackSkullMonthKills = 20
+blackSkullDuration = 45 * 24 * 60 * 60
+revengeTime = 7 * 24 * 60 * 60
 allowAutoAttackWithoutExhaustion = true
 -- Directional melee swing marks for AstraClient and OTC-Fonticak (opcode 0x93).
 -- When false, OTC clients receive no melee swing visuals. Classic clients are unaffected.

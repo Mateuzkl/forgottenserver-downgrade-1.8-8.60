@@ -139,6 +139,7 @@ set(tfs_SRC
 	${CMAKE_CURRENT_LIST_DIR}/tile.cpp
 	${CMAKE_CURRENT_LIST_DIR}/tools.cpp
 	${CMAKE_CURRENT_LIST_DIR}/trashholder.cpp
+	${CMAKE_CURRENT_LIST_DIR}/unjustifiedkills.cpp
 	${CMAKE_CURRENT_LIST_DIR}/vocation.cpp
 	${CMAKE_CURRENT_LIST_DIR}/weapon_proficiency.cpp
 	${CMAKE_CURRENT_LIST_DIR}/weapons.cpp
@@ -269,6 +270,7 @@ set(tfs_HDR
 	${CMAKE_CURRENT_LIST_DIR}/tools.h
 	${CMAKE_CURRENT_LIST_DIR}/town.h
 	${CMAKE_CURRENT_LIST_DIR}/trashholder.h
+	${CMAKE_CURRENT_LIST_DIR}/unjustifiedkills.h
 	${CMAKE_CURRENT_LIST_DIR}/vocation.h
 	${CMAKE_CURRENT_LIST_DIR}/weapon_proficiency.h
 	${CMAKE_CURRENT_LIST_DIR}/weapons.h

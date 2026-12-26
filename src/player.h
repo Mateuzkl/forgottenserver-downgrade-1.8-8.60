@@ -1016,6 +1016,9 @@ public:
 
 	Skulls_t getSkull() const override;
 	Skulls_t getSkullClient(const Creature* creature) const override;
+	// The same without the orange skull, for the clients that do not have it.
+	Skulls_t getSkullWithoutRevenge(const Creature* creature) const;
+	bool canTakeRevenge(const Player* killer) const;
 	int64_t getSkullTicks() const { return skullTicks; }
 	void setSkullTicks(int64_t ticks) { skullTicks = ticks; }
 
@@ -1030,7 +1033,9 @@ public:
 	bool isInPvpSituation() const;
 	SquareColor_t getCreatureSquare(const Creature* creature) const;
 
-	void addUnjustifiedDead(const Player* attacked);
+	void addUnjustifiedDead(Player* attacked);
+	// Day, week and month of the unjustified kills, and the time left of the skull. Custom clients only.
+	void sendUnjustifiedPoints();
 	void sendCreatureSkull(const Creature* creature) const
 	{
 		if (client) {
@@ -1806,6 +1811,9 @@ private:
 
 	void gainExperience(uint64_t gainExp, const std::shared_ptr<Creature>& source);
 	void updateSkullAfterPzLockEnded();
+	void updateSkullByPeriods();
+	bool takeRevenge(const Player* killer);
+	void checkExpiredRevenges();
 
 	void updateInventoryWeight();
 	void reloadEquipmentStats();
@@ -1851,6 +1859,8 @@ private:
 
 	std::unordered_set<uint32_t> attackedSet;
 	std::unordered_set<uint32_t> attackedBySet;
+	// Players already judged for the current death of this one.
+	std::unordered_set<uint32_t> judgedKillers;
 	uint32_t pvpSquareRefreshTicks = 0;
 	std::unordered_set<uint32_t> VIPList;
 	std::unordered_set<uint32_t> modifiedStorageKeys;

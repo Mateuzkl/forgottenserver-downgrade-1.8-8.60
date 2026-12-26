@@ -324,6 +324,7 @@
     <ClCompile Include="..\src\tile.cpp" />
     <ClCompile Include="..\src\tools.cpp" />
     <ClCompile Include="..\src\trashholder.cpp" />
+    <ClCompile Include="..\src\unjustifiedkills.cpp" />
     <ClCompile Include="..\src\vocation.cpp" />
     <ClCompile Include="..\src\weapon_proficiency.cpp" />
     <ClCompile Include="..\src\weapons.cpp" />
@@ -446,6 +447,7 @@
     <ClInclude Include="..\src\tools.h" />
     <ClInclude Include="..\src\town.h" />
     <ClInclude Include="..\src\trashholder.h" />
+    <ClInclude Include="..\src\unjustifiedkills.h" />
     <ClInclude Include="..\src\vocation.h" />
     <ClInclude Include="..\src\weapon_proficiency.h" />
     <ClInclude Include="..\src\weapons.h" />

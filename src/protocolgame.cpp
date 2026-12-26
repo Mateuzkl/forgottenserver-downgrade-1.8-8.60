@@ -3567,7 +3567,7 @@ void ProtocolGame::sendCreatureSkull(const Creature* creature)
 	NetworkMessage msg;
 	msg.addByte(0x90);
 	msg.add<uint32_t>(creature->getID());
-	msg.addByte(player->getSkullClient(creature));
+	msg.addByte(isAstraClient ? player->getSkullClient(creature) : player->getSkullWithoutRevenge(creature));
 	writeToOutputBuffer(msg);
 }
 
@@ -7098,7 +7098,7 @@ void ProtocolGame::AddCreature(NetworkMessage& msg, const Creature* creature, bo
 		AddCreatureIcon(msg, creature);
 	}
 
-	msg.addByte(player->getSkullClient(creature));
+	msg.addByte(isAstraClient ? player->getSkullClient(creature) : player->getSkullWithoutRevenge(creature));
 	msg.addByte(player->getPartyShield(otherPlayer));
 
 	if (!known) {
