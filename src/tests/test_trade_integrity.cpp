@@ -110,6 +110,7 @@ struct Trader
 
 struct Fixture
 {
+	const bool itemsLoaded = (ensureItemsLoaded(), true); // before the items below
 	Events* previousEvents = g_events;
 	bool previousImbuements = ConfigManager::getBoolean(ConfigManager::IMBUEMENT_SYSTEM_ENABLED);
 	bool previousForge = ConfigManager::getBoolean(ConfigManager::FORGE_SYSTEM_ENABLED);
@@ -122,7 +123,6 @@ struct Fixture
 
 	Fixture()
 	{
-		ensureItemsLoaded();
 		CHECK(g_luaEnvironment.initState());
 		events = std::make_unique<Events>();
 		g_events = events.get();
