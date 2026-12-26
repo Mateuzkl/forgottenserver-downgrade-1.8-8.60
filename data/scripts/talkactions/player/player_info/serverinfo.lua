@@ -17,6 +17,9 @@ function talkaction.onSay(player, words, param)
 	desc[#desc + 1] = fmt("Fishing rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_FISHING)))
 	desc[#desc + 1] = fmt("Magic rate: %s", Game.getMagicLevelStage(player:getMagicLevel()))
 	desc[#desc + 1] = fmt("Loot rate: %s", configManager.getNumber(configKeys.RATE_LOOT))
+	if Game.getEventLootRolls() > 1 then
+		desc[#desc + 1] = fmt("Double Loot: %d rolls", Game.getEventLootRolls())
+	end
 
 	-- Player Rates
 	desc[#desc + 1] = fmt("XP rate base: %+d%%", player:getExperienceRate(ExperienceRateType.BASE) - 100)

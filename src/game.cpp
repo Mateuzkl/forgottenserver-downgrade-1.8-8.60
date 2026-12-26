@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "game.h"
+#include "event_schedule.h"
 #include "spell_effect_source.h"
 
 #include "actions.h"
@@ -924,9 +925,32 @@ uint32_t collectQuickLootTile(Game& game, Player* player, const Position& pos, u
 
 } // namespace
 
+static void updateEventSchedule()
+{
+	using namespace std::chrono;
+	static steady_clock::time_point reloadAt{};
+	if (steady_clock::now() >= reloadAt) {
+		reloadAt = steady_clock::now() + seconds{60};
+		pugi::xml_document doc;
+		if (!doc.load_file("data/XML/event_schedule.xml") || !EventSchedule::calendar.load(doc.child("schedule"))) {
+			LOG_WARN("Invalid data/XML/event_schedule.xml, keeping the last valid schedule");
+		}
+	}
+	const auto now = std::time(nullptr);
+	if (const auto* local = std::localtime(&now)) {
+		const auto rates = EventSchedule::calendar.ratesAt(EventSchedule::civilTime(*local));
+		if (rates != EventSchedule::active) {
+			EventSchedule::active = rates;
+			LOG_INFO("[Event Schedule] XP x{}, loot rolls x{}, skill and magic x{}", rates.xp, rates.loot, rates.skill);
+		}
+	}
+	g_scheduler.addEvent(createSchedulerTask(1000, updateEventSchedule));
+}
+
 void Game::start(const std::shared_ptr<ServiceManager>& manager)
 {
 	serviceManager = manager;
+	updateEventSchedule();
 	updateWorldTime();
 
 	// Initialize offline training window

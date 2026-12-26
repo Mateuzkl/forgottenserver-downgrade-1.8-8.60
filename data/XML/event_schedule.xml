@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Public announcements. Editing this file does not change game rates.
-     Use inclusive server dates (YYYY-MM-DD), one row per event, up to 96 rows.
+<!-- Server-local dates (YYYY-MM-DD), up to 96 events. The calendar displays both
+     boundary dates. Bonuses start at saveTime on start and stop at saveTime on end.
+     Identical dates and times mean one server day. Optional startTime and endTime
+     (HH:MM, 24-hour clock) override the defaults for short events.
+     Types: double_xp, double_loot, double_skill. Without a type, only the exact
+     names Double XP, Double Loot and Double Skill activate bonuses. Use
+     type="announcement" for a display-only entry. Matching bonuses never stack.
      Lower priority numbers appear first. Colors: green, orange, red, gold, blue.
-     The server checks for changes once per minute when the login panel requests data.
-     Example (remove the comment delimiters around the event to publish it):
+     Reloaded every minute. Invalid files keep the previous valid schedule.
+     Examples below are disabled. Set your dates before uncommenting.
 -->
-<schedule showBoosted="true">
-    <!-- <event start="2026-12-30" end="2027-01-02" name="New Year Hunt" description="Join the holiday hunt." color="gold" priority="10" /> -->
+<schedule showBoosted="true" saveTime="10:00">
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_xp" name="Double XP" description="Twice the hunting experience." color="green" priority="10" /> -->
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_loot" name="Double Loot" description="Two loot rolls for regular drops." color="gold" priority="20" /> -->
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_skill" name="Double Skill" description="Twice the skill and magic training." color="orange" priority="30" /> -->
 </schedule>

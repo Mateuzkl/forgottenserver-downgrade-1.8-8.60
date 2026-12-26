@@ -7,6 +7,7 @@
 #include "configmanager.h"
 #include "echo_raid.h"
 #include "events.h"
+#include "event_schedule.h"
 #include "game.h"
 #include "luascript.h"
 #include "monster.h"
@@ -357,11 +358,23 @@ int luaGameLoadMap(lua_State* L)
 	return 0;
 }
 
+int luaGameGetEventLootRolls(lua_State* L)
+{
+	lua_pushinteger(L, EventSchedule::active.loot);
+	return 1;
+}
+
+int luaGameGetEventSkillMultiplier(lua_State* L)
+{
+	lua_pushinteger(L, EventSchedule::active.skill);
+	return 1;
+}
+
 int luaGameGetExperienceStage(lua_State* L)
 {
 	// Game.getExperienceStage(level)
 	uint32_t level = getInteger<uint32_t>(L, 1);
-	lua_pushnumber(L, ConfigManager::getExperienceStage(level));
+	lua_pushnumber(L, ConfigManager::getExperienceStage(level) * EventSchedule::active.xp);
 	return 1;
 }
 
@@ -369,7 +382,7 @@ int luaGameGetSkillStage(lua_State* L)
 {
 	// Game.getSkillStage(level)
 	uint32_t level = getInteger<uint32_t>(L, 1);
-	lua_pushnumber(L, ConfigManager::getSkillStage(level));
+	lua_pushnumber(L, ConfigManager::getSkillStage(level) * EventSchedule::active.skill);
 	return 1;
 }
 
@@ -377,7 +390,7 @@ int luaGameGetMagicLevelStage(lua_State* L)
 {
 	// Game.getMagicLevelStage(level)
 	uint32_t level = getInteger<uint32_t>(L, 1);
-	lua_pushnumber(L, ConfigManager::getMagicLevelStage(level));
+	lua_pushnumber(L, ConfigManager::getMagicLevelStage(level) * EventSchedule::active.skill);
 	return 1;
 }
 
@@ -2138,6 +2151,8 @@ void LuaScriptInterface::registerGame()
 	registerMethod("Game", "getTilesInZone", luaGameGetTilesInZone);
 	registerMethod("Game", "loadMap", luaGameLoadMap);
 
+	registerMethod("Game", "getEventLootRolls", luaGameGetEventLootRolls);
+	registerMethod("Game", "getEventSkillMultiplier", luaGameGetEventSkillMultiplier);
 	registerMethod("Game", "getExperienceStage", luaGameGetExperienceStage);
 	registerMethod("Game", "getSkillStage", luaGameGetSkillStage);
 	registerMethod("Game", "getMagicLevelStage", luaGameGetMagicLevelStage);

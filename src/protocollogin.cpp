@@ -11,6 +11,7 @@
 #include "character_bazaar.h"
 #include "configmanager.h"
 #include "database.h"
+#include "event_schedule.h"
 #include "game.h"
 #include "iologindata.h"
 #include "monsters.h"
@@ -142,56 +143,23 @@ void addBoostedLoginEntry(const OutputMessage_ptr& output, const LoginBoostedEnt
 // different day just because a player connects from another time zone.
 void addEventSchedule(const OutputMessage_ptr& output)
 {
-	using namespace std::chrono;
-	static pugi::xml_document schedule;
-	static steady_clock::time_point reloadAt{};
-	if (steady_clock::now() >= reloadAt) {
-		reloadAt = steady_clock::now() + seconds{60};
-		pugi::xml_document next;
-		if (next.load_file("data/XML/event_schedule.xml") && next.child("schedule")) {
-			schedule = std::move(next);
-		} else {
-			LOG_WARN("Cannot load data/XML/event_schedule.xml, keeping previous schedule");
-		}
-	}
-
 	const auto now = std::time(nullptr);
-	const auto* time = std::localtime(&now);
-	if (!time) {
+	const auto* local = std::localtime(&now);
+	if (!local) {
 		return;
 	}
-	const auto local = *time;
-	const auto today = year{local.tm_year + 1900} / (local.tm_mon + 1) / local.tm_mday;
-	const auto civil = sys_days{today} + hours{local.tm_hour} + minutes{local.tm_min} + seconds{local.tm_sec};
+	const auto civil = EventSchedule::civilTime(*local);
 	output->addByte(0xA4);
 	output->add<uint32_t>(static_cast<uint32_t>(civil.time_since_epoch().count()));
-	auto root = schedule.child("schedule");
-	output->addByte(root.attribute("showBoosted").as_bool(true));
-	// 96 bounded rows fit in one login message, including the boosted entries.
-	size_t count = 0;
-	for (auto event : root.children("event")) {
-		if (count == 96) {
-			LOG_WARN("Event schedule exceeds 96 entries");
-			break;
-		}
-		const std::string_view name = event.attribute("name").value();
-		const std::string_view description = event.attribute("description").value();
-		const std::string_view start = event.attribute("start").value();
-		const std::string_view end = event.attribute("end").value();
-		const std::string_view color = event.attribute("color").as_string("green");
-		if (name.empty() || name.size() > 80 || description.size() > 320 || start.size() != 10 ||
-		    end.size() != 10 || end < start || color.size() > 12) {
-			LOG_WARN("Invalid event schedule entry: {}", name);
-			continue;
-		}
+	output->addByte(EventSchedule::calendar.showBoosted);
+	for (const auto& event : EventSchedule::calendar.entries) {
 		output->addByte(1);
-		output->addString(start);
-		output->addString(end);
-		output->addString(name);
-		output->addString(description);
-		output->addString(color);
-		output->addByte(std::min(255U, event.attribute("priority").as_uint(100)));
-		++count;
+		output->addString(event.start);
+		output->addString(event.end);
+		output->addString(event.name);
+		output->addString(event.description);
+		output->addString(event.color);
+		output->addByte(std::min(255U, event.priority));
 	}
 	output->addByte(0);
 }

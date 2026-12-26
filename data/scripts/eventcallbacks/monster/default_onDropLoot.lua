@@ -127,7 +127,9 @@ event.onDropLoot = function(self, corpse)
 			end
 		end
 
-		for roll = 1, rolls do
+		-- Repeat the base drops, including guaranteed items. Prey and bounty
+		-- still get their own independent bonus rolls below.
+		for roll = 1, rolls * Game.getEventLootRolls() do
 			for i = 1, #monsterLoot do
 				local lootItem = monsterLoot[i]
 

@@ -9,6 +9,7 @@
 #include "database.h"
 #include "echo_raid.h"
 #include "events.h"
+#include "event_schedule.h"
 #include "game.h"
 #include "iologindata.h"
 #include "logger.h"
@@ -3199,8 +3200,11 @@ void Monster::death(Creature*)
 					hasLoot = true;
 					receivedMoonsilver = receivedMoonsilver || moonsilver;
 				} else if (!lootBlock.unique) {
-					// Normal loot distribution for non-unique items
-					if (uniform_random(1, MAX_LOOTCHANCE) <= adjustedChance) {
+					// Unique rewards above still have only one eligible recipient and one roll.
+					for (int roll = 0; roll < EventSchedule::active.loot; ++roll) {
+						if (uniform_random(1, MAX_LOOTCHANCE) > adjustedChance) {
+							continue;
+						}
 						const ItemType& itemType = Item::items[lootBlock.id];
 						if (itemType.stackable) {
 							stackableCounts[lootBlock.id] += uniform_random(1, lootBlock.countmax);
