@@ -38,6 +38,7 @@
 #include <openssl/crypto.h>
 #include <cstdlib>
 #include "tools.h"
+#include "unjustifiedkills.h"
 #include "weapons.h"
 
 extern Game g_game;
@@ -3675,6 +3676,7 @@ void Player::onThink(uint32_t interval)
 	if (g_game.getWorldType() != WORLD_TYPE_PVP_ENFORCED) {
 		checkSkullTicks(interval / 1000);
 	}
+	checkExpiredRevenges();
 
 	addOfflineTrainingTime(interval);
 	if (lastStatsTrainingTime != getOfflineTrainingTime() / 60 / 1000) {
@@ -4299,6 +4301,7 @@ uint32_t Player::getIP() const
 
 void Player::death(Creature* lastHitCreature)
 {
+	judgedKillers.clear();
 	g_game.addSoundEffect(getPosition(), sex == PLAYERSEX_FEMALE ? 2618 : 2619, getInstanceID(), this);
 	loginPosition = town->getTemplePosition();
 	setInstanceID(0);
@@ -6260,7 +6263,8 @@ void Player::onAttackedCreature(const std::shared_ptr<Creature>& target, bool ad
 				if (!Combat::isInPvpZone(this, targetPlayer) && !isInWar(targetPlayer)) {
 					addAttacked(targetPlayer);
 
-					if (targetPlayer->getSkull() == SKULL_NONE && getSkull() == SKULL_NONE) {
+					if (targetPlayer->getSkull() == SKULL_NONE && getSkull() == SKULL_NONE &&
+					    !canTakeRevenge(targetPlayer)) {
 						setSkull(SKULL_WHITE);
 					}
 
@@ -6299,6 +6303,8 @@ void Player::onPlacedCreature()
 		// Account storages are shared by every world: pick up what the others saved.
 		g_game.reloadAccountStorageValues(getAccount());
 	}
+
+	g_unjustifiedKills.updateKillerName(guid, getName());
 
 	// scripting event - onLogin
 	if (!g_creatureEvents->playerLogin(this)) {
@@ -6359,9 +6365,12 @@ bool Player::onKilledCreature(const std::shared_ptr<Creature>& target, bool last
 		targetPlayer->setDropLoot(false);
 		targetPlayer->setSkillLoss(false);
 	} else if (!hasFlag(PlayerFlag_NotGainInFight) && !isPartner(targetPlayer)) {
+		// The last hit and the most damage may be from the same player, through its summons.
+		const bool firstJudgement = targetPlayer->judgedKillers.insert(guid).second;
+		const bool avenged = firstJudgement && takeRevenge(targetPlayer);
 		if (!Combat::isInPvpZone(this, targetPlayer) && hasAttacked(targetPlayer) && !targetPlayer->hasAttacked(this) &&
 		    !isGuildMate(targetPlayer) && targetPlayer != this) {
-			if (targetPlayer->getSkull() == SKULL_NONE && !isInWar(targetPlayer)) {
+			if (!avenged && targetPlayer->getSkull() == SKULL_NONE && !isInWar(targetPlayer) && firstJudgement) {
 				unjustified = true;
 				addUnjustifiedDead(targetPlayer);
 			}
@@ -6691,7 +6700,36 @@ void Player::doReset() // reset system
 	sendSkills();
 }
 
+bool Player::canTakeRevenge(const Player* killer) const
+{
+	return killer && UnjustifiedKills::usesPeriods() && g_unjustifiedKills.canTakeRevenge(guid, killer->guid);
+}
+
+bool Player::takeRevenge(const Player* killer)
+{
+	if (killer == this || g_game.getWorldType() == WORLD_TYPE_PVP_ENFORCED || !UnjustifiedKills::usesPeriods() ||
+	    Combat::isInPvpZone(this, killer) || isGuildMate(killer) || isInWar(killer) ||
+	    !g_unjustifiedKills.takeRevenge(guid, killer->guid)) {
+		return false;
+	}
+
+	sendTextMessage(MESSAGE_EVENT_ADVANCE, fmt::format("You took revenge on {:s}.", killer->getName()));
+	sendCreatureSkull(killer);
+	sendUnjustifiedPoints();
+	return true;
+}
+
 Skulls_t Player::getSkullClient(const Creature* creature) const
+{
+	const Skulls_t shown = getSkullWithoutRevenge(creature);
+	if (shown == SKULL_RED || shown == SKULL_BLACK || shown == SKULL_YELLOW ||
+	    g_game.getWorldType() != WORLD_TYPE_PVP) {
+		return shown;
+	}
+	return creature && canTakeRevenge(creature->getPlayer()) ? SKULL_ORANGE : shown;
+}
+
+Skulls_t Player::getSkullWithoutRevenge(const Creature* creature) const
 {
 	if (!creature) {
 		return SKULL_NONE;
@@ -6915,13 +6953,27 @@ void Player::updateSkullAfterPzLockEnded()
 	}
 }
 
-void Player::addUnjustifiedDead(const Player* attacked)
+void Player::addUnjustifiedDead(Player* attacked)
 {
 	if (hasFlag(PlayerFlag_NotGainInFight) || attacked == this || g_game.getWorldType() == WORLD_TYPE_PVP_ENFORCED) {
 		return;
 	}
 
 	sendTextMessage(MESSAGE_EVENT_ADVANCE, "Warning! The murder of " + attacked->getName() + " was not justified.");
+
+	g_unjustifiedKills.addKill(guid, getName(), attacked->guid);
+	if (UnjustifiedKills::usesPeriods()) {
+		updateSkullByPeriods();
+		if (attacked->canTakeRevenge(this)) {
+			attacked->sendTextMessage(MESSAGE_EVENT_ADVANCE,
+			                          fmt::format("You can take revenge on {:s} once until {:s}.", getName(),
+			                                      formatDateShort(g_unjustifiedKills.now() +
+			                                                      getInteger(ConfigManager::REVENGE_TIME))));
+			attacked->sendCreatureSkull(this);
+		}
+		sendUnjustifiedPoints();
+		return;
+	}
 
 	skullTicks += getInteger(ConfigManager::FRAG_TIME);
 
@@ -6938,6 +6990,89 @@ void Player::addUnjustifiedDead(const Player* attacked)
 	}
 }
 
+// Judges the kills of the last day, week and month right after a new one.
+void Player::updateSkullByPeriods()
+{
+	const auto kills = g_unjustifiedKills.getCounts(guid);
+	const auto red = UnjustifiedKills::getRedRule();
+	const auto black = UnjustifiedKills::getBlackRule();
+
+	// Any unjustified kill renews the skull the player already has, and never shortens it.
+	const Skulls_t currentSkull = getSkull();
+	Skulls_t newSkull = SKULL_NONE;
+	if (black.isReachedBy(kills) || currentSkull == SKULL_BLACK) {
+		newSkull = SKULL_BLACK;
+		skullTicks = std::max(skullTicks, black.duration);
+	} else if (red.isReachedBy(kills) || currentSkull == SKULL_RED) {
+		newSkull = SKULL_RED;
+		skullTicks = std::max(skullTicks, red.duration);
+	}
+
+	if (newSkull != SKULL_NONE && newSkull != currentSkull) {
+		setSkull(newSkull);
+		sendIcons();
+	}
+}
+
+void Player::checkExpiredRevenges()
+{
+	for (const auto& revenge : g_unjustifiedKills.removeExpiredRevenges(guid)) {
+		if (!UnjustifiedKills::usesPeriods()) {
+			continue;
+		}
+		sendTextMessage(MESSAGE_EVENT_ADVANCE, fmt::format("You can no longer take revenge on {:s} for a kill of {:s}.",
+		                                                   g_unjustifiedKills.getKillerName(revenge.killerGuid),
+		                                                   formatDateShort(revenge.time)));
+		if (const auto killer = g_game.getPlayerByGUID(revenge.killerGuid)) {
+			sendCreatureSkull(killer.get());
+		}
+	}
+}
+
+void Player::sendUnjustifiedPoints()
+{
+	if (!isOTC() && !isOTCv8() && !isFonticakClient() && !isAstraClient()) {
+		return;
+	}
+
+	const auto kills = g_unjustifiedKills.getCounts(guid);
+	const bool hasSkull = getSkull() == SKULL_RED || getSkull() == SKULL_BLACK;
+
+	UnjustifiedKills::Counts limits;
+	size_t activeSituations = 0;
+	if (UnjustifiedKills::usesPeriods()) {
+		limits = (hasSkull ? UnjustifiedKills::getBlackRule() : UnjustifiedKills::getRedRule()).limits;
+		auto situations = attackedSet;
+		situations.insert(attackedBySet.begin(), attackedBySet.end());
+		activeSituations = situations.size();
+	} else {
+		// The kills are only informative here: what counts for the skull is the frag timer.
+		const auto limit = static_cast<uint32_t>(std::max<int64_t>(
+		    1, getInteger(hasSkull ? ConfigManager::KILLS_TO_BLACK : ConfigManager::KILLS_TO_RED)));
+		limits = {limit, limit, limit};
+		const int64_t fragTime = std::max<int64_t>(1, getInteger(ConfigManager::FRAG_TIME));
+		activeSituations = static_cast<size_t>((std::max<int64_t>(0, skullTicks) + fragTime - 1) / fragTime);
+	}
+
+	NetworkMessage msg;
+	msg.addByte(0x2F);
+	for (const auto& [count, limit] : {std::pair{kills.day, limits.day}, std::pair{kills.week, limits.week},
+	                                   std::pair{kills.month, limits.month}}) {
+		if (limit == 0) {
+			// disabled, it never fills
+			msg.addByte(0);
+			msg.addByte(0xFF);
+			continue;
+		}
+		msg.addByte(static_cast<uint8_t>(std::min<uint64_t>(100, uint64_t{count} * 100 / limit)));
+		msg.addByte(static_cast<uint8_t>(std::min<uint32_t>(0xFF, limit - std::min(count, limit))));
+	}
+	msg.add<uint32_t>(static_cast<uint32_t>(std::clamp<int64_t>(skullTicks, 0, std::numeric_limits<uint32_t>::max())));
+	msg.addByte(static_cast<uint8_t>(std::min<size_t>(0xFF, activeSituations)));
+	msg.addByte(getSkull());
+	sendNetworkMessage(msg);
+}
+
 void Player::checkSkullTicks(int64_t ticks)
 {
 	if (skullTicks < 1) {
@@ -6951,7 +7086,8 @@ void Player::checkSkullTicks(int64_t ticks)
 		return;
 	}
 
-	if (getZone() == ZONE_PROTECTION) {
+	// The skull of the kills by period lasts a fixed time, protection zones do not pause it.
+	if (getZone() == ZONE_PROTECTION && !UnjustifiedKills::usesPeriods()) {
 		return;
 	}
 

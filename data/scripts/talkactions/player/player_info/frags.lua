@@ -75,9 +75,32 @@ local function getKillsRemainingText(limit, activeFrags)
     return remaining == 1 and "1 more" or string.format("%d more", remaining)
 end
 
+local function appendLines(message, lines)
+    for _, line in ipairs(lines) do
+        message[#message + 1] = line
+    end
+end
+
+local function showPeriods(player, skull, skullTime)
+    local message = {
+        "-- Skull Status ------------------",
+        string.format(" Current skull: %s", skullNames[skull] or "Unknown"),
+        string.format(" Skull expires in: %s", skullTime > 0 and formatDuration(skullTime) or "none")
+    }
+    appendLines(message, UnjustifiedKills.getCountLines(player))
+    appendLines(message, UnjustifiedKills.getRevengeLines(player))
+    message[#message + 1] = "-----------------------------------"
+    player:popupFYI(table.concat(message, "\n"))
+end
+
 function frags.onSay(player, words, param)
     local skull = player:getSkull()
     local skullTime = math.max(0, player:getSkullTime() or 0)
+    if UnjustifiedKills.usesPeriods() then
+        showPeriods(player, skull, skullTime)
+        return false
+    end
+
     local fragTime = configManager.getNumber(configKeys.FRAG_TIME)
 
     if skull == SKULL_NONE and skullTime <= 0 then
@@ -97,9 +120,10 @@ function frags.onSay(player, words, param)
         string.format(" Active frags: %d", activeFrags),
         string.format(" Next frag expires in: %s", nextFragText),
         string.format(" Kills to Red Skull: %s", getKillsRemainingText(configManager.getNumber(configKeys.KILLS_TO_RED), activeFrags)),
-        string.format(" Kills to Black Skull: %s", getKillsRemainingText(configManager.getNumber(configKeys.KILLS_TO_BLACK), activeFrags)),
-        "-----------------------------------"
+        string.format(" Kills to Black Skull: %s", getKillsRemainingText(configManager.getNumber(configKeys.KILLS_TO_BLACK), activeFrags))
     }
+    appendLines(message, UnjustifiedKills.getCountLines(player))
+    message[#message + 1] = "-----------------------------------"
 
     player:popupFYI(table.concat(message, "\n"))
     return false
