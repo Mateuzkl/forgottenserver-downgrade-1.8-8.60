@@ -3370,6 +3370,8 @@ void Player::onUpdateContainerItem(const Container* container, const Item* oldIt
 
 	if (oldItem != newItem) {
 		onRemoveContainerItem(container, oldItem);
+	} else if (isTradeAcceptedByBoth()) {
+		return;
 	}
 
 	if (tradeState != TRADE_TRANSFER) {
@@ -3441,6 +3443,8 @@ void Player::onUpdateInventoryItem(Item* oldItem, Item* newItem)
 {
 	if (oldItem != newItem) {
 		onRemoveInventoryItem(oldItem);
+	} else if (isTradeAcceptedByBoth()) {
+		return;
 	}
 
 	if (tradeState != TRADE_TRANSFER) {
@@ -3519,6 +3523,13 @@ void Player::flushAstraPlayerInventorySnapshot()
 {
 	astraPlayerInventorySnapshotScheduled = false;
 	sendAstraPlayerInventorySnapshot();
+}
+
+// Only while onTradeAccept runs, which may still change the offered items, see Game::closeTradeOfChangedItem.
+bool Player::isTradeAcceptedByBoth() const
+{
+	const auto partner = tradePartner.lock();
+	return tradeState == TRADE_ACCEPT && partner && partner->tradeState == TRADE_ACCEPT;
 }
 
 void Player::checkTradeState(const Item* item)

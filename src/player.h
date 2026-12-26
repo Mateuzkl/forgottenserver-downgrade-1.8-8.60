@@ -1792,6 +1792,7 @@ private:
 	std::forward_list<Condition_ptr> getMuteConditions() const;
 
 	void checkTradeState(const Item* item);
+	bool isTradeAcceptedByBoth() const;
 	bool hasCapacity(const Item* item, uint32_t count) const;
 	Item* getEquippedQuiver() const;
 	Item* getDistanceAmmo(Ammo_t ammoType) const;

@@ -152,6 +152,7 @@ public:
 
 private:
 	friend struct PartyLifetimeTestAccess;
+	friend struct TradeIntegrityTestAccess;
 	LuaScriptInterface scriptInterface;
 	EventsInfo info;
 };

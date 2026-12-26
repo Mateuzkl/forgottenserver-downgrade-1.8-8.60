@@ -5027,6 +5027,9 @@ void Game::playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Posi
 		return;
 	}
 
+	PropWriteStream before;
+	itemRef->serializeAttr(before);
+
 	if (raceId != 0) {
 		itemRef->setCustomAttribute("PodiumMonsterRaceId", static_cast<int64_t>(raceId));
 	} else {
@@ -5055,6 +5058,12 @@ void Game::playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Posi
 	itemRef->setCustomAttribute("PodiumVisible", static_cast<int64_t>(podiumVisible));
 	itemRef->setCustomAttribute("MonsterVisible", static_cast<int64_t>(creatureVisible));
 	itemRef->setCustomAttribute("LookDirection", static_cast<int64_t>(direction));
+
+	PropWriteStream after;
+	itemRef->serializeAttr(after);
+	if (before.getStream() != after.getStream() && !closeTradeOfChangedItem(itemRef.get())) {
+		return;
+	}
 
 	if (Tile* tile = map.getTile(pos)) {
 		SpectatorVec spectators;
@@ -5824,6 +5833,16 @@ void Game::playerWriteItem(uint32_t playerId, uint32_t windowTextId, std::string
 		}
 	}
 
+	// An empty text also removes the writer and the date.
+	const bool changesText = writeItem->getText() != text ||
+	                         (text.empty() && (writeItem->hasAttribute(ITEM_ATTRIBUTE_WRITER) ||
+	                                           writeItem->hasAttribute(ITEM_ATTRIBUTE_DATE)));
+	if (changesText && !closeTradeOfChangedItem(writeItem)) {
+		player->setWriteItem(nullptr);
+		player->sendCancelMessage(RETURNVALUE_NOTPOSSIBLE);
+		return;
+	}
+
 	if (!text.empty()) {
 		if (writeItem->getText() != text) {
 			writeItem->setText(text);
@@ -6096,7 +6115,17 @@ void Game::playerAcceptTrade(uint32_t playerId)
 			return;
 		}
 
-		if (!g_events->eventPlayerOnTradeAccept(player, tradePartner, playerTradeItem, partnerTradeItem)) {
+		const bool accepted = g_events->eventPlayerOnTradeAccept(player, tradePartner, playerTradeItem, partnerTradeItem);
+
+		// The script may have closed this trade, for example by moving or removing an offered item.
+		if (player->getTradeState() != TRADE_ACCEPT || tradePartner->getTradeState() != TRADE_ACCEPT ||
+		    player->getTradePartner() != tradePartnerLock || tradePartner->getTradePartner() != playerRef ||
+		    player->getTradeItemRef() != playerTradeItemRef ||
+		    tradePartner->getTradeItemRef() != partnerTradeItemRef) {
+			return;
+		}
+
+		if (!accepted) {
 			internalCloseTrade(player, false);
 			return;
 		}
@@ -6299,52 +6328,84 @@ void Game::playerCloseTrade(uint32_t playerId)
 
 void Game::internalCloseTrade(Player* player, bool sendCancel /* = true*/)
 {
-	auto tradePartnerLock = player->getTradePartner();
-	Player* tradePartner = tradePartnerLock.get();
+	const auto playerRef = getCreatureSharedRef(player);
+	const auto tradePartnerRef = player->getTradePartner();
+	Player* tradePartner = tradePartnerRef.get();
 	if ((tradePartner && tradePartner->getTradeState() == TRADE_TRANSFER) ||
 	    player->getTradeState() == TRADE_TRANSFER) {
 		return;
 	}
 
-	// Cache and clear player's trade item before calling Lua callbacks
-	// to prevent reentrancy issues if onTradeEvent modifies trade state.
-	auto playerTradeItemRef = player->getTradeItemRef();
-	Item* playerTradeItem = playerTradeItemRef.get();
+	// Detach both sides before running any callback: whatever onTradeEvent does to the items, this trade is
+	// already over, so it can neither be cancelled again nor accepted.
+	auto detach = [this](Player* trader) {
+		auto itemRef = trader->getTradeItemRef();
+		eraseTradeItem(itemRef.get());
+		trader->tradeItem.reset();
+		trader->setTradeState(TRADE_NONE);
+		trader->setTradePartner(nullptr);
+		return itemRef;
+	};
+
+	const auto playerTradeItem = detach(player);
+	const auto partnerTradeItem = tradePartner ? detach(tradePartner) : nullptr;
+
+	auto notify = [sendCancel](Player* trader) {
+		if (sendCancel) {
+			trader->sendTextMessage(MESSAGE_STATUS_SMALL, "Trade cancelled.");
+		}
+		trader->sendTradeClose();
+	};
+
+	notify(player);
+	if (tradePartner) {
+		notify(tradePartner);
+	}
+
 	if (playerTradeItem) {
-		player->tradeItem.reset();
-
-		eraseTradeItem(playerTradeItem);
-
 		playerTradeItem->onTradeEvent(ON_TRADE_CANCEL, player);
 	}
-
-	player->setTradeState(TRADE_NONE);
-	player->setTradePartner(nullptr);
-
-	if (sendCancel) {
-		player->sendTextMessage(MESSAGE_STATUS_SMALL, "Trade cancelled.");
+	if (partnerTradeItem) {
+		partnerTradeItem->onTradeEvent(ON_TRADE_CANCEL, tradePartner);
 	}
-	player->sendTradeClose();
+}
 
-	if (tradePartner) {
-		auto partnerTradeItemRef = tradePartner->getTradeItemRef();
-		Item* partnerTradeItem = partnerTradeItemRef.get();
-		if (partnerTradeItem) {
-			tradePartner->tradeItem.reset();
+bool Game::closeTradeOfChangedItem(Item* item)
+{
+	if (tradeItems.empty() || !item) {
+		return true;
+	}
 
-			eraseTradeItem(partnerTradeItem);
+	const auto itemRef = getItemSharedRef(item);
+	if (!itemRef) {
+		return true;
+	}
 
-			partnerTradeItem->onTradeEvent(ON_TRADE_CANCEL, tradePartner);
+	for (Thing* thing = item; thing && thing->getItem(); thing = thing->getParent()) {
+		const auto it = tradeItems.find(thing->getItem()->weak_from_this());
+		if (it == tradeItems.end()) {
+			continue;
 		}
 
-		tradePartner->setTradeState(TRADE_NONE);
-		tradePartner->setTradePartner(nullptr);
-
-		if (sendCancel) {
-			tradePartner->sendTextMessage(MESSAGE_STATUS_SMALL, "Trade cancelled.");
+		const auto traderRef = getPlayerByID(it->second);
+		Player* trader = traderRef.get();
+		if (!trader || trader->getTradeItemRef().get() != thing->getItem()) {
+			// The owner is gone, nobody can accept this offer anymore.
+			tradeItems.erase(it);
+			return true;
 		}
-		tradePartner->sendTradeClose();
+
+		// Both sides accepted: this is their own onTradeAccept finishing the exchange. While only one side has
+		// accepted, the offer is still pending and stays protected.
+		const auto partnerRef = trader->getTradePartner();
+		if (trader->getTradeState() == TRADE_ACCEPT && partnerRef && partnerRef->getTradeState() == TRADE_ACCEPT) {
+			return true;
+		}
+
+		internalCloseTrade(trader);
+		return !itemRef->isRemoved();
 	}
+	return true;
 }
 
 void Game::playerPurchaseItem(uint32_t playerId, uint16_t spriteId, uint8_t count, uint16_t amount,
