@@ -24,7 +24,7 @@
 extern Game g_game;
 extern Vocations g_vocations;
 
-struct InventoryRoomTestAccess
+struct PartyLifetimeTestAccess
 {
 	static void add(const std::shared_ptr<Player>& player)
 	{
@@ -93,7 +93,7 @@ struct Fixture
 		player->setGroup(std::make_shared<Group>());
 		CHECK(player->setVocation(0));
 		player->setCapacity(100000000);
-		InventoryRoomTestAccess::add(player);
+		PartyLifetimeTestAccess::add(player);
 		tile->internalAddThing(player.get());
 		ProtocolGameAuditTestAccess::bind(*protocol, player);
 		for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
@@ -110,7 +110,7 @@ struct Fixture
 		tile->removeThing(player.get(), 0);
 		player->setParent(nullptr);
 		ProtocolGameAuditTestAccess::bind(*protocol, nullptr);
-		InventoryRoomTestAccess::remove(*player);
+		PartyLifetimeTestAccess::remove(*player);
 		g_events = previousEvents;
 	}
 
@@ -364,11 +364,11 @@ TEST_CASE(pending_sale_list_is_dropped_with_its_shop_npc_or_player)
 		    silent();
 		    f->npc = std::make_shared<Npc>("Another merchant");
 		    change();
-		    InventoryRoomTestAccess::remove(*f->player); // logged out
+		    PartyLifetimeTestAccess::remove(*f->player); // logged out
 	    },
 	    [&] {
 		    silent();
-		    InventoryRoomTestAccess::add(f->player);
+		    PartyLifetimeTestAccess::add(f->player);
 		    f.reset();
 	    },
 	});
