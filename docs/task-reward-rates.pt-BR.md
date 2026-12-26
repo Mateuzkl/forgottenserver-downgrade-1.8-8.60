@@ -30,6 +30,7 @@ Pontos e Soulseals continuam em 1×.
 - `0` desliga só aquela recompensa. A task continua podendo ser concluída e resgatada.
 - `rateExp`, stages e o XP dos monstros não mudam.
 - Uma recompensa já gerada e salva não é multiplicada de novo no login, no resgate ou no reset semanal.
+- Concluir uma task semanal recalcula os pontos e Soulseals da semana inteira com as taxas do momento.
 - Comprar a expansão semanal recalcula o XP e o total da semana com as taxas do momento.
 - O máximo por recompensa é 4.294.967.295.
 
