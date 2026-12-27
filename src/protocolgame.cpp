@@ -37,6 +37,7 @@
 #include "imbuement.h"
 #include "familiar.h"
 #include "logger.h"
+#include "loyalty.h"
 #include "scheduler.h"
 #include "smallnetworkmessage.h"
 #include "scriptmanager.h"
@@ -126,6 +127,8 @@ std::deque<std::pair<int64_t, uint32_t>> waitList; // (timeout, player guid)
 std::size_t priorityCount = 0;
 constexpr int64_t CAST_SWITCH_COOLDOWN_MS = 500;
 constexpr uint8_t CYCLOPEDIA_LOCATIONS_OPCODE = 148;
+constexpr uint8_t LOYALTY_OPCODE = 154;
+constexpr int LOYALTY_PROTOCOL_VERSION = 1;
 constexpr uint8_t HELPER_OPCODE_CAVEBOT = 210;
 constexpr uint8_t HELPER_OPCODE_CAST_ON_FOOT = 211;
 constexpr uint8_t HELPER_OPCODE_SMART_FOLLOW = 212;
@@ -943,6 +946,7 @@ void ProtocolGame::finishLogin(uint32_t reservedGuid, uint32_t accountId, bool l
 	if (isOTC) {
 		player->registerCreatureEvent("ExtendedOpcode");
 	}
+	sendLoyaltyOffer();
 
 	if (mode == ACCOUNT_MANAGER_NEW) {
 		player->sendTextMessage(
@@ -1080,6 +1084,7 @@ void ProtocolGame::connect(uint32_t playerId, OperatingSystem_t operatingSystem)
 	player->client->isFonticakClient = isFonticakClient;
 	sendAddCreature(player.get(), player->getPosition(), 0);
 	sendLootContainers();
+	sendLoyaltyOffer();
 	player->lastIP = player->getIP();
 	player->lastLoginSaved = std::max<time_t>(time(nullptr), player->lastLoginSaved + 1);
 	player->resetIdleTime();
@@ -4453,6 +4458,39 @@ void ProtocolGame::sendSkills()
 	writeToOutputBuffer(msg);
 }
 
+void ProtocolGame::sendLoyaltyOffer()
+{
+	// Clients that do not know the channel ignore it and never answer, so they get nothing else.
+	if (isAstraClient && !offeredLoyalty && ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED)) {
+		offeredLoyalty = true;
+		sendExtendedOpcode(LOYALTY_OPCODE, fmt::format("{{\"v\":{:d},\"offer\":true}}", LOYALTY_PROTOCOL_VERSION));
+	}
+}
+
+void ProtocolGame::sendLoyalty()
+{
+	if (!supportsLoyalty || !player) {
+		return;
+	}
+
+	const bool enabled = ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED);
+	const uint32_t points = enabled ? player->getLoyaltyPoints() : 0;
+	const auto status = Loyalty::getStatus(points);
+	std::string skills;
+	for (uint8_t i = SKILL_FIRST; i <= SKILL_LAST; ++i) {
+		skills += fmt::format("{:s}{:d}", i == SKILL_FIRST ? "" : ",", player->getLoyaltySkillBonus(i));
+	}
+	// Titles only have letters and spaces, see Loyalty::setTiers.
+	sendExtendedOpcode(
+	    LOYALTY_OPCODE,
+	    fmt::format("{{\"v\":{:d},\"on\":{},\"points\":{:d},\"percent\":{:d},\"title\":\"{:s}\","
+	                "\"nextTitle\":\"{:s}\",\"nextTitlePoints\":{:d},\"nextPercent\":{:d},\"nextPercentPoints\":{:d},"
+	                "\"magic\":{:d},\"skills\":[{:s}]}}",
+	                LOYALTY_PROTOCOL_VERSION, enabled, points, status.percent, status.title, status.nextTitle.name,
+	                status.nextTitle.points, status.nextBonus.percent, status.nextBonus.points,
+	                player->getLoyaltyMagicBonus(), skills));
+}
+
 void ProtocolGame::sendPing()
 {
 	if (clientOperatingSystem == CLIENTOS_CUSTOM_DLL) {
@@ -7245,8 +7283,9 @@ void ProtocolGame::AddPlayerSkills(NetworkMessage& msg)
 
 	if (!isOTC) {
 		for (uint8_t i = SKILL_FIRST; i <= SKILL_LAST; ++i) {
-			msg.addByte(
-			    std::min<uint8_t>(static_cast<uint8_t>(player->getSkillLevel(i)), std::numeric_limits<uint8_t>::max()));
+			// Limited before the cast: level 256 must not become 0.
+			msg.addByte(static_cast<uint8_t>(
+			    std::min<uint16_t>(player->getSkillLevel(i), std::numeric_limits<uint8_t>::max())));
 			msg.addByte(player->getSkillPercent(i));
 		}
 	} else {
@@ -7452,6 +7491,14 @@ void ProtocolGame::parseExtendedOpcode(NetworkMessage& msg)
 
 	if (opcode == HELPER_OPCODE_CAST_ON_FOOT) {
 		helperCastOnFootNextSay = buffer.empty() || isEnabledHelperBuffer(buffer);
+		return;
+	}
+
+	if (opcode == LOYALTY_OPCODE) {
+		if (!isSpectator && isAstraClient && player && buffer == "1" && !supportsLoyalty) {
+			supportsLoyalty = true;
+			sendLoyalty();
+		}
 		return;
 	}
 

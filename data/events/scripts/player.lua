@@ -117,7 +117,8 @@ function Player:onGainSkillTries(skill, tries, artificial)
 	end
 
 	if skill == SKILL_MAGLEVEL then
-		tries = tries * Game.getMagicLevelStage(self:getMagicLevel())
+		-- Loyalty adds levels to use, not to train: it must not lower the training rate.
+		tries = tries * Game.getMagicLevelStage(math.max(0, self:getMagicLevel() - self:getLoyaltyMagicBonus()))
 		return hasEvent.onGainSkillTries and math.floor(Event.onGainSkillTries(self, skill, tries, artificial)) or
 			tries
 	end

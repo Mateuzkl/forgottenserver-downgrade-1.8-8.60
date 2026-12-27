@@ -15,7 +15,7 @@ function talkaction.onSay(player, words, param)
 	desc[#desc + 1] = fmt("Distance rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_DISTANCE)))
 	desc[#desc + 1] = fmt("Shield rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_SHIELD)))
 	desc[#desc + 1] = fmt("Fishing rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_FISHING)))
-	desc[#desc + 1] = fmt("Magic rate: %s", Game.getMagicLevelStage(player:getMagicLevel()))
+	desc[#desc + 1] = fmt("Magic rate: %s", Game.getMagicLevelStage(math.max(0, player:getMagicLevel() - player:getLoyaltyMagicBonus())))
 	desc[#desc + 1] = fmt("Loot rate: %s", configManager.getNumber(configKeys.RATE_LOOT))
 	if Game.getEventMultiplier then
 		for _, event in ipairs({

@@ -15,6 +15,7 @@ struct Account
 	time_t premiumEndsAt = 0;
 	AccountType_t accountType = ACCOUNT_TYPE_NORMAL;
 	uint64_t tibiaCoins = 0;
+	uint32_t loyaltyPoints = 0;
 
 	Account() = default;
 };

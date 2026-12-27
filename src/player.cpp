@@ -34,6 +34,7 @@
 #include "spells.h"
 #include "vocation.h"
 #include "logger.h"
+#include "loyalty.h"
 #include "lootcollection.h"
 #include <fmt/format.h>
 #include <openssl/crypto.h>
@@ -475,7 +476,55 @@ bool Player::setVocation(uint16_t vocId)
 	setBaseSpeed(vocation->getBaseSpeed()); 
 	updateBaseSpeed();
 	g_game.changeSpeed(this, 0);
+	refreshLoyalty();
 	return true;
+}
+
+void Player::setLoyaltyPoints(uint32_t points)
+{
+	if (loyaltyPoints != points) {
+		loyaltyPoints = points;
+		refreshLoyalty();
+	}
+}
+
+void Player::refreshLoyalty(bool notify /* = true*/)
+{
+	loyaltyPercent = isAccountManager() ? 0 : Loyalty::getBonusPercent(loyaltyPoints);
+
+	bool changedSkills = false;
+	for (uint8_t skill = SKILL_FIRST; skill <= SKILL_LAST; ++skill) {
+		changedSkills |= updateLoyaltySkill(skill);
+	}
+	const bool changedMagic = updateLoyaltyMagic();
+	if (!notify || !client) {
+		return;
+	}
+
+	client->sendLoyalty();
+	if (changedSkills) {
+		sendSkills();
+	}
+	if (changedMagic) {
+		sendStats();
+	}
+}
+
+bool Player::updateLoyaltySkill(uint8_t skill)
+{
+	const auto bonus = static_cast<uint16_t>(
+	    loyaltyPercent == 0 ? 0
+	                        : Loyalty::getExtraLevels(*vocation, static_cast<skills_t>(skill), skills[skill].level,
+	                                                  skills[skill].tries, loyaltyPercent));
+	return std::exchange(loyaltySkillBonus[skill], bonus) != bonus;
+}
+
+bool Player::updateLoyaltyMagic()
+{
+	const auto bonus = static_cast<uint16_t>(
+	    loyaltyPercent == 0 ? 0
+	                        : Loyalty::getExtraLevels(*vocation, SKILL_MAGLEVEL, magLevel, manaSpent, loyaltyPercent));
+	return std::exchange(loyaltyMagicBonus, bonus) != bonus;
 }
 
 bool Player::canMoveOwnItems(const Item* item) const
@@ -570,6 +619,10 @@ std::string Player::getDescription(int32_t lookDistance) const
 		} else {
 			s << " has no vocation.";
 		}
+	}
+
+	if (const std::string loyaltyTitle = Loyalty::getTitleOfRealm(loyaltyPoints); !loyaltyTitle.empty()) {
+		s << ' ' << (lookDistance == -1 ? "You are " : subjectPronoun + " is ") << loyaltyTitle << '.';
 	}
 
 	if (ConfigManager::getBoolean(ConfigManager::RESET_SYSTEM_ENABLED) && reset > 0) {
@@ -1993,11 +2046,13 @@ void Player::addSkillAdvance(skills_t skill, uint64_t count, bool artificial /*=
 	}
 
 	bool sendUpdateSkills = false;
+	bool loyaltyChanged = false;
 	while ((skills[skill].tries + count) >= nextReqTries) {
 		count -= nextReqTries - skills[skill].tries;
 		skills[skill].level++;
 		skills[skill].tries = 0;
 		skills[skill].percent = 0;
+		loyaltyChanged |= updateLoyaltySkill(skill);
 
 		sendTextMessage(MESSAGE_EVENT_ADVANCE,
 		                fmt::format("You advanced to {:s} level {:d}.", getSkillName(skill), skills[skill].level));
@@ -2025,6 +2080,11 @@ void Player::addSkillAdvance(skills_t skill, uint64_t count, bool artificial /*=
 
 	if (skills[skill].percent != newPercent) {
 		skills[skill].percent = newPercent;
+		sendUpdateSkills = true;
+	}
+
+	if (updateLoyaltySkill(skill) || loyaltyChanged) {
+		sendLoyalty();
 		sendUpdateSkills = true;
 	}
 
@@ -2056,6 +2116,12 @@ void Player::removeSkillTries(skills_t skill, uint64_t count, bool notify /* = f
 	skills[skill].percent =
 	   Player::getBasisPointLevel(skills[skill].tries, vocation->getReqSkillTries(skill, skills[skill].level)) / 100;
 
+	const bool loyaltyChanged = updateLoyaltySkill(skill);
+	if (loyaltyChanged) {
+		sendLoyalty();
+		sendSkills();
+	}
+
 	if (notify) {
 		bool sendUpdateSkills = false;
 		if (oldLevel != skills[skill].level) {
@@ -2064,7 +2130,7 @@ void Player::removeSkillTries(skills_t skill, uint64_t count, bool notify /* = f
 			sendUpdateSkills = true;
 		}
 
-		if (sendUpdateSkills || oldPercent != skills[skill].percent) {
+		if (!loyaltyChanged && (sendUpdateSkills || oldPercent != skills[skill].percent)) {
 			sendSkills();
 		}
 	}
@@ -2603,6 +2669,20 @@ RewardChest& Player::getRewardChest()
 }
 
 void Player::sendCancelMessage(ReturnValue message) const { sendCancelMessage(getReturnMessage(message)); }
+
+void Player::sendLoyaltyOffer()
+{
+	if (client) {
+		client->sendLoyaltyOffer();
+	}
+}
+
+void Player::sendLoyalty()
+{
+	if (client) {
+		client->sendLoyalty();
+	}
+}
 
 void Player::sendStats()
 {
@@ -3788,11 +3868,13 @@ void Player::addManaSpent(uint64_t amount, bool artificial /*= false*/)
 	}
 
 	bool sendUpdateStats = false;
+	bool loyaltyChanged = false;
 	while ((manaSpent + amount) >= nextReqMana) {
 		amount -= nextReqMana - manaSpent;
 
 		magLevel++;
 		manaSpent = 0;
+		loyaltyChanged |= updateLoyaltyMagic();
 
 		sendTextMessage(MESSAGE_EVENT_ADVANCE, fmt::format("You advanced to magic level {:d}.", magLevel));
 		sendScreenshotAndBannerUpSkill(SKILL_MAGLEVEL, magLevel);
@@ -3803,6 +3885,10 @@ void Player::addManaSpent(uint64_t amount, bool artificial /*= false*/)
 		currReqMana = nextReqMana;
 		nextReqMana = vocation->getReqMana(magLevel + 1);
 		if (currReqMana >= nextReqMana) {
+			if (loyaltyChanged) {
+				sendLoyalty();
+				sendStats();
+			}
 			return;
 		}
 	}
@@ -3817,6 +3903,11 @@ void Player::addManaSpent(uint64_t amount, bool artificial /*= false*/)
 	}
 
 	if (oldPercent != magLevelPercent) {
+		sendUpdateStats = true;
+	}
+
+	if (updateLoyaltyMagic() || loyaltyChanged) {
+		sendLoyalty();
 		sendUpdateStats = true;
 	}
 
@@ -3849,6 +3940,12 @@ void Player::removeManaSpent(uint64_t amount, bool notify /* = false*/)
 		magLevelPercent = 0;
 	}
 
+	const bool loyaltyChanged = updateLoyaltyMagic();
+	if (loyaltyChanged) {
+		sendLoyalty();
+		sendStats();
+	}
+
 	if (notify) {
 		bool sendUpdateStats = false;
 		if (oldLevel != magLevel) {
@@ -3856,7 +3953,7 @@ void Player::removeManaSpent(uint64_t amount, bool notify /* = false*/)
 			sendUpdateStats = true;
 		}
 
-		if (sendUpdateStats || oldPercent != magLevelPercent) {
+		if (!loyaltyChanged && (sendUpdateStats || oldPercent != magLevelPercent)) {
 			sendStats();
 		}
 	}
@@ -10356,6 +10453,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 	}
 
 	bool sendUpdate = false;
+	bool loyaltyChanged = false;
 	uint32_t oldSkillValue, newSkillValue;
 	long double oldPercentToNextLevel, newPercentToNextLevel;
 
@@ -10378,6 +10476,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 
 			magLevel++;
 			manaSpent = 0;
+			loyaltyChanged |= updateLoyaltyMagic();
 
 			g_creatureEvents->playerAdvance(this, SKILL_MAGLEVEL, magLevel - 1, magLevel);
 
@@ -10431,6 +10530,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 			skills[skill].level++;
 			skills[skill].tries = 0;
 			skills[skill].percent = 0;
+			loyaltyChanged |= updateLoyaltySkill(skill);
 
 			g_creatureEvents->playerAdvance(this, skill, (skills[skill].level - 1), skills[skill].level);
 
@@ -10466,6 +10566,14 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 		}
 
 		newSkillValue = skills[skill].level;
+	}
+
+	if ((skill == SKILL_MAGLEVEL ? updateLoyaltyMagic() : updateLoyaltySkill(skill)) || loyaltyChanged) {
+		sendLoyalty();
+		sendUpdate = true;
+		if (skill == SKILL_MAGLEVEL) {
+			sendStats();
+		}
 	}
 
 	if (sendUpdate) {

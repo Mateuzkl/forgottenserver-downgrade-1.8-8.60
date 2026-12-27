@@ -11,6 +11,7 @@
 #include "events.h"
 #include "game.h"
 #include "globalevent.h"
+#include "loyalty.h"
 #include "monster.h"
 #include "movement.h"
 #include "raids.h"
@@ -73,7 +74,9 @@ void sighupHandler()
 	g_actions->reload();
 	LOG_INFO("Reloaded actions.");
 
-	ConfigManager::load();
+	if (ConfigManager::load()) {
+		Loyalty::onConfigReload();
+	}
 	LOG_INFO("Reloaded config.");
 
 	g_creatureEvents->reload();

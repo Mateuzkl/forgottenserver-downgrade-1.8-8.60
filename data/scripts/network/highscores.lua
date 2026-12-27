@@ -18,6 +18,17 @@ local categories = {
 
 local categoryOrder = {0, 1, 2, 3, 4, 5, 6, 7, 8}
 
+-- The points belong to the account, so this category has one row per account: its highest
+-- character of this world (level, then experience, then lowest id) among the chosen vocations.
+local LOYALTY_CATEGORY = 9
+local loyaltyCategory = {name = "Loyalty Points", loyalty = true}
+local loyaltyCategoryOrder = {0, 1, 2, 3, 4, 5, 6, 7, 8, LOYALTY_CATEGORY}
+
+local function loyaltyEnabled()
+	return configManager and configKeys and configKeys.LOYALTY_SYSTEM_ENABLED
+		and configManager.getBoolean(configKeys.LOYALTY_SYSTEM_ENABLED)
+end
+
 local vocations = {
 	{id = ALL_VOCATIONS, name = "(all)"},
 	{id = 1, name = "Knight", ids = {4, 8, 11}},
@@ -158,28 +169,108 @@ local function loadRows(column, vocationCondition, page, entriesPerPage)
 	return rows
 end
 
+-- Ranked rows of the loyalty category; count, pages, position and rows all read this.
+local function loyaltyRanking(vocationCondition)
+	return string.format([[
+		SELECT `best`.`id`, `best`.`name`, `best`.`level`, `best`.`vocation`, `best`.`account_id`,
+			`best`.`loyalty_points` AS `points`,
+			ROW_NUMBER() OVER (ORDER BY `best`.`loyalty_points` DESC, `best`.`level` DESC, `best`.`experience` DESC, `best`.`id` ASC) AS `rank`
+		FROM (
+			SELECT `players`.`id`, `players`.`name`, `players`.`level`, `players`.`vocation`, `players`.`experience`,
+				`players`.`account_id`, `accounts`.`loyalty_points`,
+				ROW_NUMBER() OVER (PARTITION BY `players`.`account_id`
+					ORDER BY `players`.`level` DESC, `players`.`experience` DESC, `players`.`id` ASC) AS `choice`
+			FROM `accounts` INNER JOIN `players` ON `players`.`account_id` = `accounts`.`id`
+			WHERE `accounts`.`loyalty_points` > 0 AND `players`.`group_id` <= 1 AND `players`.`deletion` = 0%s%s
+		) AS `best`
+		WHERE `best`.`choice` = 1
+	]], worldWhere(), vocationCondition)
+end
+
+local function getLoyaltyTotalRows(vocationCondition)
+	local resultId = db.storeQuery(string.format([[
+		SELECT COUNT(DISTINCT `players`.`account_id`) AS `total`
+		FROM `accounts` INNER JOIN `players` ON `players`.`account_id` = `accounts`.`id`
+		WHERE `accounts`.`loyalty_points` > 0 AND `players`.`group_id` <= 1 AND `players`.`deletion` = 0%s%s
+	]], worldWhere(), vocationCondition))
+	if resultId == false then
+		return 0
+	end
+
+	local total = result.getDataInt(resultId, "total")
+	result.free(resultId)
+	return total
+end
+
+local function getLoyaltyRank(accountId, vocationCondition)
+	local resultId = db.storeQuery(string.format("SELECT `rank` FROM (%s) AS `ranked` WHERE `account_id` = %d",
+		loyaltyRanking(vocationCondition), accountId))
+	if resultId == false then
+		return 1
+	end
+
+	local rank = result.getDataInt(resultId, "rank")
+	result.free(resultId)
+	return rank
+end
+
+local function loadLoyaltyRows(vocationCondition, page, entriesPerPage, accountId)
+	local offset = (page - 1) * entriesPerPage
+	local rows = {}
+	local resultId = db.storeQuery(string.format("SELECT * FROM (%s) AS `ranked` WHERE `rank` > %d AND `rank` <= %d ORDER BY `rank`",
+		loyaltyRanking(vocationCondition), offset, offset + entriesPerPage))
+	if resultId == false then
+		return rows
+	end
+
+	repeat
+		local points = result.getDataLong(resultId, "points")
+		rows[#rows + 1] = {
+			id = result.getDataInt(resultId, "id"),
+			name = result.getDataString(resultId, "name") or "",
+			level = result.getDataInt(resultId, "level"),
+			vocation = result.getDataInt(resultId, "vocation"),
+			points = points,
+			rank = result.getDataInt(resultId, "rank"),
+			title = Game.getLoyaltyStatus(points).title,
+			own = result.getDataInt(resultId, "account_id") == accountId,
+		}
+	until not result.next(resultId)
+
+	result.free(resultId)
+	return rows
+end
+
 local function sendHighscores(player, requestType, categoryId, vocationId, worldName, page, entriesPerPage)
 	if not supportsHighscores(player) then
 		return false
 	end
 
-	local category = categories[categoryId] or categories[0]
-	categoryId = categories[categoryId] and categoryId or 0
+	local withLoyalty = loyaltyEnabled()
+	local order = withLoyalty and loyaltyCategoryOrder or categoryOrder
+	local category = categories[categoryId]
+	if withLoyalty and categoryId == LOYALTY_CATEGORY then
+		category = loyaltyCategory
+	elseif not category then
+		category, categoryId = categories[0], 0
+	end
 	vocationId = vocationById[vocationId] and vocationId or ALL_VOCATIONS
 	entriesPerPage = clamp(entriesPerPage, 5, MAX_ENTRIES_PER_PAGE)
 	page = math.max(1, tonumber(page) or 1)
 
 	local vocationCondition = getVocationCondition(vocationId)
-	local totalRows = getTotalRows(vocationCondition)
+	local totalRows = category.loyalty and getLoyaltyTotalRows(vocationCondition) or getTotalRows(vocationCondition)
 	local pages = math.max(1, math.ceil(totalRows / entriesPerPage))
 	if requestType == HIGHSCORE_OUR_RANK then
-		local rank = getPlayerRank(player:getGuid(), category.column, vocationCondition)
+		local rank = category.loyalty and getLoyaltyRank(player:getAccountId(), vocationCondition)
+			or getPlayerRank(player:getGuid(), category.column, vocationCondition)
 		page = math.max(1, math.ceil(rank / entriesPerPage))
 	else
 		page = clamp(page, 1, pages)
 	end
 
-	local rows = loadRows(category.column, vocationCondition, page, entriesPerPage)
+	local rows = category.loyalty and loadLoyaltyRows(vocationCondition, page, entriesPerPage, player:getAccountId())
+		or loadRows(category.column, vocationCondition, page, entriesPerPage)
 	local serverName = getServerName()
 	local multiWorldEnabled = configManager and configKeys and configKeys.MULTI_WORLD_ENABLED
 		and configManager.getBoolean(configKeys.MULTI_WORLD_ENABLED)
@@ -199,10 +290,10 @@ local function sendHighscores(player, requestType, categoryId, vocationId, world
 		out:addString(vocation.name)
 	end
 	out:addU32(vocationId)
-	out:addByte(#categoryOrder)
-	for _, id in ipairs(categoryOrder) do
+	out:addByte(#order)
+	for _, id in ipairs(order) do
 		out:addByte(id)
-		out:addString(categories[id].name)
+		out:addString((categories[id] or loyaltyCategory).name)
 	end
 	out:addByte(categoryId)
 	out:addU16(page)
@@ -212,15 +303,15 @@ local function sendHighscores(player, requestType, categoryId, vocationId, world
 		local row = rows[i]
 		out:addU32(row.rank)
 		out:addString(row.name)
-		out:addString("")
+		out:addString(row.title or "")
 		out:addByte(clamp(row.vocation, 0, 0xFF))
 		out:addString(serverName)
 		out:addU16(clamp(row.level, 0, 0xFFFF))
-		out:addByte(row.id == player:getGuid() and 1 or 0)
+		out:addByte((row.own or row.id == player:getGuid()) and 1 or 0)
 		out:addU64(math.max(0, tonumber(row.points) or 0))
 	end
 	out:addByte(0xFF)
-	out:addByte(0)
+	out:addByte(category.loyalty and 1 or 0) -- the client shows the title column
 	out:addByte(1)
 	out:addU32(os.time())
 	return out:sendToPlayer(player)

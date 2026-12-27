@@ -16,6 +16,7 @@
 #include "outfit.h"
 #include "store/store_catalog.h"
 #include "logger.h"
+#include "loyalty.h"
 #include "mapcache.h"
 #include "outputmessage.h"
 #include "protocolgame.h"
@@ -550,6 +551,10 @@ bool mainLoader(const std::shared_ptr<ServiceManager>& services, StartupRuntimeS
 			return false;
 		}
 	}
+	// Before anyone can log in or buy Premium. A failure does not stop the server: the days
+	// stay pending and are tried again every few minutes.
+	Loyalty::settle();
+
 
 	if (const auto guildCountResult = Database::getInstance().storeQuery(
 	        "SELECT COUNT(*) AS `count` FROM `guilds`")) {

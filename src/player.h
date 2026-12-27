@@ -591,7 +591,7 @@ public:
 	uint8_t getLevelPercent() const { return levelPercent; }
 	uint32_t getMagicLevel() const
 	{
-		int32_t ml = magLevel + varStats[STAT_MAGICPOINTS];
+		int32_t ml = magLevel + loyaltyMagicBonus + varStats[STAT_MAGICPOINTS];
 		if (ConfigManager::getBoolean(ConfigManager::WEAPON_PROFICIENCY_SYSTEM_ENABLED)) {
 			int32_t bonus = static_cast<int32_t>(weaponProficiency().getSkillBonus(SKILL_MAGLEVEL));
 			ml += bonus;
@@ -629,6 +629,23 @@ public:
 	}
 	uint16_t getXpBoostTime() const { return xpBoostTime; }
 	uint32_t getBaseMagicLevel() const { return magLevel; }
+	// Loyalty: points of the account and the whole levels they add to the trained ones. The
+	// trained levels, tries and mana spent never contain them.
+	uint32_t getLoyaltyPoints() const { return loyaltyPoints; }
+	void setLoyaltyPoints(uint32_t points);
+	int64_t getLoyaltyDay() const { return loyaltyDay; }
+	void setLoyaltyDay(int64_t day) { loyaltyDay = day; }
+	uint8_t getLoyaltyPercent() const { return loyaltyPercent; }
+	uint16_t getLoyaltySkillBonus(uint8_t skill) const { return loyaltySkillBonus[skill]; }
+	uint16_t getLoyaltyMagicBonus() const { return loyaltyMagicBonus; }
+	// After a change of points, settings, vocation or load.
+	void refreshLoyalty(bool notify = true);
+	// After a change of level or progress. True when the bonus changed; the caller sends it.
+	bool updateLoyaltySkill(uint8_t skill);
+	bool updateLoyaltyMagic();
+	void sendLoyaltyOffer();
+	void sendLoyalty();
+
 	uint8_t getMagicLevelPercent() const { return magLevelPercent; }
 	uint8_t getSoul() const { return soul; }
 	bool isAccessPlayer() const { return group->access; }
@@ -904,7 +921,7 @@ public:
 	}
 	uint16_t getSkillLevel(uint8_t skill) const
 	{
-		int32_t base = skills[skill].level + varSkills[skill];
+		int32_t base = skills[skill].level + loyaltySkillBonus[skill] + varSkills[skill];
 		if (ConfigManager::getBoolean(ConfigManager::WEAPON_PROFICIENCY_SYSTEM_ENABLED)) {
 			int32_t bonus = static_cast<int32_t>(weaponProficiency().getSkillBonus(static_cast<skills_t>(skill)));
 			return static_cast<uint16_t>(std::max<int32_t>(0, base + bonus));
@@ -1965,6 +1982,11 @@ private:
 	float resetManaPotionBonus = 0.0f;
 	float resetManaSpellBonus = 0.0f;
 	uint32_t magLevel = 0;
+	uint32_t loyaltyPoints = 0;
+	int64_t loyaltyDay = 0; // last paid day included in loyaltyPoints, 0 after loading
+	uint16_t loyaltySkillBonus[SKILL_LAST + 1] = {};
+	uint16_t loyaltyMagicBonus = 0;
+	uint8_t loyaltyPercent = 0;
 	uint32_t actionTaskEvent = 0;
 	uint32_t nextStepEvent = 0;
 	uint32_t walkTaskEvent = 0;

@@ -49,6 +49,7 @@
 #include "weapons.h"
 #include "logger.h"
 #include "lootcollection.h"
+#include "loyalty.h"
 #include "mailbox.h"
 #include <fmt/format.h>
 #include <fmt/color.h>
@@ -980,6 +981,7 @@ void Game::start(const std::shared_ptr<ServiceManager>& manager)
 	reloadEventSchedule();
 	updateEventSchedule();
 	updateWorldTime();
+	Loyalty::start();
 
 	// Initialize offline training window
 	offlineTrainingWindow.choices.emplace_back("Sword Fighting and Shielding", SKILL_SWORD);
@@ -10373,7 +10375,10 @@ bool Game::reload(ReloadTypes_t reloadType)
 			if (result && !g_echoRaidManager.isEnabled()) {
 				g_echoRaidManager.cleanupAll();
 			}
-			if (result) LOG_INFO("Config reloaded successfully.");
+			if (result) {
+				Loyalty::onConfigReload();
+				LOG_INFO("Config reloaded successfully.");
+			}
 			return result;
 		}
 		case RELOAD_TYPE_CREATURESCRIPTS: {
@@ -10538,7 +10543,9 @@ bool Game::reload(ReloadTypes_t reloadType)
 			g_spells->reload();
 			g_monsters.reload();
 			g_actions->reload();
-			ConfigManager::load();
+			if (ConfigManager::load()) {
+				Loyalty::onConfigReload();
+			}
 			g_creatureEvents->reload();
 			g_moveEvents->reload();
 			Npcs::reload();

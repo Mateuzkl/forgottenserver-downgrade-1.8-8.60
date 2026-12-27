@@ -9,6 +9,9 @@
 #include "logger.h"
 #include "luascript.h"
 
+#include <fstream>
+#include <regex>
+
 bool DatabaseManager::optimizeTables()
 {
 	Database& db = Database::getInstance();
@@ -82,6 +85,29 @@ int32_t DatabaseManager::getDatabaseVersion()
 	return -1;
 }
 
+bool DatabaseManager::isEndMarker(const std::string& script)
+{
+	static const std::regex marker(R"(\s*function\s+onUpdateDatabase\s*\(\s*\)\s*return\s+false\s+end\s*)");
+	// The marker has about 50 characters; the limit keeps real migrations away from the regex.
+	return script.size() <= 256 && std::regex_match(script, marker);
+}
+
+int32_t DatabaseManager::getLastMigration(const std::string& directory)
+{
+	int32_t last = -1;
+	std::error_code error;
+	for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
+		const std::string name = it->path().stem().string();
+		int32_t number = -1;
+		const auto parsed = std::from_chars(name.data(), name.data() + name.size(), number);
+		if (it->path().extension() == ".lua" && parsed.ec == std::errc{} && parsed.ptr == name.data() + name.size()) {
+			last = std::max(last, number);
+		}
+	}
+	// A folder that cannot be listed proves nothing about the end of the sequence.
+	return error ? std::numeric_limits<int32_t>::max() : last;
+}
+
 bool DatabaseManager::updateDatabase()
 {
 	LuaStatePtr ownedL(luaL_newstate());
@@ -110,6 +136,29 @@ bool DatabaseManager::updateDatabase()
 			return true;
 		}
 
+		std::ifstream file(migrationFile, std::ios::binary);
+		const std::string script{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+		if (!file.is_open() || file.bad()) {
+			g_logger().error("Database migration {} cannot be read; the database stays at version {}.", migrationFile,
+			                 version);
+			break;
+		}
+
+		// The last file is empty on purpose and only says where the sequence ends. No other
+		// file that returns false is a success.
+		if (isEndMarker(script)) {
+			if (getLastMigration("data/migrations") > version) {
+				g_logger().error("{} ends the migrations but there is one with a higher number; the database stays at version {}.",
+				                 migrationFile, version);
+				break;
+			}
+			g_logger().info("Database is up to date at version {}.", version);
+			return true;
+		}
+
+		// A file without the function must not run the one of the previous migration again.
+		lua_pushnil(L);
+		lua_setglobal(L, "onUpdateDatabase");
 		if (luaL_dofile(L, migrationFile.c_str()) != 0) {
 			g_logger().error("{}", lua_tostring(L, -1));
 			break;
@@ -132,9 +181,13 @@ bool DatabaseManager::updateDatabase()
 			break;
 		}
 
+		if (!registerDatabaseConfig("db_version", version + 1)) {
+			LuaScriptInterface::resetScriptEnv();
+			g_logger().error("Version {} could not be saved; the database stays at version {}.", version + 1, version);
+			break;
+		}
 		version++;
 		g_logger().info("Database has been updated to version {}", version);
-		registerDatabaseConfig("db_version", version);
 
 		LuaScriptInterface::resetScriptEnv();
 	} while (true);
@@ -156,17 +209,16 @@ bool DatabaseManager::getDatabaseConfig(std::string_view config, int32_t& value)
 	return true;
 }
 
-void DatabaseManager::registerDatabaseConfig(std::string_view config, int32_t value)
+bool DatabaseManager::registerDatabaseConfig(std::string_view config, int32_t value)
 {
 	Database& db = Database::getInstance();
 
 	int32_t tmp;
 
 	if (!getDatabaseConfig(config, tmp)) {
-		db.executeQuery(
+		return db.executeQuery(
 		    fmt::format("INSERT INTO `server_config` VALUES ({:s}, '{:d}')", db.escapeString(config), value));
-	} else {
-		db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = '{:d}' WHERE `config` = {:s}", value,
-		                            db.escapeString(config)));
 	}
+	return db.executeQuery(fmt::format("UPDATE `server_config` SET `value` = '{:d}' WHERE `config` = {:s}", value,
+	                                   db.escapeString(config)));
 }

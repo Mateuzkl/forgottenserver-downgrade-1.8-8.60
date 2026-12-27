@@ -211,6 +211,23 @@ float getGlobalRewardRate(lua_State* L, const char* identifier)
 	return 1.0f;
 }
 
+// A whole number between min and max; anything else warns and uses the default.
+int64_t getGlobalIntegerInRange(lua_State* L, const char* identifier, int64_t defaultValue, int64_t min, int64_t max)
+{
+	lua_getglobal(L, identifier);
+	const bool missing = lua_isnil(L, -1);
+	const double number = lua_type(L, -1) == LUA_TNUMBER ? lua_tonumber(L, -1) : std::nan("");
+	lua_pop(L, 1);
+	if (number >= static_cast<double>(min) && number <= static_cast<double>(max) && std::floor(number) == number) {
+		return static_cast<int64_t>(number);
+	}
+	if (!missing) {
+		LOG_WARN(fmt::format("[Warning - ConfigManager::load] {} must be a whole number from {} to {}. Using {}.", identifier,
+		                     min, max, defaultValue));
+	}
+	return defaultValue;
+}
+
 ExperienceStages loadLuaStages(lua_State* L)
 {
 	ExperienceStages stages;
@@ -520,6 +537,9 @@ bool ConfigManager::load()
 	booleans[Boolean::QUICK_LOOT_ENABLED] = getGlobalBoolean(L, "enableQuickLoot", false);
 	booleans[Boolean::QUICK_LOOT_ALLOW_ORDINARY_BOSSES] =
 	    getGlobalBoolean(L, "quickLootAllowOrdinaryBosses", true);
+	booleans[Boolean::LOYALTY_SYSTEM_ENABLED] = getGlobalBoolean(L, "loyaltySystemEnabled", false);
+	booleans[Boolean::LOYALTY_COUNT_FREE_PREMIUM] = getGlobalBoolean(L, "loyaltyCountFreePremium", true);
+	booleans[Boolean::LOYALTY_SKILL_BONUS_ENABLED] = getGlobalBoolean(L, "loyaltySkillBonusEnabled", true);
 	booleans[Boolean::TASK_HUNTING_SYSTEM_ENABLED] = getGlobalBoolean(L, "taskHuntingSystemEnabled", false);
 	booleans[Boolean::BOUNTY_TASKS_ENABLED] = getGlobalBoolean(L, "bountyTasksEnabled", false);
 	booleans[Boolean::WEEKLY_TASKS_ENABLED] = getGlobalBoolean(L, "weeklyTasksEnabled", false);
@@ -845,6 +865,8 @@ bool ConfigManager::load()
 	integers[Integer::AUGMENT_POWERFUL_IMPACT_PERCENT] = getGlobalInteger(L, "augmentPowerfulImpactPercent", 7);
 	integers[Integer::AUGMENT_STRONG_IMPACT_PERCENT] = getGlobalInteger(L, "augmentStrongImpactPercent", 10);
 	integers[Integer::QUICK_LOOT_MAX_CORPSES] = getGlobalInteger(L, "quickLootMaxCorpses", 30);
+	integers[Integer::LOYALTY_POINTS_PER_DAY] = getGlobalIntegerInRange(L, "loyaltyPointsPerDay", 1, 1, 100);
+	integers[Integer::LOYALTY_MAX_BONUS_PERCENT] = getGlobalIntegerInRange(L, "loyaltyMaxBonusPercent", 50, 0, 50);
 	integers[Integer::TASK_BOARD_ACTION_COOLDOWN_MS] =
 	    std::max<int64_t>(0, getGlobalInteger(L, "taskBoardActionCooldownMs", 150));
 	integers[Integer::ECHO_RAID_PORTAL_SPAWN_NUMERATOR] =

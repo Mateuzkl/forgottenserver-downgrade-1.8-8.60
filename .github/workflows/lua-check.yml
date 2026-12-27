@@ -14,6 +14,7 @@ on:
       - ".github/tests/forge_proficiency_transactions.lua"
       - ".github/tests/coin_purchase.lua"
       - ".github/tests/task_reward_rates.lua"
+      - ".github/tests/loyalty_ranking.lua"
       - ".github/tests/event_loot.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
@@ -33,6 +34,7 @@ on:
       - ".github/tests/forge_proficiency_transactions.lua"
       - ".github/tests/coin_purchase.lua"
       - ".github/tests/task_reward_rates.lua"
+      - ".github/tests/loyalty_ranking.lua"
       - ".github/tests/event_loot.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
@@ -94,6 +96,9 @@ jobs:
 
       - name: Test task reward rates
         run: lua5.4 .github/tests/task_reward_rates.lua
+
+      - name: Loyalty ranking contract
+        run: lua5.4 .github/tests/loyalty_ranking.lua
 
       - name: Test event loot rolls
         run: lua5.4 .github/tests/event_loot.lua

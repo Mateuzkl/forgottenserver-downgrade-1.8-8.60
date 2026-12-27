@@ -381,6 +381,18 @@ mysqlDatabase = "forgottenserver"
 mysqlPort = 3306
 mysqlSock = ""
 
+-- Account loyalty. An account earns loyaltyPointsPerDay (1 to 100) for each day that starts
+-- (00:00 UTC) with Premium. loyaltyCountFreePremium also counts every account while freePremium
+-- is on. Points give a title and, with loyaltySkillBonusEnabled, up to loyaltyMaxBonusPercent
+-- (0 to 50) of the accumulated skill and magic progress as extra levels.
+-- Every world of a database needs the same values. Titles: data/scripts/lib/loyalty.lua.
+-- Guide: docs/loyalty.pt-BR.md. Fast server example: loyaltyPointsPerDay = 10.
+loyaltySystemEnabled = false
+loyaltyPointsPerDay = 1
+loyaltyCountFreePremium = true
+loyaltySkillBonusEnabled = true
+loyaltyMaxBonusPercent = 50
+
 -- Misc.
 -- NOTE: classicAttackSpeed set to true makes players constantly attack at regular
 -- intervals regardless of other actions such as item (potion) use. This setting
