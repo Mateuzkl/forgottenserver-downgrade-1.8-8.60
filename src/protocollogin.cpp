@@ -142,11 +142,15 @@ void addBoostedLoginEntry(const OutputMessage_ptr& output, const LoginBoostedEnt
 // different day just because a player connects from another time zone.
 void addEventSchedule(const OutputMessage_ptr& output, bool includeTimes)
 {
-	const auto local = EventSchedule::localTime(std::time(nullptr));
+	const auto now = std::time(nullptr);
+	const auto local = EventSchedule::localTime(now);
 	if (!local) {
 		return;
 	}
 	const auto civil = EventSchedule::civilTime(*local);
+	// TIME clients compare both boundaries with this same civil clock. Keep
+	// their distance from now accurate even across an offset transition.
+	const auto offset = civil.time_since_epoch() - std::chrono::seconds{now};
 	output->addByte(0xA4);
 	output->add<uint32_t>(static_cast<uint32_t>(civil.time_since_epoch().count()));
 	// Bit 0 controls daily boosts. Bit 1 adds civil start/end seconds to each row.
@@ -160,8 +164,8 @@ void addEventSchedule(const OutputMessage_ptr& output, bool includeTimes)
 		output->addString(event.color);
 		output->addByte(std::min(255U, event.priority));
 		if (includeTimes) {
-			output->add<uint32_t>(static_cast<uint32_t>(event.begin.time_since_epoch().count()));
-			output->add<uint32_t>(static_cast<uint32_t>(event.finish.time_since_epoch().count()));
+			output->add<uint32_t>(static_cast<uint32_t>((event.begin.time_since_epoch() + offset).count()));
+			output->add<uint32_t>(static_cast<uint32_t>((event.finish.time_since_epoch() + offset).count()));
 		}
 	}
 	output->addByte(0);

@@ -927,8 +927,8 @@ uint32_t collectQuickLootTile(Game& game, Player* player, const Position& pos, u
 
 static void applyEventRates()
 {
-	if (const auto local = EventSchedule::localTime(std::time(nullptr))) {
-		const auto rates = EventSchedule::calendar.ratesAt(EventSchedule::civilTime(*local));
+	if (const auto now = std::time(nullptr); now != static_cast<std::time_t>(-1)) {
+		const auto rates = EventSchedule::calendar.ratesAt(EventSchedule::Time{std::chrono::seconds{now}});
 		if (rates != EventSchedule::active) {
 			const bool faster = rates.respawn > EventSchedule::active.respawn;
 			EventSchedule::active = rates;

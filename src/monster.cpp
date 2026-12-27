@@ -3201,7 +3201,9 @@ void Monster::death(Creature*)
 					receivedMoonsilver = receivedMoonsilver || moonsilver;
 				} else if (!lootBlock.unique) {
 					// Unique rewards above still have only one eligible recipient and one roll.
-					for (int roll = 0; roll < EventSchedule::active.loot; ++roll) {
+					const int rolls = EventSchedule::active.lootRolls(lootBlock.chance >= MAX_LOOTCHANCE ||
+					                                                 adjustedChance >= MAX_LOOTCHANCE);
+					for (int roll = 0; roll < rolls; ++roll) {
 						if (uniform_random(1, MAX_LOOTCHANCE) > adjustedChance) {
 							continue;
 						}

@@ -50,6 +50,44 @@ inline Time civilTime(const std::tm& local)
 	return sys_days{date} + hours{local.tm_hour} + minutes{local.tm_min} + seconds{local.tm_sec};
 }
 
+inline std::optional<Time> serverWallTime(Time instant)
+{
+	const auto local = localTime(static_cast<std::time_t>(instant.time_since_epoch().count()));
+	if (!local) return std::nullopt;
+	return civilTime(*local);
+}
+
+using WallClock = std::optional<Time> (*)(Time);
+
+// Resolve a wall-clock boundary once, when loading the XML. The offsets on
+// either side of a DST change give two candidates. During a fold the first
+// occurrence wins, even after a reload or a restart in the repeated hour.
+inline std::optional<Time> toInstant(Time civil, WallClock wallAt = serverWallTime)
+{
+	using namespace std::chrono;
+	const auto before = civil - days{1}, after = civil + days{1};
+	const auto left = wallAt(before), right = wallAt(after);
+	if (!left || !right) return std::nullopt;
+	auto first = before + (civil - *left), latest = after + (civil - *right);
+	if (first == latest) return first;
+	if (first > latest) std::swap(first, latest);
+	const auto early = wallAt(first), late = wallAt(latest);
+	if (!early || !late) return std::nullopt;
+	if (*early == civil) return first;
+	if (*late == civil) return latest;
+
+	// A skipped spring-forward time takes effect at the first valid second.
+	if (*early > civil || *late < civil) return std::nullopt;
+	while (latest - first > seconds{1}) {
+		const auto mid = first + (latest - first) / 2;
+		const auto wall = wallAt(mid);
+		if (!wall) return std::nullopt;
+		if (*wall < civil) first = mid;
+		else latest = mid;
+	}
+	return latest;
+}
+
 inline int digits(std::string_view value)
 {
 	int number = 0;
@@ -81,6 +119,8 @@ struct Rates {
 	int xp = 1, loot = 1, skill = 1;
 	int respawn = 1, bestiary = 1, bosstiary = 1, proficiency = 1, taskPoints = 1;
 	bool operator==(const Rates&) const = default;
+
+	int lootRolls(bool guaranteed) const { return guaranteed ? 1 : loot; }
 };
 
 struct Benefit {
@@ -146,7 +186,7 @@ struct Schedule {
 		return rates;
 	}
 
-	bool load(const pugi::xml_node& root)
+	bool load(const pugi::xml_node& root, WallClock wallAt = serverWallTime)
 	{
 		if (!root) return false;
 		const auto save = root.attribute("saveTime").as_string("10:00");
@@ -170,8 +210,11 @@ struct Schedule {
 			    !fitsLoginText(e.description) || !fitsLoginText(e.color)) {
 				return false;
 			}
-			e.begin = *begin;
-			e.finish = *end == *begin ? *end + std::chrono::days{1} : *end;
+			const auto first = toInstant(*begin, wallAt);
+			const auto latest = toInstant(*end == *begin ? *end + std::chrono::days{1} : *end, wallAt);
+			if (!first || !latest || *latest < *first) return false;
+			e.begin = *first;
+			e.finish = *latest;
 			next.push_back(std::move(e));
 		}
 		showBoosted = root.attribute("showBoosted").as_bool(true);

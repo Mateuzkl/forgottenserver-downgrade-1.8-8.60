@@ -817,7 +817,20 @@ function WeeklyTasks.sendWeeklyData(player)
 	if not proto or not proto.sendWeeklyTaskData then
 		return false
 	end
-	return proto.sendWeeklyTaskData(player, protocolData)
+	local sent = proto.sendWeeklyTaskData(player, protocolData)
+	if sent then
+		data.previewRate = TaskBoard.eventMultiplier()
+	end
+	return sent
+end
+
+-- Only refresh previews already sent in this session. Never load unopened
+-- boards or write the temporary multiplier into a saved reward.
+function WeeklyTasks.refreshRewardPreview(player, rate)
+	local data = weeklyCache[getPlayerGuid(player)]
+	if data and data.previewRate and data.previewRate ~= rate then
+		WeeklyTasks.sendWeeklyData(player)
+	end
 end
 
 function WeeklyTasks.setProtocol(protoModule)

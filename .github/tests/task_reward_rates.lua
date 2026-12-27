@@ -399,4 +399,37 @@ assert(refresh.onThink())
 checkRewards(sent[5], 1)
 assert(refresh.onThink())
 equal(#sent, 5, "no duplicate on idle tick")
+-- A completed bounty gets no kill updates. Both boards must still refresh.
+newPlayer() setBountyBase(20000)
+start()
+assert(hunting.sendBasicData(player))
+bounty.openBounty(player)
+bounty.selectTask(player, 0)
+for _ = 1, kills do bounty.onKill(player, 1) end
+weekly.selectDifficulty(player, 0)
+completeWeekly(0, 5)
+local function weeklyPreview()
+	for i = #sent, 1, -1 do
+		local packet = sent[i]
+		if packet[1][2] == 0x53 and packet[2][2] == 1 then return packet[#packet - 6][2] end
+	end
+end
+local _, bountyBase = rewardInPacket()
+local weeklyBase = weeklyPreview()
+assert(bountyBase > 0 and weeklyBase > 0)
+for _, multiplier in ipairs({2, 3, 1}) do
+	sent = {}
+	rate = multiplier
+	assert(refresh.onThink())
+	local _, bountyShown = rewardInPacket()
+	equal(bountyShown, bountyBase * rate, "completed bounty preview")
+	equal(weeklyPreview(), weeklyBase * rate, "weekly preview")
+	local count = #sent
+	assert(refresh.onThink())
+	equal(#sent, count, "no duplicate board previews")
+end
+assert(bounty.claimReward(player))
+equal(player.balance.BountyPoints, bountyBase, "claim after event")
+weekly.saveOnLogout(player)
+equal(rows.player_weekly_tasks.reward_hunting_points, weeklyBase, "base weekly reward persisted")
 print("PASS: task reward rates")

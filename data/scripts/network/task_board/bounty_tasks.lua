@@ -1059,7 +1059,20 @@ function BountyTasks.sendBountyData(player, includeAvailableCreatures)
 		protocolData.availableRaceIds = getPreferredCreatureRaceIds()
 	end
 
-	return protocol.sendBountyTaskData(player, protocolData)
+	local sent = protocol.sendBountyTaskData(player, protocolData)
+	if sent then
+		data.previewRate = TaskBoard.eventMultiplier()
+	end
+	return sent
+end
+
+-- Only refresh previews already sent in this session. Never load unopened
+-- boards or write the temporary multiplier into a saved reward.
+function BountyTasks.refreshRewardPreview(player, rate)
+	local data = bountyCache[getPlayerGuid(player)]
+	if data and data.previewRate and data.previewRate ~= rate then
+		BountyTasks.sendBountyData(player)
+	end
 end
 
 -- ============================================

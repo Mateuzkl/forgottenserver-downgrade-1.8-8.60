@@ -569,8 +569,16 @@ function rewardRefresh.onThink()
 	local rate = TaskBoard.eventMultiplier()
 	if rate ~= lastRate then
 		for _, player in ipairs(Game.getPlayers()) do
-			if sentRewardRates[player:getId()] ~= rate then
-				TaskHunting.sendBasicData(player)
+			if supportsAstra(player) then
+				if sentRewardRates[player:getId()] ~= rate then
+					TaskHunting.sendBasicData(player)
+				end
+				if _TASK_BOARD_BOUNTY_MODULE then
+					_TASK_BOARD_BOUNTY_MODULE.refreshRewardPreview(player, rate)
+				end
+				if _TASK_BOARD_WEEKLY_MODULE then
+					_TASK_BOARD_WEEKLY_MODULE.refreshRewardPreview(player, rate)
+				end
 			end
 		end
 		lastRate = rate
