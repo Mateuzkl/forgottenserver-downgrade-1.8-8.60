@@ -14,6 +14,8 @@
 #include "tasks.h"
 #include "vocation.h"
 
+#include <fmt/ranges.h>
+
 extern Game g_game;
 
 namespace Loyalty {

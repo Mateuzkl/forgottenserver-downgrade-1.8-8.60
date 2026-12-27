@@ -361,4 +361,11 @@ TEST_CASE(cost_of_a_day)
 	sql("DELETE FROM `accounts` WHERE `id` >= 1000000");
 }
 
-TFS_TEST_MAIN()
+int main()
+{
+	if (!std::getenv("TFS_TEST_DB_NAME")) {
+		std::cout << "SKIPPED: set TFS_TEST_DB_NAME to a disposable database\n";
+		return 77;
+	}
+	return tfs::tests::run();
+}
