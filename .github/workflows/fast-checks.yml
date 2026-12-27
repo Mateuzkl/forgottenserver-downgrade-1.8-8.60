@@ -49,6 +49,9 @@ jobs:
       - name: Test Social teams, contacts and inspection
         run: lua5.4 tools/test_social.lua
 
+      - name: Check the monster target compatibility function
+        run: lua5.4 tools/test_monster_target.lua
+
       - name: Test sound port registration
         run: lua5.4 src/tests/test_sound_port.lua
 

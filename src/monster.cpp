@@ -402,7 +402,6 @@ Monster::Monster(const std::shared_ptr<MonsterType>& mType) : Creature(), nameDe
 	baseSpeed = mType->info.baseSpeed;
 	internalLight = mType->info.light;
 	hiddenHealth = mType->info.hiddenHealth;
-	targetList.reserve(24);
 
 	if (ConfigManager::getBoolean(ConfigManager::MONSTER_LEVEL_ENABLED) && mType->info.minLevel > 0 &&
 	    mType->info.maxLevel >= mType->info.minLevel) {

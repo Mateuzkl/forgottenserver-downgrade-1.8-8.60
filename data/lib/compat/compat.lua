@@ -1339,11 +1339,10 @@ function doSetMonsterTarget(cid, target)
 
 	if monster:getMaster() then return true end
 
-	local target = Creature(cid)
-	if target == nil then return false end
+	local creature = Creature(target)
+	if creature == nil then return false end
 
-	monster:selectTarget(target)
-	return true
+	return monster:selectTarget(creature) == true
 end
 doMonsterSetTarget = doSetMonsterTarget
 function doMonsterChangeTarget(cid)
