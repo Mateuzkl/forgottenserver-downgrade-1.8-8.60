@@ -42,16 +42,16 @@ struct PlacedPlayerFixture
 	std::shared_ptr<StaticTile> tile;
 	std::shared_ptr<Player> player;
 
-	static uint16_t findGroundItemId()
+	static ItemId findGroundItemId()
 	{
-		static const uint16_t groundId = [] {
+		static const ItemId groundId = []() -> ItemId {
 			for (size_t id = 1; id < Item::items.size(); ++id) {
 				const auto& type = Item::items[id];
 				if (type.id != 0 && type.isGroundTile() && !type.blockSolid && !type.blockPathFind) {
 					return type.id;
 				}
 			}
-			return uint16_t{0};
+			return 0;
 		}();
 		CHECK(groundId != 0);
 		return groundId;

@@ -186,7 +186,7 @@ int luaZoneGetItems(lua_State* L)
 	}
 
 	const bool isFiltered = isNumber(L, 2);
-	const auto itemId = getInteger<uint16_t>(L, 2, 0);
+	const auto itemId = getInteger<ItemId>(L, 2, 0);
 
 	lua_createtable(L, static_cast<int>(zone->getPositions().size() * 8), 0);
 	int index = 0;
@@ -299,7 +299,7 @@ int luaZoneGetItemCount(lua_State* L)
 	}
 
 	const bool isFiltered = isNumber(L, 2);
-	const auto itemId = getInteger<uint16_t>(L, 2, 0);
+	const auto itemId = getInteger<ItemId>(L, 2, 0);
 	size_t count = 0;
 
 	for (const Position& position : zone->getPositions()) {

@@ -313,10 +313,10 @@ public:
 	                                  slots_t slot = CONST_SLOT_WHEREEVER);
 	// commit: run once every item was added; returning false removes them again (as on a
 	// failed add) and the result is RETURNVALUE_NOTPOSSIBLE.
-	ReturnValue internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count, int32_t subType = -1,
+	ReturnValue internalPlayerAddItemsExact(Player* player, ItemId itemId, uint32_t count, int32_t subType = -1,
 	                                       uint8_t tier = 0, const std::function<bool()>& commit = {});
-	ReturnValue internalPlayerExchangeItemsExact(Player* player, uint16_t removeItemId, uint32_t removeCount,
-	                                             uint16_t addItemId, uint32_t addCount, int32_t removeSubType = -1,
+	ReturnValue internalPlayerExchangeItemsExact(Player* player, ItemId removeItemId, uint32_t removeCount,
+	                                             ItemId addItemId, uint32_t addCount, int32_t removeSubType = -1,
 	                                             int32_t addSubType = -1);
 
 	/**
@@ -328,7 +328,7 @@ public:
 	 * \param depthSearch if true it will check child containers aswell
 	 * \returns A pointer to the item to an item and nullptr if not found
 	 */
-	Item* findItemOfType(Cylinder* cylinder, uint16_t itemId, bool depthSearch = true, int32_t subType = -1) const;
+	Item* findItemOfType(Cylinder* cylinder, ItemId itemId, bool depthSearch = true, int32_t subType = -1) const;
 
 	/**
 	 * Remove/Add item(s) with a monetary value
@@ -356,7 +356,7 @@ public:
 	 * \param newCount is the new count value, use default value (-1) to not change it
 	 * \returns true if the transformation was successful
 	 */
-	Item* transformItem(Item* item, uint16_t newId, int32_t newCount = -1, bool notify = true);
+	Item* transformItem(Item* item, ItemId newId, int32_t newCount = -1, bool notify = true);
 
 	/**
 	 * Re-sends an item after one of its runtime attributes changes without a
@@ -413,16 +413,16 @@ public:
 	void broadcastMessage(std::string_view text, MessageClasses type) const;
 
 	// Implementation of player invoked events
-	void playerMoveThing(uint32_t playerId, const Position& fromPos, uint16_t spriteId, uint8_t fromStackPos,
+	void playerMoveThing(uint32_t playerId, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
 	                     const Position& toPos, uint8_t count);
-	void playerEquipItem(uint32_t playerId, uint16_t itemId, bool hasTier = false, uint8_t tier = 0);
+	void playerEquipItem(uint32_t playerId, ItemId itemId, bool hasTier = false, uint8_t tier = 0);
 	void playerMoveCreatureByID(uint32_t playerId, uint32_t movingCreatureId, const Position& movingCreatureOrigPos,
 	                            const Position& toPos);
 	void playerMoveCreature(Player* player, Creature* movingCreature, const Position& movingCreatureOrigPos,
 	                        Tile* toTile);
-	void playerMoveItemByPlayerID(uint32_t playerId, const Position& fromPos, uint16_t spriteId, uint8_t fromStackPos,
+	void playerMoveItemByPlayerID(uint32_t playerId, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
 	                              const Position& toPos, uint8_t count);
-	void playerMoveItem(Player* player, const Position& fromPos, uint16_t spriteId, uint8_t fromStackPos,
+	void playerMoveItem(Player* player, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
 	                    const Position& toPos, uint8_t count, Item* item, Cylinder* toCylinder);
 	void playerMove(uint32_t playerId, Direction direction);
 	void playerCreatePrivateChannel(uint32_t playerId);
@@ -436,44 +436,44 @@ public:
 	void playerReceivePing(uint32_t playerId);
 	void playerAutoWalk(uint32_t playerId, const std::vector<Direction>& listDir);
 	void playerStopAutoWalk(uint32_t playerId);
-	void playerUseItemEx(uint32_t playerId, const Position& fromPos, uint8_t fromStackPos, uint16_t fromSpriteId,
-	                     const Position& toPos, uint8_t toStackPos, uint16_t toSpriteId);
-	void playerUseItem(uint32_t playerId, const Position& pos, uint8_t stackPos, uint8_t index, uint16_t spriteId);
+	void playerUseItemEx(uint32_t playerId, const Position& fromPos, uint8_t fromStackPos, ItemId fromSpriteId,
+	                     const Position& toPos, uint8_t toStackPos, ItemId toSpriteId);
+	void playerUseItem(uint32_t playerId, const Position& pos, uint8_t stackPos, uint8_t index, ItemId spriteId);
 	void playerBrowseField(uint32_t playerId, const Position& pos);
 	void playerSeekInContainer(uint32_t playerId, uint8_t containerId, uint16_t index);
 	void playerInspectItem(uint32_t playerId, const Position& pos);
-	void playerInspectItem(uint32_t playerId, uint16_t itemId, uint8_t itemCount, uint8_t inspectionType);
+	void playerInspectItem(uint32_t playerId, ItemId itemId, uint8_t itemCount, uint8_t inspectionType);
 	void playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Position& pos, uint8_t stackPos,
-	                            uint16_t itemId, uint8_t direction, bool podiumVisible, bool creatureVisible);
+	                            ItemId itemId, uint8_t direction, bool podiumVisible, bool creatureVisible);
 	void playerUseWithCreature(uint32_t playerId, const Position& fromPos, uint8_t fromStackPos, uint32_t creatureId,
-	                           uint16_t spriteId);
-	void playerQuickLoot(uint32_t playerId, const Position& pos, uint16_t itemId, uint8_t stackPos,
+	                           ItemId spriteId);
+	void playerQuickLoot(uint32_t playerId, const Position& pos, ItemId itemId, uint8_t stackPos,
 	                     bool lootAllCorpses);
 	void playerLootNearby(uint32_t playerId);
 	void playerQuickLootCorpse(uint32_t playerId, Container* container);
 	void playerSetManagedLootContainer(uint32_t playerId, ObjectCategory_t category, const Position& pos,
-	                                   uint16_t itemId, uint8_t stackPos, bool isLootContainer);
+	                                   ItemId itemId, uint8_t stackPos, bool isLootContainer);
 	void playerClearManagedLootContainer(uint32_t playerId, ObjectCategory_t category, bool isLootContainer);
 	void playerOpenManagedLootContainer(uint32_t playerId, ObjectCategory_t category, bool isLootContainer);
 	void playerSetQuickLootFallback(uint32_t playerId, bool fallback);
-	void playerQuickLootBlackWhitelist(uint32_t playerId, QuickLootFilter_t filter, std::vector<uint16_t> itemIds);
+	void playerQuickLootBlackWhitelist(uint32_t playerId, QuickLootFilter_t filter, std::vector<ItemId> itemIds);
 	void playerCloseContainer(uint32_t playerId, uint8_t cid);
 	void playerMoveUpContainer(uint32_t playerId, uint8_t cid);
 	void playerUpdateContainer(uint32_t playerId, uint8_t cid);
-	void playerRotateItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const uint16_t spriteId);
-	void playerWrapableItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const uint16_t spriteId);
+	void playerRotateItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const ItemId spriteId);
+	void playerWrapableItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const ItemId spriteId);
 	void playerWriteItem(uint32_t playerId, uint32_t windowTextId, std::string_view text);
 	void playerUpdateHouseWindow(uint32_t playerId, uint8_t listId, uint32_t windowTextId, std::string_view text);
 	void playerRequestTrade(uint32_t playerId, const Position& pos, uint8_t stackPos, uint32_t tradePlayerId,
-	                        uint16_t spriteId);
+	                        ItemId spriteId);
 	void playerAcceptTrade(uint32_t playerId);
 	void playerLookInTrade(uint32_t playerId, bool lookAtCounterOffer, uint8_t index);
-	void playerPurchaseItem(uint32_t playerId, uint16_t spriteId, uint8_t count, uint16_t amount, bool ignoreCap = false,
+	void playerPurchaseItem(uint32_t playerId, ItemId spriteId, uint8_t count, uint16_t amount, bool ignoreCap = false,
 	                        bool inBackpacks = false);
-	void playerSellItem(uint32_t playerId, uint16_t spriteId, uint8_t count, uint16_t amount,
+	void playerSellItem(uint32_t playerId, ItemId spriteId, uint8_t count, uint16_t amount,
 	                    bool ignoreEquipped = false);
 	void playerCloseShop(uint32_t playerId);
-	void playerLookInShop(uint32_t playerId, uint16_t spriteId, uint8_t count);
+	void playerLookInShop(uint32_t playerId, ItemId spriteId, uint8_t count);
 	void playerCloseTrade(uint32_t playerId);
 	void playerSetAttackedCreature(uint32_t playerId, uint32_t creatureId);
 	void playerFollowCreature(uint32_t playerId, uint32_t creatureId);

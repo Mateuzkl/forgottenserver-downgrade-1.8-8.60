@@ -471,14 +471,14 @@ class Item : virtual public Thing, public std::enable_shared_from_this<Item>
 public:
 	// Factory member to create item of right type based on type
 	// fromMap: scenery that nobody can pick up gets no UID, which costs more memory than the item.
-	[[nodiscard]] static std::shared_ptr<Item> CreateItem(const uint16_t type, uint16_t count = 0, bool fromMap = false);
+	[[nodiscard]] static std::shared_ptr<Item> CreateItem(const ItemId type, uint16_t count = 0, bool fromMap = false);
 	static void clearGlobalRegistry();
-	[[nodiscard]] static std::shared_ptr<Container> CreateItemAsContainer(const uint16_t type, uint16_t size);
+	[[nodiscard]] static std::shared_ptr<Container> CreateItemAsContainer(const ItemId type, uint16_t size);
 	[[nodiscard]] static std::shared_ptr<Item> CreateItem(PropStream& propStream);
 	static Items items;
 
 	// Constructor for items
-	Item(const uint16_t type, uint16_t count = 0);
+	Item(const ItemId type, uint16_t count = 0);
 	Item(const Item& i);
 	[[nodiscard]] virtual std::shared_ptr<Item> clone() const;
 
@@ -715,9 +715,9 @@ public:
 	bool isPushable() const override final { return isMoveable(); }
 	int32_t getThrowRange() const override final { return (isPickupable() ? 15 : 2); }
 
-	uint16_t getID() const { return id; }
-	uint16_t getClientID() const { return items[id].id; }
-	void setID(uint16_t newid);
+	ItemId getID() const { return id; }
+	ItemId getClientID() const { return items[id].id; }
+	void setID(ItemId newid);
 
 	// Returns the player that is holding this item in his inventory
 	const Player* getHoldingPlayer() const;
@@ -1049,7 +1049,7 @@ public:
 protected:
 	ObserverPtr<Cylinder> parent = nullptr;
 
-	uint16_t id; // the same id as in ItemType
+	ItemId id; // the same id as in ItemType
 
 private:
 	std::string getWeightDescription(uint32_t weight) const;

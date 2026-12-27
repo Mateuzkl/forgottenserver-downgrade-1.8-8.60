@@ -712,7 +712,7 @@ local function writeAstraMonster(out, name)
 	local outfit = getMonsterOutfit(name)
 	out:addU16(outfit.lookType or 0)
 	if (outfit.lookType or 0) == 0 then
-		out:addU16(outfit.lookTypeEx or 0)
+		out:addRawItemId(outfit.lookTypeEx or 0)
 		return
 	end
 	out:addByte(outfit.lookHead or 0)

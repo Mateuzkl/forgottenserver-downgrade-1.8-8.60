@@ -437,6 +437,18 @@ class ProtocolSpectator {
                 o->sendLoyalty();
         }
 
+        // After a reload that brought the first item id above 65535.
+        void disconnectWithoutWideItemIds() {
+            if (auto o = owner.lock())
+                o->disconnectWithoutWideItemIds();
+
+            for (auto &it : spectators)
+                it->disconnectWithoutWideItemIds();
+
+            for (auto &spy : spyClients_)
+                spy->disconnectWithoutWideItemIds();
+        }
+
         void sendSkills() {
             auto o = owner.lock();
             if (o)
@@ -635,10 +647,6 @@ class ProtocolSpectator {
                 it->sendTextWindow(windowTextId, itemId, text);
         }
 
-        void sendTextWindow(uint32_t windowTextId, uint16_t itemId, std::string_view text) {
-            sendTextWindow(windowTextId, static_cast<uint32_t>(itemId), text);
-        }
-
         void sendHouseWindow(uint32_t windowTextId, std::string_view text) {
             auto o = owner.lock();
             if (o)
@@ -654,14 +662,14 @@ class ProtocolSpectator {
                 o->sendOutfitWindow();
         }
 
-        void sendItemInspection(std::shared_ptr<Item> item = nullptr, uint16_t itemId = 0, uint8_t itemCount = 1,
+        void sendItemInspection(std::shared_ptr<Item> item = nullptr, ItemId itemId = 0, uint8_t itemCount = 1,
                                 uint8_t inspectionType = INSPECT_NORMALOBJECT) {
             auto o = owner.lock();
             if (o)
                 o->sendItemInspection(item, itemId, itemCount, inspectionType);
         }
 
-        void sendMonsterPodiumWindow(const Item* podium, const Position& position, uint16_t itemId, uint8_t stackPos) {
+        void sendMonsterPodiumWindow(const Item* podium, const Position& position, ItemId itemId, uint8_t stackPos) {
             auto o = owner.lock();
             if (o)
                 o->sendMonsterPodiumWindow(podium, position, itemId, stackPos);
@@ -1138,6 +1146,7 @@ class ProtocolSpectator {
 
         friend class ProtocolGame;
         friend class Player;
+        friend class Items;
         friend class SpySystem;
 
         std::weak_ptr<ProtocolGame> owner;

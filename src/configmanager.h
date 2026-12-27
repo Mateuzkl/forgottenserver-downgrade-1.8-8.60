@@ -4,6 +4,8 @@
 #ifndef FS_CONFIGMANAGER_H
 #define FS_CONFIGMANAGER_H
 
+#include "itemid.h"
+
 namespace ConfigManager {
 
 enum Boolean
@@ -451,9 +453,9 @@ float getFloat(float_config_t what);
 float getExperienceStage(uint32_t level);
 float getSkillStage(uint32_t level);
 float getMagicLevelStage(uint32_t level);
-const std::vector<uint16_t>& getBlockedTeleportIds();
-const std::vector<uint16_t>& getTokenProtectionExceptions();
-const std::set<uint16_t>& getAutoLootMoneyIds();
+const std::vector<ItemId>& getBlockedTeleportIds();
+const std::vector<ItemId>& getTokenProtectionExceptions();
+const std::set<ItemId>& getAutoLootMoneyIds();
 
 bool setBoolean(Boolean what, bool value);
 bool setString(String what, std::string_view value);

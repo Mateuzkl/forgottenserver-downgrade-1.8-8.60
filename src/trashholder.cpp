@@ -55,7 +55,7 @@ void TrashHolder::addThing(int32_t, Thing* thing)
 	}
 }
 
-void TrashHolder::updateThing(Thing*, uint16_t, uint32_t)
+void TrashHolder::updateThing(Thing*, ItemId, uint32_t)
 {
 	//
 }

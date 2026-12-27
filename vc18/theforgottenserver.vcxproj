@@ -386,6 +386,7 @@
     <ClInclude Include="..\src\loyalty.h" />
     <ClInclude Include="..\src\lootcollection.h" />
     <ClInclude Include="..\src\items.h" />
+    <ClInclude Include="..\src\itemid.h" />
     <ClInclude Include="..\src\imbuement.h" />
     <ClInclude Include="..\src\instance_utils.h" />
     <ClInclude Include="..\src\kv\kv.h" />

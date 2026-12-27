@@ -57,8 +57,8 @@ public:
 	void clear(bool fromLua) override final;
 
 	// public access for items.xml script attribute registration
-	using MoveListMap = std::map<uint16_t, MoveEventList>;
-	void addEvent(MoveEvent moveEvent, uint16_t id, MoveListMap& map);
+	using MoveListMap = std::map<ItemId, MoveEventList>;
+	void addEvent(MoveEvent moveEvent, ItemId id, MoveListMap& map);
 	MoveListMap& getItemIdMap() { return itemIdMap; }
 	LuaScriptInterface* getScriptInterfacePtr() { return &scriptInterface; }
 
@@ -134,11 +134,11 @@ public:
 
 	auto stealItemIdRange()
 	{
-		std::vector<uint16_t> ret{};
+		std::vector<ItemId> ret{};
 		std::swap(itemIdRange, ret);
 		return ret;
 	}
-	void addItemId(uint16_t id) { itemIdRange.emplace_back(id); }
+	void addItemId(ItemId id) { itemIdRange.emplace_back(id); }
 
 	auto stealActionIdRange()
 	{
@@ -217,7 +217,7 @@ private:
 	std::unordered_set<uint16_t> vocationEquipSet;
 	bool tileItem = false;
 
-	std::vector<uint16_t> itemIdRange;
+	std::vector<ItemId> itemIdRange;
 	std::vector<uint16_t> actionIdRange;
 	std::vector<uint16_t> uniqueIdRange;
 	std::vector<uint16_t> zoneIdRange;

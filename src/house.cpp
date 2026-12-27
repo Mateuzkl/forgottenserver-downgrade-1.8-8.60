@@ -863,7 +863,7 @@ bool HouseItemMoves::addTemporary(Item& item, Container& destination)
 	return destination.getThingIndex(&item) != -1;
 }
 
-std::shared_ptr<Item> HouseItemMoves::wrap(const std::shared_ptr<Item>& item, uint16_t wrapId)
+std::shared_ptr<Item> HouseItemMoves::wrap(const std::shared_ptr<Item>& item, ItemId wrapId)
 {
 	auto change = record(item);
 	change.replacement = g_game.getItemSharedRef(g_game.transformItem(item.get(), wrapId, -1, false));
@@ -965,7 +965,7 @@ bool House::transferToDepot(Player* player, HouseItemMoves* moves) const
 		}
 	}
 
-	const auto wrap = [&](const std::shared_ptr<Item>& item, uint16_t wrapId) {
+	const auto wrap = [&](const std::shared_ptr<Item>& item, ItemId wrapId) {
 		return moves ? moves->wrap(item, wrapId) : g_game.getItemSharedRef(g_game.transformItem(item.get(), wrapId));
 	};
 	const auto move = [&](Item* item) {
@@ -1022,7 +1022,7 @@ bool House::transferToDepot(Player* player, HouseItemMoves* moves) const
 							continue;
 						}
 						if (child->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
-							uint16_t wrapId = static_cast<uint16_t>(child->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
+							ItemId wrapId = static_cast<ItemId>(child->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
 							if (wrapId != 0) {
 								processedChild = wrap(child, wrapId);
 								if (!processedChild) {
@@ -1050,7 +1050,7 @@ bool House::transferToDepot(Player* player, HouseItemMoves* moves) const
 				continue;
 			}
 			if (processedItem->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
-				uint16_t wrapId = static_cast<uint16_t>(processedItem->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
+				ItemId wrapId = static_cast<ItemId>(processedItem->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
 				if (wrapId != 0) {
 					processedItem = wrap(processedItem, wrapId);
 					if (!processedItem) {
@@ -1492,7 +1492,7 @@ bool AccessList::isInList(const Player* player) const
 	return rank && guildRankList.contains(rank->id);
 }
 
-Door::Door(uint16_t type) : Item(type) {}
+Door::Door(ItemId type) : Item(type) {}
 
 Attr_ReadValue Door::readAttr(AttrTypes_t attr, PropStream& propStream)
 {

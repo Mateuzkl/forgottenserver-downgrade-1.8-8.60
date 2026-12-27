@@ -115,9 +115,9 @@ end
 | Antes | Depois |
 |---|---|
 | `76.lua` real, última | `76.lua` igual, `77.lua` real (coluna `accounts.loyalty_points`), `78.lua` marcador |
-| banco em 77 | banco em 78 |
+| banco em 77 | banco em 78, e em 79 com os [IDs de 32 bits](item-ids.pt-BR.md) |
 
-Para criar a próxima migração: transforme `78.lua` na migração real e crie `79.lua` como marcador. O
+Para criar a próxima migração: transforme `79.lua` na migração real e crie `80.lua` como marcador. O
 carregador só aceita o marcador se o arquivo tiver exatamente esse conteúdo (espaços e quebras de linha
 livres) e nenhum arquivo de número maior. Qualquer outro `false`, erro de SQL ou de Lua para o servidor.
 
@@ -125,10 +125,10 @@ livres) e nenhum arquivo de número maior. Qualquer outro `false`, erro de SQL o
 
 1. Faça backup do banco, do binário e da pasta `data`.
 2. Pare **todos** os mundos do banco.
-3. Troque o binário e a pasta `data` juntos. O binário antigo não conhece o marcador `78.lua` e não inicia com ele.
+3. Troque o binário e a pasta `data` juntos. O binário antigo não conhece o marcador `79.lua` e não inicia com ele.
 4. Inicie um mundo com o Loyalty ainda desligado. Confira:
    ```sql
-   SELECT value FROM server_config WHERE config = 'db_version';   -- 78
+   SELECT value FROM server_config WHERE config = 'db_version';   -- 79
    SHOW COLUMNS FROM accounts LIKE 'loyalty_points';              -- int unsigned, NOT NULL, 0
    ```
 5. Inicie os outros mundos. Depois ligue a opção em todos e reinicie.

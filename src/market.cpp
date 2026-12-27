@@ -40,7 +40,7 @@ MarketOfferRecord readOffer(const DBResult_ptr& result)
 	offer.id = result->getNumber<uint32_t>("id");
 	offer.playerId = result->getNumber<uint32_t>("player_id");
 	offer.sale = result->getNumber<uint8_t>("sale");
-	offer.itemId = result->getNumber<uint16_t>("itemtype");
+	offer.itemId = result->getNumber<ItemId>("itemtype");
 	offer.amount = result->getNumber<uint32_t>("amount");
 	offer.created = result->getNumber<uint32_t>("created");
 	offer.anonymous = result->getNumber<uint8_t>("anonymous") != 0;
@@ -132,7 +132,7 @@ std::vector<MarketOfferRecord> Market::getOwnOffers(uint32_t playerId, uint32_t 
 		OFFER_COLUMNS, playerId, worldAnd("mo"), limit), limit);
 }
 
-std::vector<MarketOfferRecord> Market::getItemOffers(uint16_t itemId, uint8_t sale, uint32_t limit)
+std::vector<MarketOfferRecord> Market::getItemOffers(ItemId itemId, uint8_t sale, uint32_t limit)
 {
 	limit = clampLimit(limit, MAX_PACKET_OFFERS);
 	if (sale > 1) {
@@ -173,7 +173,7 @@ std::vector<MarketOfferRecord> Market::getHistory(uint32_t playerId, uint32_t li
 		offer.id = result->getNumber<uint32_t>("id");
 		offer.playerId = result->getNumber<uint32_t>("player_id");
 		offer.sale = result->getNumber<uint8_t>("sale");
-		offer.itemId = result->getNumber<uint16_t>("itemtype");
+		offer.itemId = result->getNumber<ItemId>("itemtype");
 		offer.amount = result->getNumber<uint32_t>("amount");
 		offer.created = result->getNumber<uint32_t>("inserted");
 		offer.price = result->getNumber<uint32_t>("price");
@@ -184,7 +184,7 @@ std::vector<MarketOfferRecord> Market::getHistory(uint32_t playerId, uint32_t li
 	return offers;
 }
 
-std::vector<MarketStatisticRecord> Market::getStatistics(uint16_t itemId, uint8_t sale,
+std::vector<MarketStatisticRecord> Market::getStatistics(ItemId itemId, uint8_t sale,
 	                                                                 uint32_t firstDay, uint32_t limit)
 {
 	limit = clampLimit(limit, MAX_STATISTIC_DAYS);
@@ -252,7 +252,7 @@ bool Market::claimOffer(uint32_t offerId, uint32_t expectedAmount, uint32_t acce
 		acceptedAmount, offerId, expectedAmount, ownerGuard));
 }
 
-bool Market::addHistory(uint32_t playerId, uint8_t sale, uint16_t itemId, uint32_t amount,
+bool Market::addHistory(uint32_t playerId, uint8_t sale, ItemId itemId, uint32_t amount,
 	                                uint32_t price, uint8_t tier, uint32_t expiresAt, uint32_t inserted,
 	                                uint8_t state)
 {
@@ -268,7 +268,7 @@ bool Market::addHistory(uint32_t playerId, uint8_t sale, uint16_t itemId, uint32
 
 namespace {
 
-std::unordered_map<uint16_t, uint64_t> averagePrices;
+std::unordered_map<ItemId, uint64_t> averagePrices;
 
 } // namespace
 
@@ -307,11 +307,11 @@ void Market::loadAveragePrices()
 		return;
 	}
 	do {
-		averagePrices[result->getNumber<uint16_t>("itemtype")] = result->getNumber<uint64_t>("average");
+		averagePrices[result->getNumber<ItemId>("itemtype")] = result->getNumber<uint64_t>("average");
 	} while (result->next());
 }
 
-uint64_t Market::getAveragePrice(uint16_t itemId)
+uint64_t Market::getAveragePrice(ItemId itemId)
 {
 	const auto it = averagePrices.find(itemId);
 	return it != averagePrices.end() ? it->second : 0;
@@ -328,7 +328,7 @@ std::optional<bool> marketResult(SaveManager::AtomicSaveResult result, Player* /
 }
 
 bool enqueueDelivery(const std::string& eventKey, uint32_t offerId, uint32_t playerId,
-                     uint32_t depotId, uint16_t itemId, uint32_t amount, const std::string& attributes, uint64_t bankCredit)
+                     uint32_t depotId, ItemId itemId, uint32_t amount, const std::string& attributes, uint64_t bankCredit)
 {
 	if (depotId > Market::MAX_INBOX_DEPOT_ID) {
 		LOG_ERROR(fmt::format("[Market] Invalid inbox depot={} guid={}; offer unchanged", depotId, playerId));
@@ -453,7 +453,7 @@ std::optional<MarketDeliveryStatus> Market::getDeliveryStatus(uint32_t playerId,
 		return std::nullopt;
 	}
 	return MarketDeliveryStatus{row->getNumber<uint64_t>("id"), row->getNumber<uint32_t>("depot_id"),
-	    row->getNumber<uint16_t>("itemtype"), row->getNumber<uint32_t>("amount"),
+	    row->getNumber<ItemId>("itemtype"), row->getNumber<uint32_t>("amount"),
 	    row->getNumber<uint64_t>("bank_credit"), row->getString("state") == "applied"};
 }
 
@@ -632,7 +632,7 @@ bool Market::isExpired(uint32_t created, uint32_t duration, uint64_t now)
 	return uint64_t{created} + duration <= now;
 }
 
-bool Market::validateDelivery(uint16_t itemId, uint32_t amount, const std::string& attributes)
+bool Market::validateDelivery(ItemId itemId, uint32_t amount, const std::string& attributes)
 {
 	if (Item::items[itemId].id == 0 || amount == 0 || amount > MAX_DELIVERY_AMOUNT ||
 	    attributes.size() > MAX_DELIVERY_ATTRIBUTES || (!attributes.empty() && amount != 1)) {
@@ -646,7 +646,7 @@ bool Market::validateDelivery(uint16_t itemId, uint32_t amount, const std::strin
 	return true;
 }
 
-bool Market::buildDeliveryItems(uint16_t itemId, uint32_t amount, const std::string& attributes,
+bool Market::buildDeliveryItems(ItemId itemId, uint32_t amount, const std::string& attributes,
                                 std::vector<std::shared_ptr<Item>>& items)
 {
 	items.clear();
@@ -816,7 +816,7 @@ bool Market::processDeliveryBatch(Player* player, size_t& rowsLeft, size_t& item
 	do {
 		--rowsLeft; // invalid rows consume work too; backoff prevents head-of-line starvation
 		const uint64_t id = rows->getNumber<uint64_t>("id");
-		const uint16_t itemId = rows->getNumber<uint16_t>("itemtype");
+		const ItemId itemId = rows->getNumber<ItemId>("itemtype");
 		const uint32_t total = rows->getNumber<uint32_t>("amount");
 		const uint32_t prior = rows->getNumber<uint32_t>("delivered_amount");
 		const uint32_t depotId = rows->getNumber<uint32_t>("depot_id");

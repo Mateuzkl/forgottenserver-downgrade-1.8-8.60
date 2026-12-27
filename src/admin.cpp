@@ -89,7 +89,7 @@ std::shared_ptr<Item> Admin::createMail(const std::string& xmlData, std::string&
 		return nullptr; 
 	}
 
-	uint16_t itemId = root.attribute("id").as_uint(ITEM_PARCEL);
+	ItemId itemId = root.attribute("id").as_uint(ITEM_PARCEL);
 	auto mailItem = Item::CreateItem(itemId);
 	if (!mailItem) {
 		return nullptr;

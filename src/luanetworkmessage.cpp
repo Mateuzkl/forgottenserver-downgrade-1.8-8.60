@@ -171,6 +171,18 @@ int luaNetworkMessageGetU16(lua_State* L)
 	return 1;
 }
 
+int luaNetworkMessageGetItemId(lua_State* L)
+{
+	// networkMessage:getItemId()
+	const auto& message = getNetworkMessage(L);
+	if (message) {
+		lua_pushinteger(L, message->getItemId());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
 int luaNetworkMessageGetU32(lua_State* L)
 {
 	// networkMessage:getU32()
@@ -356,9 +368,9 @@ int luaNetworkMessageAddItemId(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -379,6 +391,19 @@ int luaNetworkMessageAddItemId(lua_State* L)
 		message->addItemId(itemId);
 	}
 	pushBoolean(L, true);
+	return 1;
+}
+
+int luaNetworkMessageAddRawItemId(lua_State* L)
+{
+	// networkMessage:addRawItemId(itemId)
+	const auto& message = getNetworkMessage(L);
+	if (message) {
+		message->addRawItemId(getInteger<ItemId>(L, 2));
+		pushBoolean(L, true);
+	} else {
+		lua_pushnil(L);
+	}
 	return 1;
 }
 
@@ -491,6 +516,7 @@ void LuaScriptInterface::registerNetworkMessage()
 
 	registerMethod("NetworkMessage", "getByte", luaNetworkMessageGetByte);
 	registerMethod("NetworkMessage", "getU16", luaNetworkMessageGetU16);
+	registerMethod("NetworkMessage", "getItemId", luaNetworkMessageGetItemId);
 	registerMethod("NetworkMessage", "getU32", luaNetworkMessageGetU32);
 	registerMethod("NetworkMessage", "getU64", luaNetworkMessageGetU64);
 	registerMethod("NetworkMessage", "getString", luaNetworkMessageGetString);
@@ -505,6 +531,7 @@ void LuaScriptInterface::registerNetworkMessage()
 	registerMethod("NetworkMessage", "addDouble", luaNetworkMessageAddDouble);
 	registerMethod("NetworkMessage", "addItem", luaNetworkMessageAddItem);
 	registerMethod("NetworkMessage", "addItemId", luaNetworkMessageAddItemId);
+	registerMethod("NetworkMessage", "addRawItemId", luaNetworkMessageAddRawItemId);
 
 	registerMethod("NetworkMessage", "reset", luaNetworkMessageReset);
 	registerMethod("NetworkMessage", "seek", luaNetworkMessageSeek);

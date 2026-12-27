@@ -514,6 +514,7 @@ Items::Items()
 void Items::clear()
 {
 	items.clear();
+	wideIds = false;
 	nameToItems.clear();
 	currencyItems.clear();
 	inventory.clear();
@@ -521,9 +522,22 @@ void Items::clear()
 
 bool Items::reload()
 {
+	// Read the file apart first: a refused one must not leave the server with half of its items.
+	if (Items check; !check.loadFromOtb("data/items/items.otb")) {
+		LOG_ERROR("[Items::reload] items.otb was refused; the items in use were kept.");
+		return false;
+	}
+
 	ProtocolGame::invalidateItemValuesCache();
 	clear();
 	loadFromOtb("data/items/items.otb");
+	if (wideIds) {
+		for (const auto& player : g_game.getPlayers()) {
+			if (player->client) {
+				player->client->disconnectWithoutWideItemIds();
+			}
+		}
+	}
 
 	g_moveEvents->reload();
 	g_weapons->reload();
@@ -603,8 +617,7 @@ bool Items::loadFromOtb(const std::string& file)
 			return false;
 		}
 
-		uint16_t ignoredLegacyId = 0;
-		uint16_t clientId = 0;
+		ItemId clientId = 0;
 		uint16_t speed = 0;
 		uint16_t wareId = 0;
 		uint8_t lightLevel = 0;
@@ -620,24 +633,26 @@ bool Items::loadFromOtb(const std::string& file)
 
 			switch (attrib) {
 				case ITEM_ATTR_SERVERID: {
-					if (datalen != sizeof(uint16_t)) {
-						return false;
-					}
-
-					if (!stream.read<uint16_t>(ignoredLegacyId)) {
+					// Legacy id, two or four bytes. The client id is the only one in use.
+					if ((datalen != sizeof(uint16_t) && datalen != sizeof(uint32_t)) || !stream.skip(datalen)) {
 						return false;
 					}
 					break;
 				}
 
 				case ITEM_ATTR_CLIENTID: {
-					if (datalen != sizeof(uint16_t)) {
-						return false;
+					if (datalen == sizeof(uint32_t)) {
+						if (!stream.read<uint32_t>(clientId)) {
+							return false;
+						}
+						break;
 					}
 
-					if (!stream.read<uint16_t>(clientId)) {
+					uint16_t shortId;
+					if (datalen != sizeof(uint16_t) || !stream.read<uint16_t>(shortId)) {
 						return false;
 					}
+					clientId = shortId;
 					break;
 				}
 
@@ -705,6 +720,14 @@ bool Items::loadFromOtb(const std::string& file)
 				}
 			}
 		}
+
+		// The table is indexed by id, so a damaged file must not ask for all the memory.
+		if (clientId > MAX_ITEM_ID || isReservedItemId(clientId)) {
+			LOG_ERROR(fmt::format("[Items::loadFromOtb] Item id {} is not allowed: the highest is {} and {} to {} are reserved.",
+			                      clientId, MAX_ITEM_ID, WIDE_ITEM_ID, FIRST_WIDE_ITEM_ID - 1));
+			return false;
+		}
+		wideIds = wideIds || clientId >= FIRST_WIDE_ITEM_ID;
 
 		// store the found item
 		if (clientId >= items.size()) {
@@ -855,7 +878,7 @@ bool Items::loadFromXml()
 	for (auto itemNode : doc.child("items").children()) {
 		pugi::xml_attribute idAttribute = itemNode.attribute("id");
 		if (idAttribute) {
-			parseItemNode(itemNode, pugi::cast<uint16_t>(idAttribute.value()));
+			parseItemNode(itemNode, pugi::cast<ItemId>(idAttribute.value()));
 			continue;
 		}
 
@@ -871,8 +894,8 @@ bool Items::loadFromXml()
 			continue;
 		}
 
-		uint16_t id = pugi::cast<uint16_t>(fromIdAttribute.value());
-		uint16_t toId = pugi::cast<uint16_t>(toIdAttribute.value());
+		ItemId id = pugi::cast<ItemId>(fromIdAttribute.value());
+		ItemId toId = pugi::cast<ItemId>(toIdAttribute.value());
 		while (id <= toId) {
 			parseItemNode(itemNode, id++);
 		}
@@ -886,7 +909,7 @@ bool Items::loadFromXml()
 	return true;
 }
 
-void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
+void Items::parseItemNode(const pugi::xml_node& itemNode, ItemId id)
 {
 	if (id > 0 && id < 100) {
 		ItemType& iType = items[id];
@@ -1055,7 +1078,7 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_ROTATETO: {
-					it.rotateTo = pugi::cast<uint16_t>(valueAttribute.value());
+					it.rotateTo = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 
@@ -1139,7 +1162,7 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_WRITEONCEITEMID: {
-					it.writeOnceItemId = pugi::cast<uint16_t>(valueAttribute.value());
+					it.writeOnceItemId = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 
@@ -1232,12 +1255,12 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_TRANSFORMEQUIPTO: {
-					it.transformEquipTo = pugi::cast<uint16_t>(valueAttribute.value());
+					it.transformEquipTo = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 
 				case ITEM_PARSE_TRANSFORMDEEQUIPTO: {
-					it.transformDeEquipTo = pugi::cast<uint16_t>(valueAttribute.value());
+					it.transformDeEquipTo = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 
@@ -2134,7 +2157,7 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_MALETRANSFORMTO: {
-					uint16_t value = pugi::cast<uint16_t>(valueAttribute.value());
+					ItemId value = pugi::cast<ItemId>(valueAttribute.value());
 					it.transformToOnUse[PLAYERSEX_MALE] = value;
 					ItemType& other = getItemType(value);
 					if (other.transformToFree == 0) {
@@ -2148,7 +2171,7 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_FEMALETRANSFORMTO: {
-					uint16_t value = pugi::cast<uint16_t>(valueAttribute.value());
+					ItemId value = pugi::cast<ItemId>(valueAttribute.value());
 					it.transformToOnUse[PLAYERSEX_FEMALE] = value;
 
 					ItemType& other = getItemType(value);
@@ -2163,12 +2186,12 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_TRANSFORMTO: {
-					it.transformToFree = pugi::cast<uint16_t>(valueAttribute.value());
+					it.transformToFree = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 
 				case ITEM_PARSE_DESTROYTO: {
-					it.destroyTo = pugi::cast<uint16_t>(valueAttribute.value());
+					it.destroyTo = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 
@@ -2309,7 +2332,7 @@ void Items::parseItemNode(const pugi::xml_node& itemNode, uint16_t id)
 				}
 
 				case ITEM_PARSE_WRAPABLETO: {
-					it.wrapableTo = pugi::cast<uint16_t>(valueAttribute.value());
+					it.wrapableTo = pugi::cast<ItemId>(valueAttribute.value());
 					break;
 				}
 				case ITEM_PARSE_IMBUEMENTSLOT: {
@@ -2804,7 +2827,7 @@ const ItemType& Items::getItemType(size_t id) const
 	return items.front();
 }
 
-uint16_t Items::getItemIdByName(const std::string& name)
+ItemId Items::getItemIdByName(const std::string& name)
 {
 	if (name.empty()) {
 		return 0;

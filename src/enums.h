@@ -4,6 +4,8 @@
 #ifndef FS_ENUMS_H
 #define FS_ENUMS_H
 
+#include "itemid.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <list>
@@ -736,7 +738,7 @@ enum class ExperienceRateType : uint8_t
 struct Outfit_t
 {
 	uint16_t lookType = 0;
-	uint16_t lookTypeEx = 0;
+	ItemId lookTypeEx = 0;
 	uint16_t lookMount = 0;
 	uint16_t lookFamiliar = 0;
 	uint8_t lookHead = 0;
@@ -756,14 +758,14 @@ struct LightInfo
 
 struct ShopInfo
 {
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	int32_t subType = 1;
 	int64_t buyPrice = 0;
 	int64_t sellPrice = 0;
 	std::string realName = "";
 
 	ShopInfo() = default;
-	ShopInfo(uint16_t itemId, int32_t subType = 0, int64_t buyPrice = 0, int64_t sellPrice = 0,
+	ShopInfo(ItemId itemId, int32_t subType = 0, int64_t buyPrice = 0, int64_t sellPrice = 0,
 	         std::string_view realName = "") :
 	    itemId{itemId}, subType{subType}, buyPrice{buyPrice}, sellPrice{sellPrice}, realName{realName}
 	{}
@@ -775,7 +777,7 @@ struct MarketOffer
 	uint32_t timestamp;
 	uint16_t amount;
 	uint16_t counter;
-	uint16_t itemId;
+	ItemId itemId;
 	std::string playerName;
 };
 
@@ -800,7 +802,7 @@ struct MarketOfferEx
 	uint32_t price = 0;
 	uint16_t amount = 0;
 	uint16_t counter = 0;
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	MarketAction_t type = MARKETACTION_BUY;
 	std::string playerName;
 };
@@ -809,7 +811,7 @@ struct HistoryMarketOffer
 {
 	uint32_t timestamp;
 	uint32_t price;
-	uint16_t itemId;
+	ItemId itemId;
 	uint16_t amount;
 	MarketOfferState_t state;
 };

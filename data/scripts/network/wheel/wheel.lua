@@ -2289,7 +2289,7 @@ local function sendWheelWindow(player, ownerId, includeResources)
 
 	out:addU16(#unlockedScrolls)
 	for _, scroll in ipairs(unlockedScrolls) do
-		out:addU16(scroll.itemId)
+		out:addRawItemId(scroll.itemId)
 	end
 	addWheelGems(out, profile, gemState)
 	addWheelGrades(out, vocationId, gemState)

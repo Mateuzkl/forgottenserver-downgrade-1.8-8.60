@@ -14,7 +14,7 @@ class Player;
 
 struct StashRecord
 {
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	uint8_t tier = 0;
 	uint32_t amount = 0;
 };
@@ -27,7 +27,7 @@ public:
 	[[nodiscard]] static uint8_t normalizeTier(uint32_t tier);
 	[[nodiscard]] static std::vector<StashRecord> getRows(uint32_t playerId);
 	[[nodiscard]] static ReturnValue stow(Player& player, const std::vector<Item*>& items);
-	[[nodiscard]] static ReturnValue withdraw(Player& player, uint16_t itemId, uint32_t amount, uint8_t tier);
+	[[nodiscard]] static ReturnValue withdraw(Player& player, ItemId itemId, uint32_t amount, uint8_t tier);
 	[[nodiscard]] static bool captureSave(const Player& player);
 	[[nodiscard]] static bool isMutating(const Player& player);
 	static void acknowledgeSaved(Player& player, uint64_t revision);

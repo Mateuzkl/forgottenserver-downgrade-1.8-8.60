@@ -105,7 +105,7 @@ public:
 	 * \param itemId is the new item id
 	 * \param count is the new count value
 	 */
-	virtual void updateThing(Thing* thing, uint16_t itemId, uint32_t count) = 0;
+	virtual void updateThing(Thing* thing, ItemId itemId, uint32_t count) = 0;
 
 	/**
 	 * Notify observers that an item's runtime state changed without changing its
@@ -176,7 +176,7 @@ public:
 	 * \param subType is the extra type an item can have such as charges/fluidtype, -1 means not used
 	 * \returns the amount of items of the asked item type
 	 */
-	virtual uint32_t getItemTypeCount(uint16_t itemId, int32_t subType = -1, bool ignoreEquipped = false) const;
+	virtual uint32_t getItemTypeCount(ItemId itemId, int32_t subType = -1, bool ignoreEquipped = false) const;
 
 	/**
 	 * Get the amount of items of a all types
@@ -222,7 +222,7 @@ public:
 
 	virtual void addThing(Thing*) override {}
 	virtual void addThing(int32_t, Thing*) override {}
-	virtual void updateThing(Thing*, uint16_t, uint32_t) override {}
+	virtual void updateThing(Thing*, ItemId, uint32_t) override {}
 	virtual void replaceThing(uint32_t, Thing*) override {}
 	virtual void removeThing(Thing*, uint32_t) override {}
 

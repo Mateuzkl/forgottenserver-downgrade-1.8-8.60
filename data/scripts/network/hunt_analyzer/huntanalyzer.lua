@@ -18,7 +18,7 @@ local function sendLootStatsRecursive(player, container)
 			local out = NetworkMessage(player)
 			out:addByte(0xCF) -- OPCODE_LOOT_TRACKER
 			local clientId = ItemType(item:getId()):getClientId()
-			out:addU16(clientId)
+			out:addRawItemId(clientId)
 			if isItemStackable(item:getId()) then
 				out:addByte(math.min(math.max(item:getCount(), 0), 255))
 			end

@@ -342,7 +342,7 @@ std::shared_ptr<Item> makeTestGround()
 	ensureItemTypes();
 	// Client IDs can change classification between OTB versions. Select an
 	// actual walkable ground instead of assuming item 100 is always ground.
-	static const uint16_t groundId = [] {
+	static const ItemId groundId = []() -> ItemId {
 		for (size_t id = 1; id < Item::items.size(); ++id) {
 			const auto& type = Item::items[id];
 			if (type.id != 0 && type.isGroundTile() && !type.blockSolid && !type.blockPathFind) {

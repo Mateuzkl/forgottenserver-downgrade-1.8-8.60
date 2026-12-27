@@ -665,12 +665,12 @@ bool NpcType::loadFromXml()
 			defaultOutfit.lookFeet = pugi::cast<uint16_t>(lookNode.attribute("feet").value());
 			defaultOutfit.lookAddons = pugi::cast<uint16_t>(lookNode.attribute("addons").value());
 		} else if ((attr = lookNode.attribute("typeex"))) {
-			defaultOutfit.lookTypeEx = pugi::cast<uint16_t>(attr.value());
+			defaultOutfit.lookTypeEx = pugi::cast<ItemId>(attr.value());
 		}
 	}
 
 	if ((attr = npcNode.attribute("money"))) {
-		moneyType = pugi::cast<uint16_t>(attr.value());
+		moneyType = pugi::cast<ItemId>(attr.value());
 	}
 
 	soundVector.clear();
@@ -916,7 +916,7 @@ void Npc::doSayToPlayer(Player* player, std::string_view text)
 	}
 }
 
-void Npc::onPlayerTrade(Player* player, int32_t callback, uint16_t itemId, uint8_t count, uint16_t amount,
+void Npc::onPlayerTrade(Player* player, int32_t callback, ItemId itemId, uint8_t count, uint16_t amount,
                         bool ignore /* = false*/, bool inBackpacks /* = false*/)
 {
 	if (npcEventHandler) {
@@ -1405,7 +1405,7 @@ int NpcScriptInterface::luaOpenShopWindow(lua_State* L)
 		const auto tableIndex = lua_gettop(L);
 		ShopInfo item;
 
-		item.itemId = Lua::getField<uint16_t>(L, tableIndex, "id");
+		item.itemId = Lua::getField<ItemId>(L, tableIndex, "id");
 		item.subType = Lua::getField<int32_t>(L, tableIndex, "subType");
 		if (item.subType == 0) {
 			item.subType = Lua::getField<int32_t>(L, tableIndex, "subtype");
@@ -1624,7 +1624,7 @@ int NpcScriptInterface::luaNpcOpenShopWindow(lua_State* L)
 		const auto tableIndex = lua_gettop(L);
 		ShopInfo item;
 
-		item.itemId = Lua::getField<uint16_t>(L, tableIndex, "id");
+		item.itemId = Lua::getField<ItemId>(L, tableIndex, "id");
 		item.subType = Lua::getField<int32_t>(L, tableIndex, "subType");
 		if (item.subType == 0) {
 			item.subType = Lua::getField<int32_t>(L, tableIndex, "subtype");
@@ -1823,7 +1823,7 @@ void NpcEventsHandler::onCreatureSay(Creature* creature, SpeakClasses type, std:
 	scriptInterface->callVoidFunction(3);
 }
 
-void NpcEventsHandler::onPlayerTrade(Player* player, int32_t callback, uint16_t itemId, uint8_t count, uint16_t amount,
+void NpcEventsHandler::onPlayerTrade(Player* player, int32_t callback, ItemId itemId, uint8_t count, uint16_t amount,
                                      bool ignore, bool inBackpacks) const
 {
 	if (callback == -1) {

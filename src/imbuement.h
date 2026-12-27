@@ -116,7 +116,7 @@ struct ImbuementCategory {
 };
 
 struct ImbuementItemReq {
-    uint16_t itemId = 0;
+    ItemId itemId = 0;
     uint16_t count = 0;
 };
 
@@ -126,7 +126,7 @@ struct ImbuementDefinition {
     uint16_t baseId = 0;
     uint16_t categoryId = 0;
     uint16_t iconId = 0;
-    uint16_t scrollId = 0;
+    ItemId scrollId = 0;
     uint16_t soundEffect = 0;
     uint32_t storage = 0;
     bool premium = false;
@@ -165,7 +165,7 @@ public:
 
     const ImbuementBase* getBaseById(uint16_t id) const;
     const ImbuementCategory* getCategoryById(uint16_t id) const;
-    const ImbuementDefinition* getDefinitionByScrollId(uint16_t scrollId) const;
+    const ImbuementDefinition* getDefinitionByScrollId(ItemId scrollId) const;
     const std::vector<ImbuementDefinition>& getDefinitions() const { return definitions; }
     const std::unordered_map<uint16_t, ImbuementBase>& getBases() const { return bases; }
     const std::unordered_map<uint16_t, ImbuementCategory>& getCategories() const { return categories; }
@@ -178,7 +178,7 @@ private:
     std::unordered_map<uint16_t, ImbuementBase> bases;
     std::unordered_map<uint16_t, ImbuementCategory> categories;
     std::vector<ImbuementDefinition> definitions;
-    std::unordered_map<uint16_t, size_t> scrollIdIndex; // scrollId -> index in definitions
+    std::unordered_map<ItemId, size_t> scrollIdIndex; // scrollId -> index in definitions
 };
 
 #endif // BT_IMBUEMENT_H

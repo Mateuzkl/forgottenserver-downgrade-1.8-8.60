@@ -9,7 +9,7 @@
 class Teleport final : public Item, public Cylinder
 {
 public:
-	explicit Teleport(uint16_t type) : Item(type) {};
+	explicit Teleport(ItemId type) : Item(type) {};
 
 	Teleport* getTeleport() override { return this; }
 	const Teleport* getTeleport() const override { return this; }
@@ -34,7 +34,7 @@ public:
 	void addThing(Thing* thing) override;
 	void addThing(int32_t index, Thing* thing) override;
 
-	void updateThing(Thing* thing, uint16_t itemId, uint32_t count) override;
+	void updateThing(Thing* thing, ItemId itemId, uint32_t count) override;
 	void replaceThing(uint32_t index, Thing* thing) override;
 
 	void removeThing(Thing* thing, uint32_t count) override;

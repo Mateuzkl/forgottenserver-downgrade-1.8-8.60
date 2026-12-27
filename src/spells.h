@@ -42,7 +42,7 @@ public:
 	static Position getCasterPosition(Creature* creature, Direction dir);
 	std::string_view getScriptBaseName() const override;
 
-	const std::map<uint16_t, RuneSpell>& getRuneSpells() const { return runes; };
+	const std::map<ItemId, RuneSpell>& getRuneSpells() const { return runes; };
 	const std::map<std::string, InstantSpell>& getInstantSpells() const { return instants; };
 
 	void clearMaps(bool fromLua);
@@ -53,7 +53,7 @@ public:
 private:
 	LuaScriptInterface& getScriptInterface() override;
 
-	std::map<uint16_t, RuneSpell> runes;
+	std::map<ItemId, RuneSpell> runes;
 	std::map<std::string, InstantSpell> instants;
 
 	// secondary name-indexed maps for O(log n) lookups by spell name
@@ -316,8 +316,8 @@ public:
 	bool executeCastSpell(Creature* creature, const LuaVariant& var, bool isHotkey);
 
 	bool isInstant() const override { return false; }
-	uint16_t getRuneItemId() const { return runeId; }
-	void setRuneItemId(uint16_t i) { runeId = i; }
+	ItemId getRuneItemId() const { return runeId; }
+	void setRuneItemId(ItemId i) { runeId = i; }
 	uint32_t getCharges() const { return charges; }
 	void setCharges(uint32_t c)
 	{
@@ -332,7 +332,7 @@ private:
 
 	bool internalCastSpell(Creature* creature, const LuaVariant& var, bool isHotkey);
 
-	uint16_t runeId = 0;
+	ItemId runeId = 0;
 	uint32_t charges = 0;
 	bool hasCharges = false;
 };

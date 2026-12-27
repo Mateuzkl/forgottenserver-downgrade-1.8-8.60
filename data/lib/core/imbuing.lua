@@ -243,7 +243,7 @@ local function writeImbuementInfo(msg, def, includeBlankScroll)
 
 	msg:addByte(#items)
 	for _, req in ipairs(items) do
-		msg:addU16(req.itemId)
+		msg:addRawItemId(req.itemId)
 		msg:addString(getItemName(req.itemId))
 		msg:addU16(req.count)
 	end
@@ -325,7 +325,7 @@ local function writeNeededItems(msg, player, definitions, includeBlankScroll)
 	table.sort(itemIds)
 	msg:addU32(#itemIds)
 	for _, itemId in ipairs(itemIds) do
-		msg:addU16(itemId)
+		msg:addRawItemId(itemId)
 		msg:addU16(getPlayerItemCount(player, itemId))
 	end
 end
@@ -481,7 +481,7 @@ local function sendWindow(player, item)
 	msg:addByte(WINDOW_OPCODE)
 	msg:addByte(IMBUEMENT_WINDOW_SELECT_ITEM)
 	msg:addByte(getPlayerItemCount(player, BLANK_IMBUEMENT_SCROLL_ID) > 0 and 1 or 0)
-	msg:addU16(item:getId())
+	msg:addRawItemId(item:getId())
 	msg:addString(getItemName(item:getId()))
 	msg:addByte(item.getTier and item:getTier() or 0)
 	msg:addByte(math.min(slots, 3))

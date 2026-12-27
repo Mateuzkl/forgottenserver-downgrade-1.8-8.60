@@ -44,12 +44,12 @@ void Party::resetAnalyzerStats()
 	analyzerStartTime = static_cast<uint32_t>(time(nullptr));
 }
 
-void Party::addCollectedLoot(uint32_t playerId, uint16_t itemId, uint32_t count)
+void Party::addCollectedLoot(uint32_t playerId, ItemId itemId, uint32_t count)
 {
 	collectedLoot[playerId][itemId] += count;
 }
 
-bool Party::setAnalyzerLeaderPrice(uint16_t itemId, uint64_t price)
+bool Party::setAnalyzerLeaderPrice(ItemId itemId, uint64_t price)
 {
 	const ItemType& type = Item::items[itemId];
 	if (type.id == 0 || !type.isPickupable() || price > MAX_ANALYZER_PRICE) {
@@ -65,7 +65,7 @@ bool Party::setAnalyzerLeaderPrice(uint16_t itemId, uint64_t price)
 }
 
 // Coins by their value, then the leader's price if in use, the market average, and what the NPCs pay or charge.
-uint64_t Party::getAnalyzerPrice(uint16_t itemId) const
+uint64_t Party::getAnalyzerPrice(ItemId itemId) const
 {
 	const ItemType& type = Item::items[itemId];
 	if (type.worth > 0) {

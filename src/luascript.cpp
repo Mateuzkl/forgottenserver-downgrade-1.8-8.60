@@ -1685,7 +1685,7 @@ Outfit_t Lua::getOutfit(lua_State* L, int32_t arg)
 	outfit.lookBody = getField<uint8_t>(L, arg, "lookBody");
 	outfit.lookHead = getField<uint8_t>(L, arg, "lookHead");
 
-	outfit.lookTypeEx = getField<uint16_t>(L, arg, "lookTypeEx");
+	outfit.lookTypeEx = getField<ItemId>(L, arg, "lookTypeEx");
 	outfit.lookType = getField<uint16_t>(L, arg, "lookType");
 	outfit.lookFamiliar = getField<uint16_t>(L, arg, "lookFamiliar");
 
@@ -4406,7 +4406,7 @@ int LuaScriptInterface::luaDoPlayerAddItem(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId = Lua::getInteger<uint16_t>(L, 2);
+	ItemId itemId = Lua::getInteger<ItemId>(L, 2);
 	int32_t count = Lua::getInteger<int32_t>(L, 3, 1);
 	bool canDropOnMap = Lua::getBoolean(L, 4, true);
 	uint16_t subType = Lua::getInteger<uint16_t>(L, 5, 1);
@@ -4822,7 +4822,7 @@ int LuaScriptInterface::luaDoAddContainerItem(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId = Lua::getInteger<uint16_t>(L, 2);
+	ItemId itemId = Lua::getInteger<ItemId>(L, 2);
 	const ItemType& it = Item::items[itemId];
 
 	int32_t itemCount = 1;

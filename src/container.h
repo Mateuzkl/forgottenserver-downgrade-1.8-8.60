@@ -43,8 +43,8 @@ class Container : public Item, public Cylinder
 friend class Item;
 
 public:
-	explicit Container(uint16_t type);
-	Container(uint16_t type, uint16_t size);
+	explicit Container(ItemId type);
+	Container(ItemId type, uint16_t size);
 	~Container();
 
 	static std::shared_ptr<Container> createBrowseField(const TilePtr& tile, uint32_t viewerInstanceId);
@@ -53,9 +53,9 @@ public:
 	// it, so taking them back is not collecting loot, and taking a stack in parts counts each unit once.
 	void trackLoot();
 	bool hasTrackedLoot() const { return trackedLoot != nullptr; }
-	void addToTrackedLoot(uint16_t itemId, uint32_t count);
+	void addToTrackedLoot(ItemId itemId, uint32_t count);
 	// Returns how many of them were loot.
-	uint32_t takeTrackedLoot(uint16_t itemId, uint32_t count);
+	uint32_t takeTrackedLoot(ItemId itemId, uint32_t count);
 
 	// non-copyable
 	Container(const Container&) = delete;
@@ -133,7 +133,7 @@ public:
 	void addThing(int32_t index, Thing* thing) override final;
 	void addItemBack(Item* item);
 
-	void updateThing(Thing* thing, uint16_t itemId, uint32_t count) override final;
+	void updateThing(Thing* thing, ItemId itemId, uint32_t count) override final;
 	void refreshThing(Thing* thing) override final;
 	void replaceThing(uint32_t index, Thing* thing) override final;
 
@@ -142,7 +142,7 @@ public:
 	int32_t getThingIndex(const Thing* thing) const override final;
 	size_t getFirstIndex() const override final;
 	size_t getLastIndex() const override final;
-	uint32_t getItemTypeCount(uint16_t itemId, int32_t subType = -1, bool ignoreEquipped = false) const override final;
+	uint32_t getItemTypeCount(ItemId itemId, int32_t subType = -1, bool ignoreEquipped = false) const override final;
 	std::unordered_map<uint32_t, uint32_t>& getAllItemTypeCount(std::unordered_map<uint32_t, uint32_t>& countMap) const override final;
 	Thing* getThing(size_t index) const override final;
 
@@ -180,7 +180,7 @@ private:
 		uint32_t dropped = 0;
 		uint32_t putIn = 0; // items of the same id that players put in, they leave first
 	};
-	std::unique_ptr<std::unordered_map<uint16_t, TrackedLoot>> trackedLoot;
+	std::unique_ptr<std::unordered_map<ItemId, TrackedLoot>> trackedLoot;
 
 	bool hasCapacityLimit() const;
 	uint32_t getFreeSlotsFor(const Item* item, uint32_t count) const;

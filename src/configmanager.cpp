@@ -46,9 +46,9 @@ ExperienceStages expStages;
 ExperienceStages skillStages;
 ExperienceStages magicLevelStages;
 
-using BlockedTeleportIds = std::vector<uint16_t>;
-using TokenProtectionExceptions = std::vector<uint16_t>;
-using AutoLootMoneyIds = std::set<uint16_t>;
+using BlockedTeleportIds = std::vector<ItemId>;
+using TokenProtectionExceptions = std::vector<ItemId>;
+using AutoLootMoneyIds = std::set<ItemId>;
 BlockedTeleportIds blockedTeleportIds;
 TokenProtectionExceptions tokenProtectionExceptions;
 AutoLootMoneyIds autoLootMoneyIds;
@@ -314,7 +314,7 @@ BlockedTeleportIds loadLuaBlockedTeleportIds(lua_State* L)
 	ids.reserve(lua_rawlen(L, -1));
 	lua_pushnil(L);
 	while (lua_next(L, -2) != 0) {
-		const auto id = static_cast<uint16_t>(lua_tointeger(L, -1));
+		const auto id = static_cast<ItemId>(lua_tointeger(L, -1));
 		ids.push_back(id);
 		lua_pop(L, 1);
 	}
@@ -334,7 +334,7 @@ TokenProtectionExceptions loadLuaTokenProtectionExceptions(lua_State* L)
 	ids.reserve(lua_rawlen(L, -1));
 	lua_pushnil(L);
 	while (lua_next(L, -2) != 0) {
-		const auto id = static_cast<uint16_t>(lua_tointeger(L, -1));
+		const auto id = static_cast<ItemId>(lua_tointeger(L, -1));
 		ids.push_back(id);
 		lua_pop(L, 1);
 	}
@@ -354,8 +354,8 @@ AutoLootMoneyIds parseAutoLootMoneyIds(std::string_view config)
 		const auto* begin = str.data();
 		const auto* end = str.data() + str.size();
 		const auto [ptr, ec] = std::from_chars(begin, end, id);
-		if (ec == std::errc() && ptr == end && id <= std::numeric_limits<uint16_t>::max()) {
-			ids.insert(static_cast<uint16_t>(id));
+		if (ec == std::errc() && ptr == end) {
+			ids.insert(id);
 		}
 	}
 	return ids;

@@ -30,6 +30,21 @@ function NetworkGuard.readU16(msg)
 	return msg:getU16()
 end
 
+-- Two bytes, or six when the id is above 65535 (see docs/item-ids.pt-BR.md).
+function NetworkGuard.readItemId(msg)
+	if not NetworkGuard.canRead(msg, 2) then
+		return nil
+	end
+
+	local start = msg:tell()
+	local wide = msg:getU16() == 0xFEFF
+	msg:seek(start)
+	if wide and not NetworkGuard.canRead(msg, 6) then
+		return nil
+	end
+	return msg:getItemId()
+end
+
 function NetworkGuard.readU32(msg)
 	if not NetworkGuard.canRead(msg, 4) then
 		return nil

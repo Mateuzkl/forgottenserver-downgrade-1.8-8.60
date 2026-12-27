@@ -395,6 +395,10 @@ local function writeU16(out, value)
 	out:addU16(clamp(value, 0, 0xFFFF))
 end
 
+local function writeItemId(out, value)
+	out:addRawItemId(clamp(value, 0, 0xFFFFFFFF))
+end
+
 local function writeU32(out, value)
 	out:addU32(clamp(value, 0, 0xFFFFFFFF))
 end
@@ -531,7 +535,7 @@ local function writeThingValues(out, values)
 	for index = 1, count do
 		local value = values[index] or {}
 		local thingId = tonumber(value.thingId) or 0
-		writeU16(out, thingId)
+		writeItemId(out, thingId)
 		writeString(out, value.thingName or "")
 	end
 end
@@ -570,11 +574,11 @@ local function writeRewardItems(out, items)
 	for index = 1, count do
 		local item = items[index]
 		if type(item) == "table" then
-			writeU16(out, item.itemId or item.thingId)
+			writeItemId(out, item.itemId or item.thingId)
 			writeU16(out, item.count)
 			writeBool(out, item.stuck)
 		else
-			writeU16(out, item)
+			writeItemId(out, item)
 			writeU16(out, 1)
 			writeBool(out, false)
 		end
@@ -670,7 +674,7 @@ function BattlePassSystem.sendShop(player)
 			out:addByte(clamp(shopTypes[entry.type] or 0, 0, 0xFF))
 			writeBool(out, entry.repeatable == true)
 			writeBool(out, isShopEntryPurchased(player, state, entry))
-			writeU16(out, itemClientId)
+			writeItemId(out, itemClientId)
 			writeU16(out, entry.looktype or (outfit and outfit.looktype) or 0)
 			out:addByte(clamp(entry.addons, 0, 0xFF))
 		end
@@ -853,7 +857,7 @@ function BattlePassSystem.sendRewards(player)
 					writeU32(out, reward.rewardId)
 					out:addByte(clamp(reward.rewardType, 0, 0xFF))
 					writeBool(out, reward.freeReward)
-					writeU16(out, reward.itemId)
+					writeItemId(out, reward.itemId)
 					writeU16(out, reward.count)
 					writeU16(out, reward.charges)
 					writeBool(out, reward.stuck)

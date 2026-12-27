@@ -15,7 +15,7 @@ class Player;
 class BedItem : public Item
 {
 public:
-	explicit BedItem(uint16_t id);
+	explicit BedItem(ItemId id);
 
 	[[nodiscard]] std::shared_ptr<BedItem> getBed() override
 	{

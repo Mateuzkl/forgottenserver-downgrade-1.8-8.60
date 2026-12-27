@@ -211,7 +211,7 @@ end
 
 local function isSupplyItem(itemId)
 	itemId = tonumber(itemId) or 0
-	if itemId <= 0 or itemId > 0xFFFF or blockedItems[itemId] then
+	if itemId <= 0 or itemId > 0xFFFFFFFF or blockedItems[itemId] then
 		return false
 	end
 
@@ -429,7 +429,7 @@ local function sendStash(player)
 	msg:addU16(math.min(#rows, 0xFFFF))
 	local rowCount = math.min(#rows, 0xFFFF)
 	for i = 1, rowCount do
-		msg:addU16(rows[i].itemId)
+		msg:addRawItemId(rows[i].itemId)
 		msg:addU32(rows[i].amount)
 		msg:addByte(rows[i].tier or 0)
 	end
@@ -438,7 +438,7 @@ local function sendStash(player)
 	msg:addU16(rowCount)
 	for i = 1, rowCount do
 		local itemType = getItemType(rows[i].itemId)
-		msg:addU16(rows[i].itemId)
+		msg:addRawItemId(rows[i].itemId)
 		msg:addString(itemType and itemType:getName() or "")
 		msg:addU16(itemType and getSupplyItemCategory(itemType) or CATEGORY_OTHERS)
 		msg:addByte(itemType and itemType:isStackable() and 1 or 0)
@@ -640,7 +640,7 @@ function handler.onReceive(player, msg)
 			return true
 		end
 
-		local itemId = NetworkGuard.readU16(msg)
+		local itemId = NetworkGuard.readItemId(msg)
 		local amount = NetworkGuard.readU32(msg)
 		if not itemId or not amount then
 			return true

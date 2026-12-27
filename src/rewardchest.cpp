@@ -4,7 +4,7 @@
 #include "otpch.h"
 #include "rewardchest.h"
 
-RewardChest::RewardChest(uint16_t type, bool /* paginated = true */) :
+RewardChest::RewardChest(ItemId type, bool /* paginated = true */) :
     Container{ type, items[type].maxItems } {
 }
 

@@ -86,6 +86,8 @@ bool parseCompleteU32(std::string_view sv, uint32_t& out)
 	return true;
 }
 
+bool parseCompleteItemId(std::string_view sv, ItemId& out) { return parseCompleteU32(sv, out) && out <= MAX_ITEM_ID; }
+
 bool parseCompleteI64(std::string_view sv, int64_t& out)
 {
 	if (sv.empty()) {
@@ -114,7 +116,7 @@ bool parseCompleteBool(std::string_view sv, bool& out)
 	return false;
 }
 
-bool parseItemList(std::string_view value, std::vector<uint16_t>& items)
+bool parseItemList(std::string_view value, std::vector<ItemId>& items)
 {
 	items.clear();
 	if (value.empty()) {
@@ -132,8 +134,8 @@ bool parseItemList(std::string_view value, std::vector<uint16_t>& items)
 			if (sub.empty()) {
 				continue;
 			}
-			uint16_t id = 0;
-			if (!parseCompleteU16(sub, id) || id == 0) {
+			ItemId id = 0;
+			if (!parseCompleteU32(sub, id) || id == 0) {
 				return false;
 			}
 			items.push_back(id);
@@ -439,7 +441,7 @@ std::shared_ptr<const StoreCatalog> StoreCatalog::loadFromXML(std::string_view p
 
 			const auto eidAttr = offerNode.attribute("eid");
 			if (!eidAttr.empty()) {
-				if (!parseCompleteU16(eidAttr.as_string(), offer.displayId)) {
+				if (!parseCompleteItemId(eidAttr.as_string(), offer.displayId)) {
 					LOG_ERROR(fmt::format(
 					    "[StoreCatalog::loadFromXML] Offer id={} has malformed or out-of-range eid '{}'.",
 					    offer.id, eidAttr.as_string()));
@@ -450,7 +452,7 @@ std::shared_ptr<const StoreCatalog> StoreCatalog::loadFromXML(std::string_view p
 
 			const auto itemIdAttr = offerNode.attribute("itemid");
 			if (!itemIdAttr.empty()) {
-				if (!parseCompleteU16(itemIdAttr.as_string(), offer.itemId)) {
+				if (!parseCompleteItemId(itemIdAttr.as_string(), offer.itemId)) {
 					LOG_ERROR(fmt::format(
 					    "[StoreCatalog::loadFromXML] Offer id={} has malformed or out-of-range itemid '{}'.",
 					    offer.id, itemIdAttr.as_string()));
@@ -618,7 +620,7 @@ std::shared_ptr<const StoreCatalog> StoreCatalog::loadFromXML(std::string_view p
 				}
 
 				const bool invalidItem = !offer.items.empty()
-				    ? std::any_of(offer.items.begin(), offer.items.end(), [](uint16_t itemId) {
+				    ? std::any_of(offer.items.begin(), offer.items.end(), [](ItemId itemId) {
 					      return Item::items[itemId].id == 0;
 				      })
 				    : Item::items[offer.itemId].id == 0;

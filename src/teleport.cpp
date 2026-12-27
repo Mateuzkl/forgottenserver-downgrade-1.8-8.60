@@ -105,7 +105,7 @@ void Teleport::addThing(int32_t, Thing* thing)
 	}
 }
 
-void Teleport::updateThing(Thing*, uint16_t, uint32_t)
+void Teleport::updateThing(Thing*, ItemId, uint32_t)
 {
 	//
 }

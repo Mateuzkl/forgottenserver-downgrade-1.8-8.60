@@ -6,7 +6,7 @@
 #include "storeinbox.h"
 #include "tools.h"
 
-StoreInbox::StoreInbox(uint16_t type) : Container(type, 20) {}
+StoreInbox::StoreInbox(ItemId type) : Container(type, 20) {}
 
 ReturnValue StoreInbox::queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags, Creature* actor) const
 {

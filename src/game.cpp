@@ -91,7 +91,7 @@ bool isInsideStoreInbox(const Cylinder* cylinder)
 	return false;
 }
 
-uint16_t getWrapTargetId(const Item* item)
+ItemId getWrapTargetId(const Item* item)
 {
 	if (!item) {
 		return 0;
@@ -99,15 +99,15 @@ uint16_t getWrapTargetId(const Item* item)
 
 	if (item->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
 		const int64_t wrapId = item->getIntAttr(ITEM_ATTRIBUTE_WRAPID);
-		if (wrapId > 0 && wrapId <= std::numeric_limits<uint16_t>::max()) {
-			return static_cast<uint16_t>(wrapId);
+		if (wrapId > 0 && wrapId <= std::numeric_limits<ItemId>::max()) {
+			return static_cast<ItemId>(wrapId);
 		}
 	}
 
 	if (const auto* unwrapId = item->getCustomAttribute("unWrapId")) {
 		if (const auto* value = std::get_if<int64_t>(&unwrapId->value);
-		    value && *value > 0 && *value <= std::numeric_limits<uint16_t>::max()) {
-			return static_cast<uint16_t>(*value);
+		    value && *value > 0 && *value <= std::numeric_limits<ItemId>::max()) {
+			return static_cast<ItemId>(*value);
 		}
 	}
 
@@ -186,7 +186,7 @@ ReturnValue getStoreInboxLockedItemMoveReturn(const Item* item)
 	return RETURNVALUE_NOERROR;
 }
 
-bool isMonsterPodiumId(uint16_t itemId)
+bool isMonsterPodiumId(ItemId itemId)
 {
 	return itemId == 38707 || itemId == 42367 || itemId == 42368;
 }
@@ -1428,7 +1428,7 @@ Thing* Game::internalGetThing(Player* player, const Position& pos, int32_t index
 		uint8_t slot = pos.z;
 		return parentContainer->getItemByIndex(player->getContainerIndex(fromCid) + slot).get();
 	} else if (pos.y == 0 && pos.z == 0) {
-		const ItemType& it = Item::items[static_cast<uint16_t>(spriteId)];
+		const ItemType& it = Item::items[static_cast<ItemId>(spriteId)];
 		if (it.id == 0) {
 			return nullptr;
 		}
@@ -1990,7 +1990,7 @@ void Game::releaseBrowseFieldContainer(const Container* container)
 	cleanupBrowseFields();
 }
 
-void Game::playerMoveThing(uint32_t playerId, const Position& fromPos, uint16_t spriteId, uint8_t fromStackPos,
+void Game::playerMoveThing(uint32_t playerId, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
                            const Position& toPos, uint8_t count)
 {
 	auto playerRef = getPlayerByID(playerId);
@@ -2309,7 +2309,7 @@ ReturnValue Game::internalMoveCreature(Creature& creature, Tile& toTile, uint32_
 	return RETURNVALUE_NOERROR;
 }
 
-void Game::playerMoveItemByPlayerID(uint32_t playerId, const Position& fromPos, uint16_t spriteId, uint8_t fromStackPos,
+void Game::playerMoveItemByPlayerID(uint32_t playerId, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
                                     const Position& toPos, uint8_t count)
 {
 	auto playerRef = getPlayerByID(playerId);
@@ -2320,7 +2320,7 @@ void Game::playerMoveItemByPlayerID(uint32_t playerId, const Position& fromPos, 
 	playerMoveItem(player, fromPos, spriteId, fromStackPos, toPos, count, nullptr, nullptr);
 }
 
-void Game::playerMoveItem(Player* player, const Position& fromPos, uint16_t spriteId, uint8_t fromStackPos,
+void Game::playerMoveItem(Player* player, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
                           const Position& toPos, uint8_t count, Item* item, Cylinder* toCylinder)
 {
 	if (player->hasCondition(CONDITION_EXHAUST_WEAPON, EXHAUST_MOVEITEM)) {
@@ -2741,7 +2741,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 			// Check ground item for teleport
 			const Item* ground = toTile->getGround();
 			if (ground) {
-				const uint16_t groundId = ground->getID();
+				const ItemId groundId = ground->getID();
 				if (std::find(blockedIds.begin(), blockedIds.end(), groundId) != blockedIds.end()) {
 					actorPlayer->sendCancelMessage(RETURNVALUE_CANNOTTHROWONTELEPORT);
 					InstanceUtils::sendMagicEffectToInstance(*toPos, actorPlayer->getInstanceID(), CONST_ME_POFF);
@@ -2754,7 +2754,7 @@ ReturnValue Game::internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder,
 			if (items) {
 				for (const auto& tileItem : *items) {
 					if (tileItem) {
-						const uint16_t itemId = tileItem->getID();
+						const ItemId itemId = tileItem->getID();
 						if (std::find(blockedIds.begin(), blockedIds.end(), itemId) != blockedIds.end()) {
 							actorPlayer->sendCancelMessage(RETURNVALUE_CANNOTTHROWONTELEPORT);
 							InstanceUtils::sendMagicEffectToInstance(*toPos, actorPlayer->getInstanceID(), CONST_ME_POFF);
@@ -3219,7 +3219,7 @@ struct InventoryItemSnapshot
 	std::unordered_map<const Item*, uint16_t> counts;
 };
 
-InventoryItemSnapshot snapshotPlayerInventoryItems(const Player& player, uint16_t itemId)
+InventoryItemSnapshot snapshotPlayerInventoryItems(const Player& player, ItemId itemId)
 {
 	InventoryItemSnapshot snapshot;
 	for (int32_t slot = CONST_SLOT_FIRST; slot <= CONST_SLOT_LAST; ++slot) {
@@ -3256,7 +3256,7 @@ void quarantinePlayerForRollbackFailure(Player* player, std::string_view stage)
 	}
 }
 
-bool rollbackPlayerInventoryAdditions(Game& game, Player& player, uint16_t itemId,
+bool rollbackPlayerInventoryAdditions(Game& game, Player& player, ItemId itemId,
                                       const InventoryItemSnapshot& snapshot)
 {
 	// Collect shared references first because internalRemoveItem mutates containers.
@@ -3321,7 +3321,7 @@ ReturnValue internalPlayerAddItemCore(Game& game, Player* player, Item* item, bo
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
-	const uint16_t itemId = item->getID();
+	const ItemId itemId = item->getID();
 	const bool stackable = item->isStackable();
 	const int32_t querySubType = stackable ? -1 : static_cast<int32_t>(item->getSubType());
 	std::shared_ptr<Item> itemSnapshot;
@@ -3418,7 +3418,7 @@ ReturnValue Game::internalPlayerAddItem(Player* player, Item* item, bool dropOnM
 	return ret;
 }
 
-ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, uint32_t count,
+ReturnValue Game::internalPlayerAddItemsExact(Player* player, ItemId itemId, uint32_t count,
                                               int32_t subType, uint8_t tier, const std::function<bool()>& commit)
 {
 	if (!player || count == 0 || player->isPersistenceQuarantined()) {
@@ -3524,8 +3524,8 @@ ReturnValue Game::internalPlayerAddItemsExact(Player* player, uint16_t itemId, u
 	return RETURNVALUE_NOERROR;
 }
 
-ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t removeItemId, uint32_t removeCount,
-                                                   uint16_t addItemId, uint32_t addCount,
+ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, ItemId removeItemId, uint32_t removeCount,
+                                                   ItemId addItemId, uint32_t addCount,
                                                    int32_t removeSubType /*= -1*/, int32_t addSubType /*= -1*/)
 {
 	if (!player || removeCount == 0 || addCount == 0 || player->isPersistenceQuarantined()) {
@@ -3772,7 +3772,7 @@ ReturnValue Game::internalPlayerExchangeItemsExact(Player* player, uint16_t remo
 	return RETURNVALUE_NOERROR;
 }
 
-Item* Game::findItemOfType(Cylinder* cylinder, uint16_t itemId, bool depthSearch /*= true*/,
+Item* Game::findItemOfType(Cylinder* cylinder, ItemId itemId, bool depthSearch /*= true*/,
                            int32_t subType /*= -1*/) const
 {
 	if (cylinder == nullptr) {
@@ -3946,7 +3946,7 @@ void Game::addMoney(Cylinder* cylinder, uint64_t money, uint32_t flags /*= 0*/)
 	}
 }
 
-Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount, bool notify)
+Item* Game::transformItem(Item* item, ItemId newId, int32_t newCount, bool notify)
 {
 	if (item->getID() == newId && (newCount == -1 || (newCount == item->getSubType() &&
 	                                                  newCount != 0))) { // chargeless item placed on map = infinite
@@ -4033,9 +4033,9 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount, bool not
 				if (newItemId <= 0) {
 					internalRemoveItem(item);
 					return nullptr;
-				} else if (newItemId != newId) {
+				} else if (static_cast<ItemId>(newItemId) != newId) {
 					// Replacing the the old item with the new while maintaining the old position
-					auto newItem = Item::CreateItem(static_cast<uint16_t>(newItemId), 1);
+					auto newItem = Item::CreateItem(static_cast<ItemId>(newItemId), 1);
 					if (!newItem) {
 						return nullptr;
 					}
@@ -4062,13 +4062,13 @@ Item* Game::transformItem(Item* item, uint16_t newId, int32_t newCount, bool not
 					ReleaseItem(newItem.get());
 					return nullptr;
 				}
-				return transformItem(item, static_cast<uint16_t>(newItemId));
+				return transformItem(item, static_cast<ItemId>(newItemId));
 			}
 		} else {
 			if (notify) {
 				cylinder->postRemoveNotification(item, cylinder, itemIndex);
 			}
-			uint16_t itemId = item->getID();
+			ItemId itemId = item->getID();
 			int32_t count = item->getSubType();
 
 			if (curType.id != newType.id) {
@@ -4209,7 +4209,7 @@ ReturnValue Game::internalTeleport(Thing* thing, const Position& newPos, bool pu
 	return RETURNVALUE_NOTPOSSIBLE;
 }
 
-Item* searchForItem(Container* container, uint16_t itemId, bool hasTier = false, uint8_t tier = 0)
+Item* searchForItem(Container* container, ItemId itemId, bool hasTier = false, uint8_t tier = 0)
 {
 	if (!container) {
 		return nullptr;
@@ -4253,7 +4253,7 @@ slots_t getSlotType(const ItemType& it)
 	return slot;
 }
 
-bool isHotkeyEquippedItem(const Item* slotItem, uint16_t itemId, bool hasTier, uint8_t tier)
+bool isHotkeyEquippedItem(const Item* slotItem, ItemId itemId, bool hasTier, uint8_t tier)
 {
 	if (!slotItem || (hasTier && slotItem->getTier() != tier)) {
 		return false;
@@ -4286,7 +4286,7 @@ ReturnValue validateHotkeyEquip(Player* player, Item* item, slots_t slot)
 }
 
 // Implementation of player invoked events
-void Game::playerEquipItem(uint32_t playerId, uint16_t itemId, bool hasTier /*= false*/, uint8_t tier /*= 0*/)
+void Game::playerEquipItem(uint32_t playerId, ItemId itemId, bool hasTier /*= false*/, uint8_t tier /*= 0*/)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -4662,8 +4662,8 @@ void Game::playerStopAutoWalk(uint32_t playerId)
 	player->stopWalk();
 }
 
-void Game::playerUseItemEx(uint32_t playerId, const Position& fromPos, uint8_t fromStackPos, uint16_t fromSpriteId,
-                           const Position& toPos, uint8_t toStackPos, uint16_t toSpriteId)
+void Game::playerUseItemEx(uint32_t playerId, const Position& fromPos, uint8_t fromStackPos, ItemId fromSpriteId,
+                           const Position& toPos, uint8_t toStackPos, ItemId toSpriteId)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -4793,7 +4793,7 @@ void Game::playerUseItemEx(uint32_t playerId, const Position& fromPos, uint8_t f
 	player->maintainAttackFlow();
 }
 
-void Game::playerUseItem(uint32_t playerId, const Position& pos, uint8_t stackPos, uint8_t index, uint16_t spriteId)
+void Game::playerUseItem(uint32_t playerId, const Position& pos, uint8_t stackPos, uint8_t index, ItemId spriteId)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5048,7 +5048,7 @@ void Game::playerInspectItem(uint32_t playerId, const Position& pos)
 	                           INSPECT_NORMALOBJECT);
 }
 
-void Game::playerInspectItem(uint32_t playerId, uint16_t itemId, uint8_t itemCount, uint8_t inspectionType)
+void Game::playerInspectItem(uint32_t playerId, ItemId itemId, uint8_t itemCount, uint8_t inspectionType)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5059,7 +5059,7 @@ void Game::playerInspectItem(uint32_t playerId, uint16_t itemId, uint8_t itemCou
 }
 
 void Game::playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Position& pos, uint8_t stackPos,
-                                  uint16_t itemId, uint8_t direction, bool podiumVisible, bool creatureVisible)
+                                  ItemId itemId, uint8_t direction, bool podiumVisible, bool creatureVisible)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5136,7 +5136,7 @@ void Game::playerSetMonsterPodium(uint32_t playerId, uint32_t raceId, const Posi
 	}
 }
 
-void Game::playerQuickLoot(uint32_t playerId, const Position& pos, uint16_t itemId, uint8_t stackPos,
+void Game::playerQuickLoot(uint32_t playerId, const Position& pos, ItemId itemId, uint8_t stackPos,
                            bool lootAllCorpses)
 {
 	auto playerRef = getPlayerByID(playerId);
@@ -5351,7 +5351,7 @@ void Game::playerQuickLootCorpse(uint32_t playerId, Container* container)
 }
 
 void Game::playerSetManagedLootContainer(uint32_t playerId, ObjectCategory_t category, const Position& pos,
-                                         uint16_t itemId, uint8_t stackPos, bool isLootContainer)
+                                         ItemId itemId, uint8_t stackPos, bool isLootContainer)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5400,7 +5400,7 @@ void Game::playerSetManagedLootContainer(uint32_t playerId, ObjectCategory_t cat
 		item->setItemUID(Item::generateItemUID());
 	}
 
-	const uint16_t containerId = item->getClientID() != 0 ? item->getClientID() : item->getID();
+	const ItemId containerId = item->getClientID() != 0 ? item->getClientID() : item->getID();
 	player->setManagedLootContainer(category, containerId, item->getItemUID(), isLootContainer);
 	player->sendLootContainers();
 }
@@ -5476,7 +5476,7 @@ void Game::playerSetQuickLootFallback(uint32_t playerId, bool fallback)
 	player->sendLootContainers();
 }
 
-void Game::playerQuickLootBlackWhitelist(uint32_t playerId, QuickLootFilter_t filter, std::vector<uint16_t> itemIds)
+void Game::playerQuickLootBlackWhitelist(uint32_t playerId, QuickLootFilter_t filter, std::vector<ItemId> itemIds)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5488,7 +5488,7 @@ void Game::playerQuickLootBlackWhitelist(uint32_t playerId, QuickLootFilter_t fi
 }
 
 void Game::playerUseWithCreature(uint32_t playerId, const Position& fromPos, uint8_t fromStackPos, uint32_t creatureId,
-                                 uint16_t spriteId)
+                                 ItemId spriteId)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5709,7 +5709,7 @@ void Game::playerUpdateContainer(uint32_t playerId, uint8_t cid)
 	player->sendContainer(cid, container, hasParent, player->getContainerIndex(cid));
 }
 
-void Game::playerRotateItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const uint16_t spriteId)
+void Game::playerRotateItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const ItemId spriteId)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5755,7 +5755,7 @@ void Game::playerRotateItem(uint32_t playerId, const Position& pos, uint8_t stac
 	g_events->eventPlayerOnRotateItem(player, item);
 }
 
-void Game::playerWrapableItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const uint16_t spriteId)
+void Game::playerWrapableItem(uint32_t playerId, const Position& pos, uint8_t stackPos, const ItemId spriteId)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -5816,12 +5816,12 @@ void Game::playerWrapableItem(uint32_t playerId, const Position& pos, uint8_t st
 		return;
 	}
 
-	const uint16_t previousId = item->getID();
+	const ItemId previousId = item->getID();
 	if (item->getCustomAttribute("__auto_carpet_source")) {
 		player->sendCancelMessage(RETURNVALUE_NOTPOSSIBLE);
 		return;
 	}
-	uint16_t targetId = getWrapTargetId(item);
+	ItemId targetId = getWrapTargetId(item);
 	if (targetId == 0 && previousId != ITEM_DECORATION_KIT) {
 		targetId = Item::items[previousId].wrapableTo;
 	}
@@ -5914,7 +5914,7 @@ void Game::playerWriteItem(uint32_t playerId, uint32_t windowTextId, std::string
 		writeItem->resetDate();
 	}
 
-	uint16_t newId = Item::items[writeItem->getID()].writeOnceItemId;
+	ItemId newId = Item::items[writeItem->getID()].writeOnceItemId;
 	if (newId != 0) {
 		transformItem(writeItem, newId);
 	}
@@ -5948,7 +5948,7 @@ void Game::playerUpdateHouseWindow(uint32_t playerId, uint8_t listId, uint32_t w
 }
 
 void Game::playerRequestTrade(uint32_t playerId, const Position& pos, uint8_t stackPos, uint32_t tradePlayerId,
-                              uint16_t spriteId)
+                              ItemId spriteId)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();
@@ -6467,7 +6467,7 @@ bool Game::closeTradeOfChangedItem(Item* item)
 	return true;
 }
 
-void Game::playerPurchaseItem(uint32_t playerId, uint16_t spriteId, uint8_t count, uint16_t amount,
+void Game::playerPurchaseItem(uint32_t playerId, ItemId spriteId, uint8_t count, uint16_t amount,
                               bool ignoreCap /* = false*/, bool inBackpacks /* = false*/)
 {
 	if (amount == 0 || amount > 10000) {
@@ -6507,7 +6507,7 @@ void Game::playerPurchaseItem(uint32_t playerId, uint16_t spriteId, uint8_t coun
 	merchant->onPlayerTrade(player, onBuy, it.id, subType, amount, ignoreCap, inBackpacks);
 }
 
-void Game::playerSellItem(uint32_t playerId, uint16_t spriteId, uint8_t count, uint16_t amount, bool ignoreEquipped)
+void Game::playerSellItem(uint32_t playerId, ItemId spriteId, uint8_t count, uint16_t amount, bool ignoreEquipped)
 {
 	if (amount == 0 || amount > 10000) {
 		return;
@@ -6553,7 +6553,7 @@ void Game::playerCloseShop(uint32_t playerId)
 	player->closeShopWindow();
 }
 
-void Game::playerLookInShop(uint32_t playerId, uint16_t spriteId, uint8_t count)
+void Game::playerLookInShop(uint32_t playerId, ItemId spriteId, uint8_t count)
 {
 	auto playerRef = getPlayerByID(playerId);
 	Player* player = playerRef.get();

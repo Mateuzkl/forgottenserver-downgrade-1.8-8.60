@@ -49,7 +49,7 @@ bool Stash::load(Player& player)
 	do {
 		const auto amount = result->getNumber<uint32_t>("amount");
 		if (amount != 0) {
-			rows[{result->getNumber<uint16_t>("itemtype"), result->getNumber<uint8_t>("tier")}] = amount;
+			rows[{result->getNumber<ItemId>("itemtype"), result->getNumber<uint8_t>("tier")}] = amount;
 		}
 	} while (result->next());
 	player.supplyStash = std::move(rows);
@@ -171,7 +171,7 @@ ReturnValue Stash::stow(Player& player, const std::vector<Item*>& items)
 	return RETURNVALUE_NOTPOSSIBLE;
 }
 
-ReturnValue Stash::withdraw(Player& player, uint16_t itemId, uint32_t amount, uint8_t tier)
+ReturnValue Stash::withdraw(Player& player, ItemId itemId, uint32_t amount, uint8_t tier)
 {
 	// Refuse up front when the rows are locked, so the usual case never adds and removes
 	// items. Should they get locked between this probe and the save, the save is Busy:
@@ -180,7 +180,7 @@ ReturnValue Stash::withdraw(Player& player, uint16_t itemId, uint32_t amount, ui
 	    !g_saveManager.canSaveDurableNow(player.getGUID())) {
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
-	const std::pair<uint16_t, uint8_t> key{itemId, normalizeTier(tier)};
+	const std::pair<ItemId, uint8_t> key{itemId, normalizeTier(tier)};
 	const auto entry = player.supplyStash->find(key);
 	if (entry == player.supplyStash->end() || entry->second < amount) {
 		return RETURNVALUE_NOTPOSSIBLE;

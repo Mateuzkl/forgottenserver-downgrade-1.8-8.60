@@ -35,11 +35,11 @@ public:
 
 	auto stealItemIdRange()
 	{
-		std::vector<uint16_t> ret{};
+		std::vector<ItemId> ret{};
 		std::swap(ids, ret);
 		return ret;
 	}
-	void addItemId(uint16_t id) { ids.emplace_back(id); }
+	void addItemId(ItemId id) { ids.emplace_back(id); }
 
 	auto stealUniqueIdRange()
 	{
@@ -74,7 +74,7 @@ private:
 	bool allowFarUse = false;
 	bool checkFloor = true;
 	bool checkLineOfSight = true;
-	std::vector<uint16_t> ids;
+	std::vector<ItemId> ids;
 	std::vector<uint16_t> uids;
 	std::vector<uint16_t> aids;
 	std::vector<Position> positionList;
@@ -101,7 +101,7 @@ public:
 	bool registerLuaEvent(Action* event);
 	void clear(bool fromLua) override final;
 
-	[[nodiscard]] bool hasRegisteredUseAction(uint16_t itemId) const
+	[[nodiscard]] bool hasRegisteredUseAction(ItemId itemId) const
 	{
 		return useItemMap.find(itemId) != useItemMap.end();
 	}
@@ -112,7 +112,7 @@ private:
 	LuaScriptInterface& getScriptInterface() override;
 	std::string_view getScriptBaseName() const override;
 
-	using ActionUseMap = std::map<uint16_t, Action>;
+	using ActionUseMap = std::map<ItemId, Action>;
 	ActionUseMap useItemMap;
 	ActionUseMap uniqueItemMap;
 	ActionUseMap actionItemMap;

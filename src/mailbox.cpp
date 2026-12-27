@@ -92,7 +92,7 @@ void Mailbox::addThing(int32_t, Thing* thing)
 	}
 }
 
-void Mailbox::updateThing(Thing*, uint16_t, uint32_t)
+void Mailbox::updateThing(Thing*, ItemId, uint32_t)
 {
 	//
 }

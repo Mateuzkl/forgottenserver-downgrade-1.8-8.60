@@ -196,7 +196,7 @@ int luaConditionSetOutfit(lua_State* L)
 		outfit.lookBody = getInteger<uint8_t>(L, 5);
 		outfit.lookHead = getInteger<uint8_t>(L, 4);
 		outfit.lookType = getInteger<uint16_t>(L, 3);
-		outfit.lookTypeEx = getInteger<uint16_t>(L, 2);
+		outfit.lookTypeEx = getInteger<ItemId>(L, 2);
 	}
 
 	ConditionOutfit* condition = dynamic_cast<ConditionOutfit*>(getSharedUserdata<Condition>(L, 1));

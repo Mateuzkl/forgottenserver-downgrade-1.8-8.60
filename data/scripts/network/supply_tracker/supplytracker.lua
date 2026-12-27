@@ -12,6 +12,6 @@ function sendSupplyTracker(player, item)
     
     local out = NetworkMessage(player)
     out:addByte(0xCE) -- OPCODE_SUPPLY_TRACKER
-    out:addU16(getClientItemId(item))
+    out:addRawItemId(getClientItemId(item))
     out:sendToPlayer(player)
 end

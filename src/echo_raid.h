@@ -32,14 +32,14 @@ enum class EchoRaidOutcome : uint8_t
 
 struct EchoRaidWeightedItem
 {
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	uint32_t weight = 0;
 };
 
 struct EchoRaidConfig
 {
 	bool enabled = true;
-	uint16_t portalItemId = 54133;
+	ItemId portalItemId = 54133;
 	uint32_t portalDelayMs = 30000;
 	uint32_t portalTtlMs = 120000;
 	uint32_t spawnChanceNumerator = 100;
@@ -69,7 +69,7 @@ struct EchoRaidConfig
 
 	std::array<uint32_t, 6> charmPointsByStars = {1, 2, 5, 10, 15, 30};
 	uint32_t wardenDust = 15;
-	std::vector<uint16_t> basicScrollItemIds;
+	std::vector<ItemId> basicScrollItemIds;
 	std::vector<EchoRaidWeightedItem> catalystItems;
 };
 
@@ -210,8 +210,8 @@ private:
 	void loadPendingWardenRewards();
 	[[nodiscard]] static bool persistWardenReward(uint32_t playerGuid, uint16_t raceId, uint32_t charmPoints,
 	                                               bool& insertedClaim);
-	[[nodiscard]] uint16_t selectBasicScroll() const;
-	[[nodiscard]] uint16_t selectCatalyst() const;
+	[[nodiscard]] ItemId selectBasicScroll() const;
+	[[nodiscard]] ItemId selectCatalyst() const;
 	[[nodiscard]] uint32_t firstWardenCharmPoints(uint8_t stars) const;
 
 	EchoRaidConfig config;

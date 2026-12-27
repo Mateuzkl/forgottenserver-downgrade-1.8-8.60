@@ -7,7 +7,7 @@
 
 #include "tools.h"
 
-DepotChest::DepotChest(uint16_t type) : Container(type) {}
+DepotChest::DepotChest(ItemId type) : Container(type) {}
 
 ReturnValue DepotChest::queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags,
                                  Creature* actor /* = nullptr*/) const
@@ -96,7 +96,7 @@ void DepotChest::postRemoveNotification(Thing* thing, const Cylinder* newParent,
 	markForSave();
 }
 
-DepotBox::DepotBox(uint16_t type) : Container(type) {}
+DepotBox::DepotBox(ItemId type) : Container(type) {}
 
 /*Cylinder* DepotChest::getParent() const
 {

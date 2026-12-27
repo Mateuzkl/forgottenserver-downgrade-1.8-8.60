@@ -231,7 +231,7 @@ public:
 	void addThing(Thing* thing) override final;
 	void addThing(int32_t index, Thing* thing) override;
 
-	void updateThing(Thing* thing, uint16_t itemId, uint32_t count) override final;
+	void updateThing(Thing* thing, ItemId itemId, uint32_t count) override final;
 	void refreshThing(Thing* thing) override final;
 	void replaceThing(uint32_t index, Thing* thing) override final;
 
@@ -243,7 +243,7 @@ public:
 	int32_t getThingIndex(const Thing* thing) const override final;
 	size_t getFirstIndex() const override final;
 	size_t getLastIndex() const override final;
-	uint32_t getItemTypeCount(uint16_t itemId, int32_t subType = -1, bool ignoreEquipped = false) const override final;
+	uint32_t getItemTypeCount(ItemId itemId, int32_t subType = -1, bool ignoreEquipped = false) const override final;
 	Thing* getThing(size_t index) const override final;
 	Thing* getThing(const Player* player, size_t index) const;
 

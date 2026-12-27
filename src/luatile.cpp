@@ -200,9 +200,9 @@ int luaTileGetItemById(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -314,9 +314,9 @@ int luaTileGetItemCountById(lua_State* L)
 
 	int32_t subType = getInteger<int32_t>(L, 3, -1);
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -639,9 +639,9 @@ int luaTileAddItem(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {

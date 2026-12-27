@@ -36,7 +36,7 @@ size_t MapCache::tileCacheMisses = 0;
 
 namespace {
 constexpr std::array<uint8_t, 8> MAP_CACHE_MAGIC{{'T', 'F', 'S', 'M', 'C', '0', '1', 0}};
-constexpr uint32_t MAP_CACHE_VERSION = 2;
+constexpr uint32_t MAP_CACHE_VERSION = 3;
 constexpr uint32_t MAX_CACHE_ENTRIES = 100'000'000;
 
 std::mutex fingerprintMutex;
@@ -296,7 +296,7 @@ bool MapCache::savePersistent(const Map& map, const std::filesystem::path& cache
     writer.u32(blockCount);
 
     for (const auto& item : items) {
-        writer.u16(item->id);
+        writer.u32(item->id);
         writer.u16(item->charges);
         writer.u16(item->actionId);
         writer.u16(item->uniqueId);
@@ -405,7 +405,7 @@ bool MapCache::loadPersistent(Map& map, const std::filesystem::path& cachePath,
     for (uint32_t i = 0; i < itemCount; ++i) {
         auto item = std::make_shared<BasicItem>();
         uint32_t childCount = 0;
-        if (!reader.u16(item->id) || !reader.u16(item->charges) || !reader.u16(item->actionId) ||
+        if (!reader.u32(item->id) || !reader.u16(item->charges) || !reader.u16(item->actionId) ||
             !reader.u16(item->uniqueId) || !reader.u16(item->destX) || !reader.u16(item->destY) ||
             !reader.u16(item->doorOrDepotId) || !reader.u8(item->destZ) || !reader.string(item->text) ||
             !reader.u32(childCount) || childCount > MAX_CACHE_ENTRIES) {
@@ -607,7 +607,7 @@ namespace {
         return true;
     }
 
-    void applyItemIdSubstitutions(uint16_t& id) {
+    void applyItemIdSubstitutions(ItemId& id) {
         switch (id) {
             case ITEM_FIREFIELD_PVP_FULL: id = ITEM_FIREFIELD_PERSISTENT_FULL; break;
             case ITEM_FIREFIELD_PVP_MEDIUM: id = ITEM_FIREFIELD_PERSISTENT_MEDIUM; break;
@@ -689,8 +689,8 @@ namespace {
 
 // Helper to parse item from stream (used by both node-based and inline items)
 bool parseBasicItemFromStream(PropStream& propStream, BasicItem& item) {
-    uint16_t id;
-    if (!propStream.read<uint16_t>(id)) {
+    ItemId id;
+    if (!readItemId(propStream, id)) {
         LOG_ERROR("[MapCache] Failed to read item ID from stream");
         return false;
     }

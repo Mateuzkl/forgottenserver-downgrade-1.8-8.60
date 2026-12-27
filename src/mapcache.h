@@ -4,6 +4,7 @@
 #ifndef FS_MAPCACHE_H
 #define FS_MAPCACHE_H
 
+#include "itemid.h"
 #include "zones.h"
 
 class Item;
@@ -24,7 +25,7 @@ inline void hash_combine(size_t& seed, size_t value) {
 struct BasicItem {
     std::string text;
     
-    uint16_t id{0};
+    ItemId id{0};
     uint16_t charges{0};     // Runecharges and Count
     uint16_t actionId{0};
     uint16_t uniqueId{0};

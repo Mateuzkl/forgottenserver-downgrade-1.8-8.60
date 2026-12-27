@@ -69,8 +69,8 @@ public:
 	virtual int32_t getElementDamage(const Player* player, const Creature* target, const Item* item) const = 0;
 	virtual CombatType_t getElementType() const = 0;
 
-	uint16_t getID() const { return id; }
-	void setID(uint16_t newId) { id = newId; }
+	ItemId getID() const { return id; }
+	void setID(ItemId newId) { id = newId; }
 
 	uint32_t getReqLevel() const { return level; }
 	void setRequiredLevel(uint32_t reqlvl) { level = reqlvl; }
@@ -145,7 +145,7 @@ protected:
 	void internalUseWeapon(Player* player, Item* item, Creature* target, int32_t damageModifier) const;
 	void internalUseWeapon(Player* player, Item* item, Tile* tile) const;
 
-	uint16_t id = 0;
+	ItemId id = 0;
 
 private:
 	virtual bool getSkillType(const Player*, const Item*, skills_t&, uint32_t&) const { return false; }

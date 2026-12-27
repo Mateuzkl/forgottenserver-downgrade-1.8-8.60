@@ -79,7 +79,7 @@ struct Migrations
 	{
 		std::filesystem::current_path(ROOT);
 		std::filesystem::remove_all(folder);
-		DatabaseManager::registerDatabaseConfig("db_version", 78);
+		DatabaseManager::registerDatabaseConfig("db_version", 79);
 	}
 	void write(int number, const std::string& text) const
 	{
@@ -97,6 +97,14 @@ struct Migrations
 
 const std::string MARKER = "function onUpdateDatabase()\n    return false\nend\n";
 
+// Item columns of the tables that already have 32 bits, and those that do not.
+int64_t itemColumns(bool wide)
+{
+	return number(fmt::format("SELECT COUNT(*) AS `value` FROM information_schema.columns WHERE table_schema=DATABASE() "
+	                          "AND (column_name='itemtype' OR (table_name='player_weapon_proficiency' AND column_name='item_id')) "
+	                          "AND column_type {} 'int%unsigned'", wide ? "LIKE" : "NOT LIKE"));
+}
+
 int64_t hasColumn()
 {
 	return number("SELECT COUNT(*) AS `value` FROM information_schema.columns WHERE table_schema=DATABASE() "
@@ -109,21 +117,21 @@ int64_t hasColumn()
 TEST_CASE(migration_sequence)
 {
 	prepare();
-	CHECK(version() == 78 && hasColumn() == 1);
+	CHECK(version() == 79 && hasColumn() == 1);
 
-	// The requested case with the real files: 76 -> 77 -> 78, and 78 stays on the next start.
+	// The requested case with the real files: 76 -> 77 -> 78 -> 79, and 79 stays on the next start.
 	DatabaseManager::registerDatabaseConfig("db_version", 76);
 	sql("ALTER TABLE `accounts` DROP COLUMN `loyalty_points`, DROP INDEX `idx_accounts_email`");
 	CHECK(DatabaseManager::updateDatabase());
-	CHECK(version() == 78 && hasColumn() == 1);
+	CHECK(version() == 79 && hasColumn() == 1);
 	sql("UPDATE `accounts` SET `loyalty_points` = 7 WHERE `id` = 1");
 	CHECK(DatabaseManager::updateDatabase());
-	CHECK(version() == 78 && points(1) == 7);
+	CHECK(version() == 79 && points(1) == 7);
 
 	// Again after the column was added but the version was not saved.
 	DatabaseManager::registerDatabaseConfig("db_version", 77);
 	CHECK(DatabaseManager::updateDatabase());
-	CHECK(version() == 78 && points(1) == 7);
+	CHECK(version() == 79 && points(1) == 7);
 
 	// A column of another type is an error, not something to change silently.
 	DatabaseManager::registerDatabaseConfig("db_version", 77);
@@ -132,7 +140,25 @@ TEST_CASE(migration_sequence)
 	CHECK(version() == 77);
 	sql("ALTER TABLE `accounts` MODIFY COLUMN `loyalty_points` INT UNSIGNED NOT NULL DEFAULT 0");
 	CHECK(DatabaseManager::updateDatabase());
-	CHECK(version() == 78);
+	CHECK(version() == 79);
+}
+
+TEST_CASE(item_columns_grow_without_touching_the_values)
+{
+	prepare();
+	CHECK(itemColumns(true) == 11 && itemColumns(false) == 0);
+	sql("DELETE FROM `market_statistics`");
+	sql("ALTER TABLE `market_statistics` MODIFY `itemtype` SMALLINT UNSIGNED NOT NULL");
+	sql("ALTER TABLE `player_items` MODIFY `itemtype` SMALLINT UNSIGNED NOT NULL");
+	sql("INSERT INTO `market_statistics` (`itemtype`, `world_id`, `sale`, `day`) VALUES (54751, 1, 0, 1)");
+	CHECK(itemColumns(false) == 2);
+	DatabaseManager::registerDatabaseConfig("db_version", 78);
+	CHECK(DatabaseManager::updateDatabase());
+	CHECK(version() == 79 && itemColumns(true) == 11);
+	CHECK(number("SELECT `itemtype` AS `value` FROM `market_statistics`") == 54751);
+	sql("UPDATE `market_statistics` SET `itemtype` = 70001");
+	CHECK(number("SELECT `itemtype` AS `value` FROM `market_statistics`") == 70001);
+	sql("DELETE FROM `market_statistics`");
 }
 
 TEST_CASE(migration_other_sequences_and_failures)

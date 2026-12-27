@@ -12,7 +12,7 @@ using DepotLocker_ptr = std::shared_ptr<DepotLocker>;
 class DepotLocker final : public Container
 {
 public:
-	explicit DepotLocker(uint16_t type);
+	explicit DepotLocker(ItemId type);
 
 	DepotLocker* getDepotLocker() override { return this; }
 	const DepotLocker* getDepotLocker() const override { return this; }

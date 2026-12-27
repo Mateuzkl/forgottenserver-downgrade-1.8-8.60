@@ -42,7 +42,7 @@ bool mapSerializeCylinderOwnsThing(const Cylinder* cylinder, const Thing* thing)
 	return cylinder && thing && thing->getParent() == cylinder && cylinder->getThingIndex(thing) != -1;
 }
 
-std::array<uint16_t, 5> getBedTransformIds(const ItemType& itemType)
+std::array<ItemId, 5> getBedTransformIds(const ItemType& itemType)
 {
 	if (!itemType.isBed()) {
 		return {};
@@ -63,7 +63,7 @@ std::string_view persistentFixtureTypeName(const ItemType& itemType)
 	return "static";
 }
 
-void logStaleHouseFixture(const Tile* tile, uint16_t mapId, uint16_t persistedId, std::string_view fixtureType)
+void logStaleHouseFixture(const Tile* tile, ItemId mapId, ItemId persistedId, std::string_view fixtureType)
 {
 	if (!tile) {
 		return;
@@ -135,7 +135,7 @@ bool IOMapSerialize::isSamePersistentFixtureFamily(const ItemType& mapType, cons
 	if (mapType.isBed() && persistedType.isBed()) {
 		const auto mapTransforms = getBedTransformIds(mapType);
 		const auto persistedTransforms = getBedTransformIds(persistedType);
-		return std::ranges::any_of(mapTransforms, [&](uint16_t mapId) {
+		return std::ranges::any_of(mapTransforms, [&](ItemId mapId) {
 			return mapId != 0 && std::ranges::find(persistedTransforms, mapId) != persistedTransforms.end();
 		});
 	}
@@ -317,8 +317,8 @@ bool IOMapSerialize::loadContainer(PropStream& propStream, Container* container)
 
 bool IOMapSerialize::loadItem(PropStream& propStream, Cylinder* parent, std::vector<Item*>* restoredMapBeds)
 {
-	uint16_t id;
-	if (!propStream.read<uint16_t>(id)) {
+	ItemId id;
+	if (!readItemId(propStream, id)) {
 		return false;
 	}
 
@@ -521,7 +521,7 @@ void IOMapSerialize::saveItem(PropWriteStream& stream, const Item* item,
 	const auto bed = item->getBed();
 	const bool release = bed && releasedBeds && releasedBeds->contains(bed.get());
 	const auto freeId = release ? Item::items[item->getID()].transformToFree : 0;
-	stream.write<uint16_t>(freeId && Item::items[freeId].isBed() ? freeId : item->getID());
+	writeItemId(stream, freeId && Item::items[freeId].isBed() ? freeId : item->getID());
 	if (bed) {
 		stream.write<uint8_t>(ATTR_CUSTOM_ATTRIBUTES);
 		stream.write<uint64_t>(1);

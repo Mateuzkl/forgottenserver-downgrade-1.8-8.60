@@ -131,7 +131,7 @@ bool Imbuements::loadFromXml()
 			def.iconId = pugi::cast<uint16_t>(node.attribute("iconid").value());
 			def.premium = node.attribute("premium").as_bool();
 			def.storage = pugi::cast<uint32_t>(node.attribute("storage").value());
-			def.scrollId = pugi::cast<uint16_t>(node.attribute("scrollid").value());
+			def.scrollId = pugi::cast<ItemId>(node.attribute("scrollid").value());
 			def.soundEffect = node.attribute("sound").as_uint();
 
 			// Resolve base data
@@ -160,7 +160,7 @@ bool Imbuements::loadFromXml()
 				}
 				else if (key == "item") {
 					ImbuementItemReq req;
-					req.itemId = pugi::cast<uint16_t>(attr.attribute("value").value());
+					req.itemId = pugi::cast<ItemId>(attr.attribute("value").value());
 					req.count = pugi::cast<uint16_t>(attr.attribute("count").value());
 					def.items.push_back(req);
 				}
@@ -251,7 +251,7 @@ const ImbuementCategory* Imbuements::getCategoryById(uint16_t id) const
 	return it != categories.end() ? &it->second : nullptr;
 }
 
-const ImbuementDefinition* Imbuements::getDefinitionByScrollId(uint16_t scrollId) const
+const ImbuementDefinition* Imbuements::getDefinitionByScrollId(ItemId scrollId) const
 {
 	auto it = scrollIdIndex.find(scrollId);
 	if (it != scrollIdIndex.end() && it->second < definitions.size()) {

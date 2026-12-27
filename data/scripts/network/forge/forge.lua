@@ -681,7 +681,7 @@ local function writeForgeItems(out, entries)
 	out:addU16(math.min(#entries, 0xFFFF))
 	for i = 1, math.min(#entries, 0xFFFF) do
 		local entry = entries[i]
-		out:addU16(entry.itemId)
+		out:addRawItemId(entry.itemId)
 		out:addByte(entry.tier)
 		out:addU16(math.min(entry.count, 0xFFFF))
 		out:addByte(entry.classification)
@@ -697,7 +697,7 @@ local function writeForgeItems(out, entries)
 		out:addU16(math.min(#subItemIds, 0xFFFF))
 		for j = 1, math.min(#subItemIds, 0xFFFF) do
 			local itemId = subItemIds[j]
-			out:addU16(itemId)
+			out:addRawItemId(itemId)
 			out:addU16(math.min(subItems[itemId], 0xFFFF))
 		end
 	end
@@ -874,12 +874,12 @@ local function sendFusionResult(player, convergence, success, otherItem, otherTi
 	out:addByte(RESPONSE_FUSION)
 	out:addByte(convergence and 1 or 0)
 	out:addByte(success and 1 or 0)
-	out:addU16(otherItem)
+	out:addRawItemId(otherItem)
 	out:addByte(otherTier)
-	out:addU16(itemId)
+	out:addRawItemId(itemId)
 	out:addByte(tier)
 	out:addByte(resultType or 0)
-	out:addU16(itemResult or 0)
+	out:addRawItemId(itemResult or 0)
 	out:addByte(tierResult or 0)
 	out:addU16(count or 0)
 	return out:sendToPlayer(player)
@@ -891,9 +891,9 @@ local function sendTransferResult(player, convergence, success, otherItem, other
 	out:addByte(RESPONSE_TRANSFER)
 	out:addByte(convergence and 1 or 0)
 	out:addByte(success and 1 or 0)
-	out:addU16(otherItem)
+	out:addRawItemId(otherItem)
 	out:addByte(otherTier)
-	out:addU16(itemId)
+	out:addRawItemId(itemId)
 	out:addByte(tier)
 	return out:sendToPlayer(player)
 end
@@ -1043,9 +1043,9 @@ local function handleFusion(player, msg)
 
 	return withPlayerLock(player, function()
 		local convergence = msg:getByte() ~= 0
-		local itemId = msg:getU16()
+		local itemId = msg:getItemId()
 		local tier = msg:getByte()
-		local secondItemId = msg:getU16()
+		local secondItemId = msg:getItemId()
 		local boostSuccess = msg:getByte() ~= 0
 		local protectTierLoss = msg:getByte() ~= 0
 
@@ -1166,9 +1166,9 @@ local function handleTransfer(player, msg)
 
 	return withPlayerLock(player, function()
 		local convergence = msg:getByte() ~= 0
-		local itemId = msg:getU16()
+		local itemId = msg:getItemId()
 		local tier = msg:getByte()
-		local targetItemId = msg:getU16()
+		local targetItemId = msg:getItemId()
 
 		local collectedItems = collectForgeItems(player)
 		local source = findItems(player, itemId, tier, collectedItems)[1]
@@ -1369,7 +1369,10 @@ function forgeHandler.onReceive(player, msg)
 	}
 	local expectedSize = expectedSizes[action]
 	local validPayload = expectedSize ~= nil and remaining == expectedSize
-	if action == REQUEST_HISTORY then
+	if action == REQUEST_FUSION or action == REQUEST_TRANSFER then
+		-- Each of the two item ids takes four more bytes when it is above 65535.
+		validPayload = validPayload or remaining == expectedSize + 4 or remaining == expectedSize + 8
+	elseif action == REQUEST_HISTORY then
 		validPayload = remaining == 0 or remaining == 2
 	end
 	if not validPayload then

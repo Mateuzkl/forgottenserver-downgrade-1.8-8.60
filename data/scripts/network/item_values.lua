@@ -246,7 +246,7 @@ local function sendItemDetails(player, itemId)
 
 	local msg = NetworkMessage(player)
 	msg:addByte(OPCODE_ITEM_DETAILS)
-	msg:addU16(itemId)
+	msg:addRawItemId(itemId)
 	msg:addU32(math.min(defaultValue, 0xFFFFFFFF))
 	msg:addU32(math.min(defaultBuyPrice, 0xFFFFFFFF))
 	msg:addU32(math.min(averageMarketPrice, 0xFFFFFFFF))
@@ -274,7 +274,7 @@ function itemDetailsHandler.onReceive(player, msg)
 		return false
 	end
 
-	local itemId = NetworkGuard.readU16(msg)
+	local itemId = NetworkGuard.readItemId(msg)
 	if not itemId then
 		return false
 	end

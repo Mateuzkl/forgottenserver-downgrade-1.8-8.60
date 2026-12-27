@@ -11,7 +11,7 @@
 class TrashHolder final : public Item, public Cylinder
 {
 public:
-	explicit TrashHolder(uint16_t itemId) : Item(itemId) {}
+	explicit TrashHolder(ItemId itemId) : Item(itemId) {}
 
 	TrashHolder* getTrashHolder() override { return this; }
 	const TrashHolder* getTrashHolder() const override { return this; }
@@ -29,7 +29,7 @@ public:
 	void addThing(Thing* thing) override;
 	void addThing(int32_t index, Thing* thing) override;
 
-	void updateThing(Thing* thing, uint16_t itemId, uint32_t count) override;
+	void updateThing(Thing* thing, ItemId itemId, uint32_t count) override;
 	void replaceThing(uint32_t index, Thing* thing) override;
 
 	void removeThing(Thing* thing, uint32_t count) override;
