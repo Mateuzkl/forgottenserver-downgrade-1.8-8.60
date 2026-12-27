@@ -670,7 +670,7 @@ bool NpcType::loadFromXml()
 	}
 
 	if ((attr = npcNode.attribute("money"))) {
-		moneyType = pugi::cast<uint16_t>(attr.value());
+		moneyType = pugi::cast<ItemId>(attr.value());
 	}
 
 	soundVector.clear();

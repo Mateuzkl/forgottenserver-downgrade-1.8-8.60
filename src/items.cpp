@@ -525,6 +525,13 @@ bool Items::reload()
 	ProtocolGame::invalidateItemValuesCache();
 	clear();
 	loadFromOtb("data/items/items.otb");
+	if (wideIds) {
+		for (const auto& player : g_game.getPlayers()) {
+			if (player->client) {
+				player->client->disconnectWithoutWideItemIds();
+			}
+		}
+	}
 
 	g_moveEvents->reload();
 	g_weapons->reload();

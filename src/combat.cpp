@@ -693,7 +693,7 @@ bool Combat::setParam(CombatParam_t param, uint32_t value)
 		}
 
 		case COMBAT_PARAM_CREATEITEM: {
-			params.itemId = static_cast<uint16_t>(value);
+			params.itemId = static_cast<ItemId>(value);
 			return true;
 		}
 

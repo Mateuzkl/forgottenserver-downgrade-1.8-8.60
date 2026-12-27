@@ -39,7 +39,7 @@ O cliente clássico 8.60 não entende o formato e fica de fora desses servidores
 
 ## Banco
 
-A migração 78 muda `itemtype` e `item_id` de `SMALLINT` para `INT`, sem mudar nenhum valor. O MySQL recria essas tabelas, então faça backup e conte com alguns minutos em bancos grandes.
+A migração 78 muda `itemtype` e `item_id` de `SMALLINT` para `INT UNSIGNED`, sem mudar nenhum valor. O MySQL recria essas tabelas, então faça backup e conte com alguns minutos em bancos grandes.
 
 ## Editores
 

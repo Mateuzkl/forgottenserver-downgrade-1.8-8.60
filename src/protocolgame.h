@@ -525,6 +525,12 @@ private:
 	bool supportsAstraExtendedSpellIds = false;
 	bool supportsAstraShopBuyAmountU16 = false;
 	bool supportsWideItemIds = false;
+	void disconnectWithoutWideItemIds() const
+	{
+		if (!supportsWideItemIds) {
+			disconnect();
+		}
+	}
 	bool supportsZoneWeather = false;
 	bool supportsDllZoneWeather = false;
 	bool zoneWeatherFeatureEnabled = false;

@@ -2736,7 +2736,8 @@ void ProtocolGame::parseHotkeyEquip(NetworkMessage& msg)
 		return;
 	}
 
-	if (packetSize != 2 && packetSize != 3) {
+	// The id has two or six bytes (itemid.h) and may be followed by the tier.
+	if (packetSize != 2 && packetSize != 3 && packetSize != 6 && packetSize != 7) {
 		skipUnreadBytes(msg);
 		return;
 	}
@@ -2751,7 +2752,7 @@ void ProtocolGame::parseHotkeyEquip(NetworkMessage& msg)
 	bool hasTier = getBoolean(ConfigManager::ITEM_TIER_DISPLAY) &&
 	               (useItemTierByte || (getBoolean(ConfigManager::ITEM_UPGRADE_CLASSIFICATION) &&
 	                                   Item::items[itemId].classification > 0));
-	if (packetSize != (hasTier ? 3 : 2)) {
+	if (packetSize != getItemIdSize(itemId) + (hasTier ? 1 : 0)) {
 		skipUnreadBytes(msg);
 		return;
 	}
@@ -2934,6 +2935,9 @@ void ProtocolGame::parseQuickLootBlackWhitelist(NetworkMessage& msg)
 
 	for (uint16_t i = 0; i < size; ++i) {
 		listedItems.push_back(msg.getItemId());
+	}
+	if (msg.isOverrun()) {
+		return;
 	}
 
 	g_game.playerQuickLootBlackWhitelist(player->getID(), filter, std::move(listedItems));
@@ -4101,7 +4105,7 @@ void ProtocolGame::sendShop(const ShopInfoList& itemList)
 			if (itemsToSend >= maxCount) {
 				break;
 			}
-			const size_t itemBytes = sizeof(uint16_t) + sizeof(uint8_t) + sizeof(uint16_t) + item.realName.size() +
+			const size_t itemBytes = getItemIdSize(item.itemId) + sizeof(uint8_t) + sizeof(uint16_t) + item.realName.size() +
 			                         sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t);
 			if (currentBytes + itemBytes > maxPayloadBytes) {
 				break;
@@ -4126,7 +4130,7 @@ void ProtocolGame::sendShop(const ShopInfoList& itemList)
 			if (itemsToSend >= maxCount) {
 				break;
 			}
-			const size_t itemBytes = sizeof(uint16_t) + sizeof(uint8_t) + sizeof(uint16_t) + item.realName.size() +
+			const size_t itemBytes = getItemIdSize(item.itemId) + sizeof(uint8_t) + sizeof(uint16_t) + item.realName.size() +
 			                         sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t);
 			if (currentBytes + itemBytes > shopMaxPayloadBytes) {
 				break;
@@ -4915,7 +4919,8 @@ void ProtocolGame::sendStoreCatalog()
 	};
 	const auto offerWireSize = [&](const FilteredOffer& fo) {
 		size_t size = sizeof(uint32_t) + stringWireSize(fo.offer->name) + stringWireSize(fo.offer->icon) +
-		              sizeof(uint32_t) + (supportsAstraStoreBasePrice ? sizeof(uint32_t) : 0) + sizeof(uint16_t) * 2 +
+		              sizeof(uint32_t) + (supportsAstraStoreBasePrice ? sizeof(uint32_t) : 0) + sizeof(uint16_t) +
+		              getItemIdSize(fo.displayId) +
 		              stringWireSize(fo.offer->description) + stringWireSize(storeOfferTypeToString(fo.offer->type));
 		if (sendHighlights) {
 			const auto state = StoreProtocol::effectiveHighlightState(fo.state, fo.validUntilTimestamp, nowTimestamp);
@@ -6222,7 +6227,7 @@ void ProtocolGame::sendCyclopediaItemSummary()
 			if (count == std::numeric_limits<uint16_t>::max()) {
 				break;
 			}
-			const size_t entrySize = sizeof(uint16_t) + sizeof(uint8_t) + sizeof(uint32_t) +
+			const size_t entrySize = getItemIdSize(key.first) + sizeof(uint8_t) + sizeof(uint32_t) +
 			                         sizeof(uint16_t) + Item::items[key.first].name.size();
 			if (entrySize > available) {
 				break;

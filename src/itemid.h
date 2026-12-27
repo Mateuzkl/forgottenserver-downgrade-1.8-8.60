@@ -4,6 +4,7 @@
 #ifndef FS_ITEMID_H
 #define FS_ITEMID_H
 
+#include <cstddef>
 #include <cstdint>
 
 // Item ids have 32 bits in memory, in Lua and in the database. Packets, maps and saved
@@ -21,10 +22,16 @@ inline constexpr ItemId MAX_ITEM_ID = 1000000;
 
 [[nodiscard]] constexpr bool isReservedItemId(ItemId id) { return id >= WIDE_ITEM_ID && id < FIRST_WIDE_ITEM_ID; }
 
+// Bytes used by an id in a packet or a file.
+[[nodiscard]] constexpr std::size_t getItemIdSize(ItemId id)
+{
+	return id < FIRST_WIDE_ITEM_ID && id != WIDE_ITEM_ID ? sizeof(uint16_t) : sizeof(uint16_t) + sizeof(uint32_t);
+}
+
 template <typename Stream>
 void writeItemId(Stream& stream, ItemId id)
 {
-	if (id < FIRST_WIDE_ITEM_ID) {
+	if (getItemIdSize(id) == sizeof(uint16_t)) {
 		stream.template write<uint16_t>(static_cast<uint16_t>(id));
 	} else {
 		stream.template write<uint16_t>(WIDE_ITEM_ID);

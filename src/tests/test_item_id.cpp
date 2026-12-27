@@ -147,6 +147,16 @@ TEST_CASE(items_otb_takes_two_and_four_byte_ids)
 	CHECK(Item::items[WIDE & 0xFFFF].id == 0);
 }
 
+TEST_CASE(the_size_of_an_id_matches_what_is_written)
+{
+	for (const uint32_t id : {100u, 65278u, 65279u, 65280u, 65535u, 65536u, WIDE}) {
+		NetworkMessage msg;
+		const auto before = msg.getLength();
+		msg.addRawItemId(id);
+		CHECK(static_cast<std::size_t>(msg.getLength() - before) == getItemIdSize(id));
+	}
+}
+
 TEST_CASE(reserved_and_absurd_ids_are_refused)
 {
 	for (const uint32_t id : {65279u, 65280u, 65535u, MAX_ITEM_ID + 1, 0xFFFFFFFFu}) {

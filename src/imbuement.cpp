@@ -160,7 +160,7 @@ bool Imbuements::loadFromXml()
 				}
 				else if (key == "item") {
 					ImbuementItemReq req;
-					req.itemId = pugi::cast<uint16_t>(attr.attribute("value").value());
+					req.itemId = pugi::cast<ItemId>(attr.attribute("value").value());
 					req.count = pugi::cast<uint16_t>(attr.attribute("count").value());
 					def.items.push_back(req);
 				}

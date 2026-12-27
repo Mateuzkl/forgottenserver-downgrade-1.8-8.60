@@ -8424,13 +8424,13 @@ std::shared_ptr<KV> getPlayerQuickLootKV(uint32_t guid)
 	return KVStore::getInstance().scoped("player")->scoped(fmt::format("{}", guid))->scoped("quickloot");
 }
 
-uint16_t getKVContainerId(const ValueWrapper& value, const std::string& key)
+ItemId getKVContainerId(const ValueWrapper& value, const std::string& key)
 {
 	const int32_t number = value.get<IntType>(key);
 	if (number <= 0) {
 		return 0;
 	}
-	return static_cast<uint16_t>(std::min<int32_t>(number, std::numeric_limits<uint16_t>::max()));
+	return std::min(static_cast<ItemId>(number), MAX_ITEM_ID);
 }
 
 uint64_t getKVContainerUid(const ValueWrapper& value, const std::string& key)

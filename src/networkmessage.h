@@ -203,7 +203,7 @@ public:
 	// Writes the id as it is, in the format of itemid.h.
 	void addRawItemId(ItemId id)
 	{
-		if (id < FIRST_WIDE_ITEM_ID) {
+		if (getItemIdSize(id) == sizeof(uint16_t)) {
 			add<uint16_t>(static_cast<uint16_t>(id));
 		} else {
 			add<uint16_t>(WIDE_ITEM_ID);

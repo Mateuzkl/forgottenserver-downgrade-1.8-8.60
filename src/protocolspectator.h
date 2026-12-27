@@ -437,6 +437,15 @@ class ProtocolSpectator {
                 o->sendLoyalty();
         }
 
+        // After a reload that brought the first item id above 65535.
+        void disconnectWithoutWideItemIds() {
+            if (auto o = owner.lock())
+                o->disconnectWithoutWideItemIds();
+
+            for (auto &it : spectators)
+                it->disconnectWithoutWideItemIds();
+        }
+
         void sendSkills() {
             auto o = owner.lock();
             if (o)
@@ -1134,6 +1143,7 @@ class ProtocolSpectator {
 
         friend class ProtocolGame;
         friend class Player;
+        friend class Items;
         friend class SpySystem;
 
         std::weak_ptr<ProtocolGame> owner;
