@@ -876,6 +876,34 @@ TEST_CASE(monster_refreshes_invalidated_or_externally_moved_paths)
 	}
 }
 
+TEST_CASE(arrived_melee_wakes_on_target_movement_and_forced_refresh)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	world.place(monster, Position{1710, 1500, 7});
+	world.place(target, Position{1711, 1500, 7});
+	selectTarget(monster, target);
+	CreatureWalkTestAccess::pathReady(*monster, 0);
+	monster->Creature::onThink(2000);
+	CHECK(CreatureWalkTestAccess::pending(*monster)); // off: it asks again even though it arrived
+
+	struct Restore
+	{
+		~Restore() { ConfigManager::setBoolean(ConfigManager::MONSTER_EVENT_FOLLOW, false); }
+	} restore;
+	ConfigManager::setBoolean(ConfigManager::MONSTER_EVENT_FOLLOW, true);
+	CreatureWalkTestAccess::pathReady(*monster, 0);
+	monster->Creature::onThink(2000);
+	CHECK(!CreatureWalkTestAccess::pending(*monster));
+	CreatureWalkTestAccess::forceRefresh(*monster);
+	monster->Creature::onThink(10);
+	CHECK(CreatureWalkTestAccess::pending(*monster));
+	CreatureWalkTestAccess::pathReady(*monster, 0);
+	moveCreatureForMonster(target, Position{1712, 1500, 7});
+	CHECK(CreatureWalkTestAccess::pending(*monster));
+}
+
 TEST_CASE(monster_keeps_periodic_follow_refresh)
 {
 	WorldFixture world;

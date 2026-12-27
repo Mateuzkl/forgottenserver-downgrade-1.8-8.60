@@ -252,7 +252,23 @@ void Creature::onThink(uint32_t interval)
 		walkUpdateTicks += interval;
 		if (forceUpdateFollowPath || walkUpdateTicks >= 2000) {
 			walkUpdateTicks = 0;
-			requestFollowPathUpdate();
+			// Adjacent stationary melee already arrived. Movement, losing the target,
+			// forced refreshes and all other modes still drive the existing callbacks.
+			bool arrived = false;
+			if (ConfigManager::getBoolean(ConfigManager::MONSTER_EVENT_FOLLOW) && !forceUpdateFollowPath &&
+			    hasFollowPath && listWalkDir.empty()) {
+				auto* monster = getMonster();
+				auto goal = followCreature.lock();
+				arrived = monster && goal && !isSummon() && !monster->isFleeing() &&
+				          monster->getEffectiveTargetDistance() == 1 && goal == attackedCreature.lock() &&
+				          !goal->isDead() && !goal->isRemoved() && goal->getInstanceID() == getInstanceID() &&
+				          position != goal->getPosition() && position.isInRange(goal->getPosition(), 1, 1, 0) &&
+				          monster->isTarget(goal.get()) &&
+				          g_game.isSightClear(position, goal->getPosition(), true, getInstanceID());
+			}
+			if (!arrived) {
+				requestFollowPathUpdate();
+			}
 		}
 	}
 

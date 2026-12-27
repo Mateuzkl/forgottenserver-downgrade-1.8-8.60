@@ -513,6 +513,7 @@ bool ConfigManager::load()
 	booleans[Boolean::MONSTER_FACTION_REQUIRE_PLAYER_NEARBY] =
 	    getGlobalBoolean(L, "monsterFactionRequirePlayerNearby", true);
 	booleans[Boolean::MONSTER_FACTION_PREFER_PLAYERS] = getGlobalBoolean(L, "monsterFactionPreferPlayers", true);
+	booleans[Boolean::MONSTER_EVENT_FOLLOW] = getGlobalBoolean(L, "monsterEventFollow", false);
 	booleans[Boolean::LOOT_GROUPING_ENABLED] = getGlobalBoolean(L, "lootGroupingEnabled", true);
 	booleans[Boolean::ALLOW_MOUNT_IN_PZ] = getGlobalBoolean(L, "allowMountInPz", false);
 	booleans[Boolean::CHAIN_SYSTEM_ENABLED] = getGlobalBoolean(L, "toggleChainSystem", true);
