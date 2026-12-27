@@ -140,7 +140,7 @@ void addBoostedLoginEntry(const OutputMessage_ptr& output, const LoginBoostedEnt
 
 // Dates are server-local civil days. Never shift an announcement to a
 // different day just because a player connects from another time zone.
-void addEventSchedule(const OutputMessage_ptr& output)
+void addEventSchedule(const OutputMessage_ptr& output, bool includeTimes)
 {
 	const auto local = EventSchedule::localTime(std::time(nullptr));
 	if (!local) {
@@ -149,7 +149,8 @@ void addEventSchedule(const OutputMessage_ptr& output)
 	const auto civil = EventSchedule::civilTime(*local);
 	output->addByte(0xA4);
 	output->add<uint32_t>(static_cast<uint32_t>(civil.time_since_epoch().count()));
-	output->addByte(EventSchedule::calendar.showBoosted);
+	// Bit 0 controls daily boosts. Bit 1 adds civil start/end seconds to each row.
+	output->addByte((EventSchedule::calendar.showBoosted ? 1 : 0) | (includeTimes ? 2 : 0));
 	for (const auto& event : EventSchedule::calendar.entries) {
 		output->addByte(1);
 		output->addString(event.start);
@@ -158,6 +159,10 @@ void addEventSchedule(const OutputMessage_ptr& output)
 		output->addString(event.description);
 		output->addString(event.color);
 		output->addByte(std::min(255U, event.priority));
+		if (includeTimes) {
+			output->add<uint32_t>(static_cast<uint32_t>(event.begin.time_since_epoch().count()));
+			output->add<uint32_t>(static_cast<uint32_t>(event.finish.time_since_epoch().count()));
+		}
 	}
 	output->addByte(0);
 }
@@ -686,7 +691,7 @@ void ProtocolLogin::getFonticakBoostedInfo()
 	auto output = OutputMessagePool::getOutputMessage();
 	addAstraLoginBoostedInfo(output);
 	if (wantsEventSchedule_) {
-		addEventSchedule(output);
+		addEventSchedule(output, wantsEventTimes_);
 	}
 	send(output);
 	disconnect();
@@ -893,6 +898,8 @@ void ProtocolLogin::onRecvFirstMessage(NetworkMessage& msg)
 				if (isFonticakClient_ && accountName.empty() && password == FONTICAK_LOGIN_BOOSTED_REQUEST &&
 				    msg.getBufferPosition() + 4 <= msg.getLength()) {
 					wantsEventSchedule_ = msg.getString(4) == "EVT1";
+					wantsEventTimes_ = wantsEventSchedule_ && msg.getBufferPosition() + 4 <= msg.getLength() &&
+					                   msg.getString(4) == "TIME";
 				}
 			}
 		}
