@@ -489,8 +489,11 @@ Settlement settle() { return settle(getPolicy()); }
 
 void beforePremiumChange()
 {
-	if (isEnabled() && settledDay < time(nullptr) / SECONDS_PER_DAY &&
-	    settle().result == Settlement::Result::Failed) {
+	if (!isEnabled() || settledDay >= time(nullptr) / SECONDS_PER_DAY) {
+		return;
+	}
+	const auto result = settle().result;
+	if (result == Settlement::Result::Failed || result == Settlement::Result::Conflict) {
 		// Refusing would take a paid Premium from the player because of a loyalty day.
 		LOG_WARN("[Loyalty] A Premium changed before the pending days were paid; they will use the new validity.");
 	}
