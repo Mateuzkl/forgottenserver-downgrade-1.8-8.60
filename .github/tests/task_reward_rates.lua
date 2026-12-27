@@ -35,7 +35,7 @@ NetworkMessage = function()
 			out[#out + 1] = { size, value }
 		end
 	end
-	return { addByte = add(1, 0xFF), addU16 = add(2, 0xFFFF), addU32 = add(4, 0xFFFFFFFF), addU64 = add(8, math.huge),
+	return { addByte = add(1, 0xFF), addU16 = add(2, 0xFFFF), addRawItemId = add(2, 0xFEFE), addU32 = add(4, 0xFFFFFFFF), addU64 = add(8, math.huge),
 		addString = function(_, value) out[#out + 1] = { "s", value } end,
 		sendToPlayer = function() sent[#sent + 1] = out return true end }
 end

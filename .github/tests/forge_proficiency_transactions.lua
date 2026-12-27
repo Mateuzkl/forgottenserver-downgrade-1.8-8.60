@@ -229,6 +229,7 @@ local function makeNetMsg(bytes)
 		pos = pos + 1
 		return v
 	end
+	function msg:getItemId() return self:getU16() end
 	function msg:getU16()
 		local lo = self:getByte()
 		local hi = self:getByte()
@@ -236,6 +237,7 @@ local function makeNetMsg(bytes)
 	end
 	function msg:addByte(v) self.out[#self.out + 1] = { "u8", v } end
 	function msg:addU16(v) self.out[#self.out + 1] = { "u16", v } end
+	function msg:addRawItemId(v) self.out[#self.out + 1] = { "u16", v } end
 	function msg:addU32(v) self.out[#self.out + 1] = { "u32", v } end
 	function msg:addU64(v) self.out[#self.out + 1] = { "u64", v } end
 	function msg:addString(v) self.out[#self.out + 1] = { "str", v } end
