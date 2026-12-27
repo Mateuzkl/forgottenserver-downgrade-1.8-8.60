@@ -239,6 +239,8 @@ private:
 	void sendMagicEffect(const Position& pos, uint16_t type, Creature* actor = nullptr);
 	void sendCreatureHealth(const Creature* creature);
 	void sendSkills();
+	void sendLoyaltyOffer();
+	void sendLoyalty();
 	void sendPing();
 	void sendCustomClientPing(uint32_t pingId);
 	void sendCreatureTurn(const Creature* creature, uint32_t stackpos);
@@ -515,6 +517,7 @@ private:
 	bool supportsContainerTypes = false;
 	bool supportsAstraSingleCreatureMarks = false;
 	bool supportsAstraEchoRaidVisuals = false;
+	bool supportsLoyalty = false; // the client answered the loyalty offer of this connection
 	bool supportsAstraStoreBasePrice = false;
 	bool supportsAstraStoreCatalogChunks = false;
 	bool supportsAstraBestiaryBannerCreatureData = false;

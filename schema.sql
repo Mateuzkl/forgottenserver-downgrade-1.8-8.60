@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS `accounts` (
   `creation` int NOT NULL DEFAULT '0',
   `tibia_coins` int unsigned NOT NULL DEFAULT '0',
   `points_second` int NOT NULL DEFAULT '0',
+  `loyalty_points` int unsigned NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
   UNIQUE KEY `name` (`name`),
   KEY `idx_accounts_email` (`email`)

@@ -12,6 +12,7 @@
 #include "database.h"
 #include "iologindata.h"
 #include "save_manager.h"
+#include "loyalty.h"
 #include "luascript.h"
 #include "const.h"
 #include "map.h"
@@ -749,6 +750,92 @@ int luaPlayerGetBaseMagicLevel(lua_State* L)
 	const Player* player = getUserdata<const Player>(L, 1);
 	if (player) {
 		lua_pushinteger(L, player->getBaseMagicLevel());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltyPoints(lua_State* L)
+{
+	// player:getLoyaltyPoints() -- of the account
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player) {
+		lua_pushinteger(L, player->getLoyaltyPoints());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltyPercent(lua_State* L)
+{
+	// player:getLoyaltyPercent() -- of the skill progress, 0 while the system is off
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player) {
+		lua_pushinteger(L, player->getLoyaltyPercent());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltyTitle(lua_State* L)
+{
+	// player:getLoyaltyTitle() -- empty without a title
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player) {
+		pushString(L, Loyalty::getTitle(player->getLoyaltyPoints()));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltyMagicBonus(lua_State* L)
+{
+	// player:getLoyaltyMagicBonus() -- levels added by loyalty
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player) {
+		lua_pushinteger(L, player->getLoyaltyMagicBonus());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltyMagicLevel(lua_State* L)
+{
+	// player:getLoyaltyMagicLevel() -- base level plus loyalty, no other bonus
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player) {
+		lua_pushinteger(L, player->getBaseMagicLevel() + player->getLoyaltyMagicBonus());
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltySkillBonus(lua_State* L)
+{
+	// player:getLoyaltySkillBonus(skillType) -- levels added by loyalty
+	skills_t skillType = getInteger<skills_t>(L, 2);
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player && skillType <= SKILL_LAST) {
+		lua_pushinteger(L, player->getLoyaltySkillBonus(skillType));
+	} else {
+		lua_pushnil(L);
+	}
+	return 1;
+}
+
+int luaPlayerGetLoyaltySkillLevel(lua_State* L)
+{
+	// player:getLoyaltySkillLevel(skillType) -- base level plus loyalty, no other bonus
+	skills_t skillType = getInteger<skills_t>(L, 2);
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (player && skillType <= SKILL_LAST) {
+		lua_pushinteger(L, player->getBaseSkill(skillType) + player->getLoyaltySkillBonus(skillType));
 	} else {
 		lua_pushnil(L);
 	}
@@ -5528,6 +5615,13 @@ void LuaScriptInterface::registerPlayer()
 
 	registerMethod("Player", "getPremiumEndsAt", luaPlayerGetPremiumEndsAt);
 	registerMethod("Player", "setPremiumEndsAt", luaPlayerSetPremiumEndsAt);
+	registerMethod("Player", "getLoyaltyPoints", luaPlayerGetLoyaltyPoints);
+	registerMethod("Player", "getLoyaltyPercent", luaPlayerGetLoyaltyPercent);
+	registerMethod("Player", "getLoyaltyTitle", luaPlayerGetLoyaltyTitle);
+	registerMethod("Player", "getLoyaltyMagicBonus", luaPlayerGetLoyaltyMagicBonus);
+	registerMethod("Player", "getLoyaltyMagicLevel", luaPlayerGetLoyaltyMagicLevel);
+	registerMethod("Player", "getLoyaltySkillBonus", luaPlayerGetLoyaltySkillBonus);
+	registerMethod("Player", "getLoyaltySkillLevel", luaPlayerGetLoyaltySkillLevel);
 
 	registerMethod("Player", "hasBlessing", luaPlayerHasBlessing);
 	registerMethod("Player", "addBlessing", luaPlayerAddBlessing);

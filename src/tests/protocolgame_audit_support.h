@@ -15,6 +15,14 @@ struct ProtocolGameAuditTestAccess
 		return protocol.canSee(position);
 	}
 	static void otc(ProtocolGame& protocol, bool enabled) { protocol.isOTC = enabled; }
+	static void skills(ProtocolGame& protocol) { protocol.sendSkills(); }
+	static void loyalty(ProtocolGame& protocol) { protocol.sendLoyalty(); }
+	static void loyaltyOffer(ProtocolGame& protocol) { protocol.sendLoyaltyOffer(); }
+	static void parseExtended(ProtocolGame& protocol, NetworkMessage& msg)
+	{
+		msg.getByte();
+		protocol.parseExtendedOpcode(msg);
+	}
 	static void setSpectator(ProtocolGame& protocol) { protocol.isSpectator = true; }
 	static std::pair<bool, uint32_t> remember(ProtocolGame& protocol, uint32_t id) { return protocol.isKnownCreature(id); }
 	static bool knows(const ProtocolGame& protocol, uint32_t id) { return protocol.knownCreatureSet.contains(id); }

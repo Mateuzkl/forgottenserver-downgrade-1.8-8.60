@@ -108,6 +108,7 @@ Most optional systems are disabled by default so new installations start with be
 | Bounty Tasks | `bountyTasksEnabled` |
 | Weekly Tasks | `weeklyTasksEnabled` |
 | Task reward rates | [`rateBountyTaskExperience` and others](docs/task-reward-rates.pt-BR.md) |
+| Account loyalty | [`loyaltySystemEnabled` and others](docs/loyalty.pt-BR.md) |
 | Soulpit | `soulpitSystemEnabled` |
 | Soulseals | `soulsealsSystemEnabled` |
 

@@ -426,6 +426,12 @@ class ProtocolSpectator {
                 spy->sendCreatureHealth(creature);
         }
 
+        // Only the player's own client: viewers do not get the account's points.
+        void sendLoyalty() {
+            if (auto o = owner.lock())
+                o->sendLoyalty();
+        }
+
         void sendSkills() {
             auto o = owner.lock();
             if (o)

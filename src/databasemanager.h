@@ -18,8 +18,12 @@ public:
 	static bool optimizeTables();
 	// False when a migration failed: the database is left at the last completed version.
 	static bool updateDatabase();
+	// True only for the empty last file: function onUpdateDatabase() return false end.
+	static bool isEndMarker(const std::string& script);
+	// Highest N among the N.lua files of the folder, -1 without any.
+	static int32_t getLastMigration(const std::string& directory);
 
 	static bool getDatabaseConfig(std::string_view config, int32_t& value);
-	static void registerDatabaseConfig(std::string_view config, int32_t value);
+	static bool registerDatabaseConfig(std::string_view config, int32_t value);
 };
 #endif

@@ -16,6 +16,7 @@
 #include "stash.h"
 #include "vocation.h"
 #include "logger.h"
+#include "loyalty.h"
 #include "tools.h"
 #include <fmt/format.h>
 #include <charconv>
@@ -46,7 +47,7 @@ Account IOLoginData::loadAccount(uint32_t accno)
 	Account account;
 
 	DBResult_ptr result = Database::getInstance().storeQuery(fmt::format(
-	    "SELECT `id`, `name`, `type`, `premium_ends_at`, `tibia_coins` FROM `accounts` WHERE `id` = {:d}", accno));
+	    "SELECT `id`, `name`, `type`, `premium_ends_at`, `tibia_coins`, `loyalty_points` FROM `accounts` WHERE `id` = {:d}", accno));
 	if (!result) {
 		return account;
 	}
@@ -55,6 +56,7 @@ Account IOLoginData::loadAccount(uint32_t accno)
 	account.name = result->getString("name");
 	account.accountType = static_cast<AccountType_t>(result->getNumber<int32_t>("type"));
 	account.premiumEndsAt = result->getNumber<time_t>("premium_ends_at");
+	account.loyaltyPoints = result->getNumber<uint32_t>("loyalty_points");
 	account.tibiaCoins = result->getNumber<uint64_t>("tibia_coins");
 	return account;
 }
@@ -568,6 +570,7 @@ bool IOLoginData::loadPlayer(Player* player, DBResult_ptr result, bool deferWorl
 	player->accountType = acc.accountType;
 
 	player->premiumEndsAt = acc.premiumEndsAt;
+	player->loyaltyPoints = acc.loyaltyPoints;
 
 	Group* group = g_game.groups.getGroup(result->getNumber<uint16_t>("group_id"));
 	if (!group) {
@@ -750,6 +753,7 @@ bool IOLoginData::loadPlayer(Player* player, DBResult_ptr result, bool deferWorl
 
 		player->skills[i].percent = Player::getBasisPointLevel(skillTries, nextSkillTries) / 100;
 	}
+	player->refreshLoyalty(false);
 
 	if (!deferWorldData) {
 		loadPlayerGuild(player);
@@ -2179,6 +2183,7 @@ void IOLoginData::removeVIPEntry(uint32_t accountId, uint32_t guid)
 
 bool IOLoginData::updatePremiumTime(uint32_t accountId, time_t endTime)
 {
+	Loyalty::beforePremiumChange();
 	return Database::getInstance().executeQuery(
 	    fmt::format("UPDATE `accounts` SET `premium_ends_at` = {:d} WHERE `id` = {:d}", endTime, accountId));
 }

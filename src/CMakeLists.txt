@@ -72,6 +72,7 @@ set(tfs_SRC
     ${CMAKE_CURRENT_LIST_DIR}/luaposition.cpp
     ${CMAKE_CURRENT_LIST_DIR}/luazone.cpp
 	${CMAKE_CURRENT_LIST_DIR}/logger.cpp
+	${CMAKE_CURRENT_LIST_DIR}/loyalty.cpp
 	${CMAKE_CURRENT_LIST_DIR}/lootcollection.cpp
 	${CMAKE_CURRENT_LIST_DIR}/luascript.cpp
     ${CMAKE_CURRENT_LIST_DIR}/luaspells.cpp
@@ -204,6 +205,7 @@ set(tfs_HDR
 	${CMAKE_CURRENT_LIST_DIR}/items.h
 	${CMAKE_CURRENT_LIST_DIR}/lockfree.h
 	${CMAKE_CURRENT_LIST_DIR}/logger.h
+	${CMAKE_CURRENT_LIST_DIR}/loyalty.h
 	${CMAKE_CURRENT_LIST_DIR}/lootcollection.h
 	${CMAKE_CURRENT_LIST_DIR}/observer_ptr.h
 	${CMAKE_CURRENT_LIST_DIR}/luascript.h

@@ -21,6 +21,7 @@
 #include "talkaction.h"
 #include "tools.h"
 #include "logger.h"
+#include "loyalty.h"
 #include "market.h"
 #include "stash.h"
 #include "zones.h"
@@ -685,6 +686,73 @@ int luaGameGetWorldName(lua_State* L)
 	} else {
 		pushString(L, ConfigManager::getString(ConfigManager::SERVER_NAME));
 	}
+	return 1;
+}
+
+int luaGameSetLoyaltyTiers(lua_State* L)
+{
+	// Game.setLoyaltyTiers({{points, title}, ...}, {{points, percent}, ...}) -> true or false, error
+	const auto readNumber = [L](const char* key, uint32_t max) -> std::optional<uint32_t> {
+		lua_getfield(L, -1, key);
+		const double value = lua_type(L, -1) == LUA_TNUMBER ? lua_tonumber(L, -1) : -1;
+		lua_pop(L, 1);
+		if (value < 0 || value > max || std::floor(value) != value) {
+			return std::nullopt;
+		}
+		return static_cast<uint32_t>(value);
+	};
+
+	std::vector<Loyalty::Title> titles;
+	std::vector<Loyalty::Bonus> bonuses;
+	std::string error;
+	for (int argument = 1; argument <= 2 && error.empty(); ++argument) {
+		if (!lua_istable(L, argument)) {
+			error = "two tables are needed";
+			break;
+		}
+		const auto size = static_cast<int>(lua_objlen(L, argument));
+		for (int i = 1; i <= size && error.empty(); ++i) {
+			lua_rawgeti(L, argument, i);
+			if (!lua_istable(L, -1)) {
+				error = "every tier must be a table";
+			} else if (const auto points = readNumber("points", std::numeric_limits<uint32_t>::max()); !points) {
+				error = "points must be a whole number";
+			} else if (argument == 1) {
+				lua_getfield(L, -1, "title");
+				titles.push_back({*points, lua_type(L, -1) == LUA_TSTRING ? getString(L, -1) : std::string{}});
+				lua_pop(L, 1);
+			} else if (const auto percent = readNumber("percent", 100)) {
+				bonuses.push_back({*points, static_cast<uint8_t>(*percent)});
+			} else {
+				error = "percent must be a whole number";
+			}
+			lua_pop(L, 1);
+		}
+	}
+	if (error.empty()) {
+		error = Loyalty::setTiers(std::move(titles), std::move(bonuses));
+	}
+	if (!error.empty()) {
+		pushBoolean(L, false);
+		pushString(L, error);
+		return 2;
+	}
+	Loyalty::refreshOnlinePlayers();
+	pushBoolean(L, true);
+	return 1;
+}
+
+int luaGameGetLoyaltyStatus(lua_State* L)
+{
+	// Game.getLoyaltyStatus(points)
+	const auto status = Loyalty::getStatus(getInteger<uint32_t>(L, 1));
+	lua_createtable(L, 0, 6);
+	setField(L, "title", status.title);
+	setField(L, "percent", status.percent);
+	setField(L, "nextTitle", status.nextTitle.name);
+	setField(L, "nextTitlePoints", status.nextTitle.points);
+	setField(L, "nextPercent", status.nextBonus.percent);
+	setField(L, "nextPercentPoints", status.nextBonus.points);
 	return 1;
 }
 
@@ -2194,6 +2262,8 @@ void LuaScriptInterface::registerGame()
 	registerMethod("Game", "getWorldType", luaGameGetWorldType);
 	registerMethod("Game", "getWorldId", luaGameGetWorldId);
 	registerMethod("Game", "getWorldName", luaGameGetWorldName);
+	registerMethod("Game", "setLoyaltyTiers", luaGameSetLoyaltyTiers);
+	registerMethod("Game", "getLoyaltyStatus", luaGameGetLoyaltyStatus);
 	registerMethod("Game", "setWorldType", luaGameSetWorldType);
 
 	registerMethod("Game", "getItemAttributeByName", luaGameGetItemAttributeByName);
