@@ -1084,6 +1084,7 @@ void ProtocolGame::connect(uint32_t playerId, OperatingSystem_t operatingSystem)
 	player->client->isFonticakClient = isFonticakClient;
 	sendAddCreature(player.get(), player->getPosition(), 0);
 	sendLootContainers();
+	sendLoyaltyOffer();
 	player->lastIP = player->getIP();
 	player->lastLoginSaved = std::max<time_t>(time(nullptr), player->lastLoginSaved + 1);
 	player->resetIdleTime();
@@ -4460,14 +4461,19 @@ void ProtocolGame::sendSkills()
 void ProtocolGame::sendLoyaltyOffer()
 {
 	// Clients that do not know the channel ignore it and never answer, so they get nothing else.
-	if (isAstraClient && ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED)) {
+	if (isAstraClient && !offeredLoyalty && ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED)) {
+		offeredLoyalty = true;
 		sendExtendedOpcode(LOYALTY_OPCODE, fmt::format("{{\"v\":{:d},\"offer\":true}}", LOYALTY_PROTOCOL_VERSION));
 	}
 }
 
 void ProtocolGame::sendLoyalty()
 {
-	if (!supportsLoyalty || !player) {
+	if (!player) {
+		return;
+	}
+	if (!supportsLoyalty) {
+		sendLoyaltyOffer(); // the system may have been switched on after this login
 		return;
 	}
 

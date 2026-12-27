@@ -256,10 +256,14 @@ void refreshBalances(int64_t day)
 	                       });
 }
 
+bool retryCheck = false; // dispatcher thread
+
 void check()
 {
-	g_dispatcher.asyncTask([] { return settle(); },
+	// The policy is read here: a reload changes the settings one by one on this thread.
+	g_dispatcher.asyncTask([policy = getPolicy()] { return settle(policy); },
 	                       [](const Settlement& settlement) {
+		                       retryCheck = settlement.result == Settlement::Result::Failed;
 		                       if (settlement.day > 0 && settlement.result != Settlement::Result::Disabled) {
 			                       refreshBalances(settlement.day);
 		                       }
@@ -273,7 +277,8 @@ void scheduleCheck()
 	const int64_t untilMidnight = SECONDS_PER_DAY - time(nullptr) % SECONDS_PER_DAY;
 	const int64_t delay = std::min(CHECK_INTERVAL_SECONDS, untilMidnight + 2);
 	g_scheduler.addEvent(createSchedulerTask(static_cast<uint32_t>(delay * 1000), [] {
-		if (isEnabled()) {
+		// A pause that could not be written is tried again too, or its days would be paid later.
+		if (isEnabled() || retryCheck) {
 			check();
 		}
 		scheduleCheck();

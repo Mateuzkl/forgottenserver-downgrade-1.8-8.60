@@ -517,6 +517,7 @@ private:
 	bool supportsContainerTypes = false;
 	bool supportsAstraSingleCreatureMarks = false;
 	bool supportsAstraEchoRaidVisuals = false;
+	bool offeredLoyalty = false;
 	bool supportsLoyalty = false; // the client answered the loyalty offer of this connection
 	bool supportsAstraStoreBasePrice = false;
 	bool supportsAstraStoreCatalogChunks = false;

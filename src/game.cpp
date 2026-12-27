@@ -10543,7 +10543,9 @@ bool Game::reload(ReloadTypes_t reloadType)
 			g_spells->reload();
 			g_monsters.reload();
 			g_actions->reload();
-			ConfigManager::load();
+			if (ConfigManager::load()) {
+				Loyalty::onConfigReload();
+			}
 			g_creatureEvents->reload();
 			g_moveEvents->reload();
 			Npcs::reload();
