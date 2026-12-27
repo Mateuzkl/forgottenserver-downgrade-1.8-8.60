@@ -45,4 +45,39 @@ TEST_CASE(short_events_and_reloading)
 	CHECK(schedule.ratesAt(now) == Rates{});
 }
 
+TEST_CASE(login_text_must_be_representable_without_losing_the_previous_schedule)
+{
+	Schedule schedule;
+	pugi::xml_document doc;
+	CHECK(doc.load_string(R"(<schedule showBoosted="false">
+	    <event name="Caza de oto&#xF1;o" start="2026-12-01" end="2026-12-05" description="D&#xED;a"/>
+	</schedule>)"));
+	CHECK(schedule.load(doc.child("schedule")));
+	CHECK(schedule.entries.at(0).name == "Caza de oto\xC3\xB1o");
+	CHECK(schedule.entries.at(0).description == "D\xC3\xAD" "a");
+	CHECK(fitsLoginText(""));
+	CHECK(fitsLoginText(std::string(320, 'x')));
+	CHECK(!fitsLoginText(std::string(321, 'x')));
+	CHECK(!fitsLoginText("\xC3"));
+	for (auto field : {"name", "description", "color"}) {
+		CHECK(doc.load_string(R"(<schedule><event name="Raid" description="" color="green"
+		    start="2026-12-01" end="2026-12-05"/></schedule>)"));
+		doc.child("schedule").child("event").attribute(field).set_value("Raid \xE2\x82\xAC");
+		CHECK(!schedule.load(doc.child("schedule")));
+		CHECK(!schedule.showBoosted);
+		CHECK(schedule.entries.at(0).name == "Caza de oto\xC3\xB1o");
+	}
+}
+
+TEST_CASE(local_time_has_independent_storage)
+{
+	const auto first = EventSchedule::localTime(1700000000);
+	CHECK(first.has_value());
+	const auto before = civilTime(*first);
+	const auto second = EventSchedule::localTime(1700000060);
+	CHECK(second.has_value());
+	CHECK(civilTime(*second) == before + std::chrono::seconds{60});
+	CHECK(civilTime(*first) == before);
+}
+
 TFS_TEST_MAIN()

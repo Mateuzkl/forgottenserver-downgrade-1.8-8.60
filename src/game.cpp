@@ -925,31 +925,51 @@ uint32_t collectQuickLootTile(Game& game, Player* player, const Position& pos, u
 
 } // namespace
 
-static void updateEventSchedule()
+static void applyEventRates()
 {
-	using namespace std::chrono;
-	static steady_clock::time_point reloadAt{};
-	if (steady_clock::now() >= reloadAt) {
-		reloadAt = steady_clock::now() + seconds{60};
-		pugi::xml_document doc;
-		if (!doc.load_file("data/XML/event_schedule.xml") || !EventSchedule::calendar.load(doc.child("schedule"))) {
-			LOG_WARN("Invalid data/XML/event_schedule.xml, keeping the last valid schedule");
-		}
-	}
-	const auto now = std::time(nullptr);
-	if (const auto* local = std::localtime(&now)) {
+	if (const auto local = EventSchedule::localTime(std::time(nullptr))) {
 		const auto rates = EventSchedule::calendar.ratesAt(EventSchedule::civilTime(*local));
 		if (rates != EventSchedule::active) {
 			EventSchedule::active = rates;
 			LOG_INFO("[Event Schedule] XP x{}, loot rolls x{}, skill and magic x{}", rates.xp, rates.loot, rates.skill);
 		}
 	}
+}
+
+static void reloadEventSchedule()
+{
+	// Only the dispatcher publishes the snapshot. Schedule the next read after
+	// completion so a slow disk cannot produce overlapping or stale reloads.
+	g_dispatcher.asyncTask(
+	    []() -> std::optional<EventSchedule::Schedule> {
+		    pugi::xml_document doc;
+		    EventSchedule::Schedule next;
+		    if (!doc.load_file("data/XML/event_schedule.xml") || !next.load(doc.child("schedule"))) {
+			    return std::nullopt;
+		    }
+		    return next;
+	    },
+	    [](std::optional<EventSchedule::Schedule> next) {
+		    if (next) {
+			    EventSchedule::calendar = std::move(*next);
+			    applyEventRates();
+		    } else {
+			    LOG_WARN("Cannot load data/XML/event_schedule.xml (check XML, dates and Latin-1 text), keeping the last valid schedule");
+		    }
+		    g_scheduler.addEvent(createSchedulerTask(60000, reloadEventSchedule));
+	    });
+}
+
+static void updateEventSchedule()
+{
+	applyEventRates();
 	g_scheduler.addEvent(createSchedulerTask(1000, updateEventSchedule));
 }
 
 void Game::start(const std::shared_ptr<ServiceManager>& manager)
 {
 	serviceManager = manager;
+	reloadEventSchedule();
 	updateEventSchedule();
 	updateWorldTime();
 

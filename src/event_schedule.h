@@ -2,6 +2,7 @@
 // Use of this source code is governed by the GPL-2.0 License in the LICENSE file.
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <ctime>
 #include <optional>
@@ -9,11 +10,37 @@
 #include <string_view>
 #include <vector>
 #include <pugixml.hpp>
+#include <simdutf.h>
 
 namespace EventSchedule {
 
 // Local civil seconds are also the wire format used by the login calendar.
 using Time = std::chrono::sys_seconds;
+
+inline std::optional<std::tm> localTime(std::time_t timestamp)
+{
+	std::tm result{};
+#ifdef _WIN32
+	if (localtime_s(&result, &timestamp) != 0) {
+#else
+	if (!localtime_r(&timestamp, &result)) {
+#endif
+		return std::nullopt;
+	}
+	return result;
+}
+
+// NetworkMessage::addString expects UTF-8 and encodes it as Latin-1. Check
+// representability before publishing, keeping the original UTF-8 for sending.
+inline bool fitsLoginText(std::string_view text)
+{
+	if (text.empty()) {
+		return true;
+	}
+	std::array<char, 320> buffer;
+	return text.size() <= buffer.size() &&
+	       simdutf::convert_utf8_to_latin1(text.data(), text.size(), buffer.data()) != 0;
+}
 
 inline Time civilTime(const std::tm& local)
 {
@@ -100,7 +127,8 @@ struct Schedule {
 			const auto begin = parseDate(e.start, row.attribute("startTime").as_string(save));
 			const auto end = parseDate(e.end, row.attribute("endTime").as_string(save));
 			if (!begin || !end || *end < *begin || e.name.empty() || e.name.size() > 80 ||
-			    e.description.size() > 320 || e.color.size() > 12 || next.size() >= 96) {
+			    e.color.size() > 12 || next.size() >= 96 || !fitsLoginText(e.name) ||
+			    !fitsLoginText(e.description) || !fitsLoginText(e.color)) {
 				return false;
 			}
 			e.begin = *begin;

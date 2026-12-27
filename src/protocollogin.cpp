@@ -61,8 +61,7 @@ struct LoginBoostedEntry {
 
 std::string getBoostedBossDateKey()
 {
-	const std::time_t now = std::time(nullptr);
-	const std::tm* localTime = std::localtime(&now);
+	const auto localTime = EventSchedule::localTime(std::time(nullptr));
 	if (!localTime) {
 		return {};
 	}
@@ -143,8 +142,7 @@ void addBoostedLoginEntry(const OutputMessage_ptr& output, const LoginBoostedEnt
 // different day just because a player connects from another time zone.
 void addEventSchedule(const OutputMessage_ptr& output)
 {
-	const auto now = std::time(nullptr);
-	const auto* local = std::localtime(&now);
+	const auto local = EventSchedule::localTime(std::time(nullptr));
 	if (!local) {
 		return;
 	}
