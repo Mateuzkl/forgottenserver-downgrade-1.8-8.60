@@ -49,8 +49,12 @@ end
 
 -- Saved task rewards already include the configured base rate. Apply the live
 -- event only to previews and payouts, never to the persisted amount.
+function TaskBoard.eventMultiplier()
+    return Game and Game.getEventMultiplier and Game.getEventMultiplier("double_task_points") or 1
+end
+
 function TaskBoard.eventPoints(points)
-    local multiplier = Game and Game.getEventMultiplier and Game.getEventMultiplier("double_task_points") or 1
+    local multiplier = TaskBoard.eventMultiplier()
     return math.min((points or 0) * multiplier, MAX_REWARD)
 end
 

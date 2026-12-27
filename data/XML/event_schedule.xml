@@ -19,15 +19,17 @@
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_loot" name="Double Loot" description="Two loot rolls for regular drops." color="gold" priority="20" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_skill" name="Double Skill" description="Twice the skill and magic training." color="orange" priority="30" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="rapid_respawn" name="Rapid Respawn" multiplier="3" color="red" /> -->
-     <event start="2026-12-26" end="2027-01-02" type="double_bestiary" name="Double Bestiary" color="green" />
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_bestiary" name="Double Bestiary" color="green" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_bosstiary" name="Double Bosstiary" color="gold" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_weapon_proficiency" name="Double Weapon Proficiency" color="blue" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_task_points" name="Double Task Points" color="orange" /> -->
 
+    <!--
     <event start="2026-12-30" end="2027-01-02" name="Madness Domination" description="Triple XP, double loot and faster respawns." color="red">
         <bonus type="double_xp" multiplier="3" />
         <bonus type="double_loot" multiplier="2" />
         <bonus type="rapid_respawn" multiplier="4" />
     </event>
+    -->
 
 </schedule>

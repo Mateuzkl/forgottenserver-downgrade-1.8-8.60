@@ -84,6 +84,13 @@ result.getDataString = function(row, column) return assert(row[column], column) 
 
 local modules = { "PROTOCOL", "BOUNTY", "WEEKLY" }
 local protocol, bounty, weekly, hunting
+local refresh
+GlobalEvent = function(name)
+	assert(name == "TaskHuntingRewardRefresh")
+	refresh = { interval = function(_, ms) assert(ms == 1000) end, register = function() end }
+	return refresh
+end
+
 local function start(newRates)
 	rates = newRates or {}
 	for _, name in ipairs(modules) do _G["_TASK_BOARD_" .. name .. "_MODULE"] = nil end
@@ -356,4 +363,40 @@ closeWeek()
 equal(player.balance.TaskHuntingPoints, 2250, "event weekly points")
 equal(player.balance.SoulsealsPoints, 5, "no event soulseals")
 equal(hunt(1), 10, "normal after event")
+-- Stay online across event boundaries. Check the actual 0xBA wire fields.
+local rate, scans = 1, 0
+Game.getPlayers = function()
+	scans = scans + 1
+	return { player, { getId = function() return 2 end } }
+end
+Game.getEventMultiplier = function() return rate end
+start()
+sent = {}
+assert(hunting.sendBasicData(player))
+local base = sent[1]
+local first = 4 + base[2][2] * 2
+local function checkRewards(packet, multiplier)
+	equal(packet[1][2], 0xBA, "reward table opcode")
+	for i = first, #base - 9, 6 do
+		equal(packet[i + 3][2], base[i + 3][2] * multiplier, "normal preview")
+		equal(packet[i + 5][2], base[i + 5][2] * multiplier, "upgraded preview")
+	end
+end
+assert(refresh.onThink())
+equal(scans, 0, "no player scan at steady rate")
+rate = 2
+assert(refresh.onThink())
+equal(#sent, 2, "refresh online compatible clients only")
+checkRewards(sent[2], 2)
+rate = 3
+assert(hunting.sendSlotData(player, 0))
+checkRewards(sent[3], 3)
+equal(sent[4][1][2], 0xBB, "table before slot")
+assert(refresh.onThink())
+equal(#sent, 4, "no duplicate after early slot")
+rate = 1
+assert(refresh.onThink())
+checkRewards(sent[5], 1)
+assert(refresh.onThink())
+equal(#sent, 5, "no duplicate on idle tick")
 print("PASS: task reward rates")

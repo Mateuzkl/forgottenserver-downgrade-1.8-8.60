@@ -53,6 +53,7 @@ local RESOURCE_INVENTORY_GOLD = 1
 local RESOURCE_PREY_WILDCARDS = 10
 
 local taskCache = {}
+local sentRewardRates = {}
 local schemaReady = nil
 
 local function debug(message, ...)
@@ -522,7 +523,6 @@ function TaskHunting.sendBasicData(player)
 		return false
 	end
 
-	local kills = getBestiaryKills(player)
 	local raceIds = {}
 	for raceId in pairs(CustomBestiary.monstersByRaceId) do
 		raceIds[#raceIds + 1] = raceId
@@ -554,8 +554,31 @@ function TaskHunting.sendBasicData(player)
 	out:addByte(WILDCARD_SELECT_PRICE)
 	out:addByte(WILDCARD_REWARD_REROLL_PRICE)
 	debug("send basic data opcode=0xBA player=%s monsters=%d", player:getName(), #raceIds)
-	return out:sendToPlayer(player)
+	local sent = out:sendToPlayer(player)
+	if sent then
+		sentRewardRates[player:getId()] = TaskBoard.eventMultiplier()
+	end
+	return sent
 end
+
+-- The client caches 0xBA independently of slot updates. Only enumerate
+-- players on a rate change, including when an event expires.
+local lastRate = TaskBoard.eventMultiplier()
+local rewardRefresh = GlobalEvent("TaskHuntingRewardRefresh")
+function rewardRefresh.onThink()
+	local rate = TaskBoard.eventMultiplier()
+	if rate ~= lastRate then
+		for _, player in ipairs(Game.getPlayers()) do
+			if sentRewardRates[player:getId()] ~= rate then
+				TaskHunting.sendBasicData(player)
+			end
+		end
+		lastRate = rate
+	end
+	return true
+end
+rewardRefresh:interval(1000)
+rewardRefresh:register()
 
 local function writeRaceList(out, raceList, kills)
 	out:addU16(clamp(#raceList, 0, 0xFFFF))
@@ -577,6 +600,11 @@ function TaskHunting.sendSlotData(player, slot)
 	end
 	local slotData = ensureSlotReady(player, data, slot)
 	if not slotData then
+		return false
+	end
+
+	-- A slot can change before the periodic refresh runs.
+	if sentRewardRates[player:getId()] ~= TaskBoard.eventMultiplier() and not TaskHunting.sendBasicData(player) then
 		return false
 	end
 
@@ -875,6 +903,7 @@ function TaskHunting.onLogin(player)
 end
 
 function TaskHunting.onLogout(player)
+	sentRewardRates[player:getId()] = nil
 	if taskCache[player:getId()] then
 		saveAll(player)
 		taskCache[player:getId()] = nil
