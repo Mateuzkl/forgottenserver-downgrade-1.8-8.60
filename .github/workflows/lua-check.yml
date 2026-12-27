@@ -16,6 +16,7 @@ on:
       - ".github/tests/task_reward_rates.lua"
       - ".github/tests/loyalty_ranking.lua"
       - ".github/tests/event_loot.lua"
+      - ".github/tests/banker_exchange.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
       - "src/**"
@@ -36,6 +37,7 @@ on:
       - ".github/tests/task_reward_rates.lua"
       - ".github/tests/loyalty_ranking.lua"
       - ".github/tests/event_loot.lua"
+      - ".github/tests/banker_exchange.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
       - "src/**"
@@ -102,6 +104,9 @@ jobs:
 
       - name: Test event loot rolls
         run: lua5.4 .github/tests/event_loot.lua
+
+      - name: Test Banker coin exchange
+        run: lua5.4 .github/tests/banker_exchange.lua
 
       - name: Test NPC conversation timeout signaling
         run: |
