@@ -470,7 +470,8 @@ class Item : virtual public Thing, public std::enable_shared_from_this<Item>
 {
 public:
 	// Factory member to create item of right type based on type
-	[[nodiscard]] static std::shared_ptr<Item> CreateItem(const uint16_t type, uint16_t count = 0);
+	// fromMap: scenery that nobody can pick up gets no UID, which costs more memory than the item.
+	[[nodiscard]] static std::shared_ptr<Item> CreateItem(const uint16_t type, uint16_t count = 0, bool fromMap = false);
 	static void clearGlobalRegistry();
 	[[nodiscard]] static std::shared_ptr<Container> CreateItemAsContainer(const uint16_t type, uint16_t size);
 	[[nodiscard]] static std::shared_ptr<Item> CreateItem(PropStream& propStream);

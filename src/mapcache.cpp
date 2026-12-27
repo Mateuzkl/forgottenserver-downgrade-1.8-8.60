@@ -995,7 +995,7 @@ std::shared_ptr<Item> createItemFromBasic(const std::shared_ptr<BasicItem>& basi
         return nullptr;
     }
     
-    auto item = Item::CreateItem(basicItem->id, basicItem->charges);
+    auto item = Item::CreateItem(basicItem->id, basicItem->charges, true);
     if (!item) {
         LOG_ERROR(fmt::format("[MapCache] Failed to create item with ID {}", basicItem->id));
         return nullptr;
