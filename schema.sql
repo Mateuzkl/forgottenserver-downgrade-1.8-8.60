@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS `accounts` (
   `tibia_coins` int unsigned NOT NULL DEFAULT '0',
   `points_second` int NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `name` (`name`)
+  UNIQUE KEY `name` (`name`),
+  KEY `idx_accounts_email` (`email`)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8;
 
 INSERT INTO `accounts` (`id`, `name`, `password`, `secret`, `type`, `premium_ends_at`, `email`, `creation`, `tibia_coins`, `points_second`) VALUES
