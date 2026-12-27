@@ -522,6 +522,12 @@ void Items::clear()
 
 bool Items::reload()
 {
+	// Read the file apart first: a refused one must not leave the server with half of its items.
+	if (Items check; !check.loadFromOtb("data/items/items.otb")) {
+		LOG_ERROR("[Items::reload] items.otb was refused; the items in use were kept.");
+		return false;
+	}
+
 	ProtocolGame::invalidateItemValuesCache();
 	clear();
 	loadFromOtb("data/items/items.otb");

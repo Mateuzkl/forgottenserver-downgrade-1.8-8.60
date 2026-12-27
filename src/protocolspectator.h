@@ -444,6 +444,9 @@ class ProtocolSpectator {
 
             for (auto &it : spectators)
                 it->disconnectWithoutWideItemIds();
+
+            for (auto &spy : spyClients_)
+                spy->disconnectWithoutWideItemIds();
         }
 
         void sendSkills() {

@@ -7992,7 +7992,9 @@ void Player::parseAutoLootWindow(const std::string& text)
 	for (const auto& str : blockIdStrings) {
 		if (str.empty()) continue;
 		try {
-			blockedIds.insert(static_cast<ItemId>(std::stoul(std::string(str))));
+			if (const auto id = std::stoul(std::string(str)); id <= MAX_ITEM_ID) {
+				blockedIds.insert(static_cast<ItemId>(id));
+			}
 		} catch (...) {
 			continue;
 		}
@@ -8220,7 +8222,7 @@ void Player::lootCorpse(Container* container)
 		sendTextMessage(MESSAGE_EVENT_ORANGE, "Your store inbox is unavailable. Items will fall back to backpack.");
 	}
 
-	std::vector<std::pair<std::shared_ptr<Item>, uint16_t>> toMove;
+	std::vector<std::pair<std::shared_ptr<Item>, ItemId>> toMove;
 
 	AutoLootMap::iterator iter;
 	for (ContainerIterator it = container->iterator(); it.hasNext(); it.advance()) {

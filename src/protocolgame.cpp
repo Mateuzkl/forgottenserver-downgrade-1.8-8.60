@@ -2684,6 +2684,9 @@ void ProtocolGame::parseSetMonsterPodium(NetworkMessage& msg)
 	const uint32_t raceId = msg.get<uint32_t>();
 	const Position position = msg.getPosition();
 	const ItemId itemId = msg.getItemId();
+	if (!requireUnreadBytes(msg, 4)) {
+		return;
+	}
 	const uint8_t stackPos = msg.getByte();
 	const uint8_t direction = msg.getByte();
 	const bool podiumVisible = msg.getByte() != 0;
@@ -2964,7 +2967,7 @@ void ProtocolGame::parseThrow(NetworkMessage& msg)
 void ProtocolGame::parseLookAt(NetworkMessage& msg)
 {
 	Position pos = msg.getPosition();
-	msg.skipBytes(2); // spriteId
+	msg.getItemId(); // spriteId
 	uint8_t stackpos = msg.getByte();
 
 	if (!player) {
