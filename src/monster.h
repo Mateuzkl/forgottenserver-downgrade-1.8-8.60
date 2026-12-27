@@ -195,6 +195,9 @@ public:
 	std::vector<std::shared_ptr<Creature>> getFriendList() const;
 
 	bool isTarget(const Creature* creature) const;
+	// monsterEventFollow: beside its target with nothing left to walk, so no new
+	// route is needed until the target moves.
+	bool hasArrived() const;
 	bool isFleeing() const
 	{
 		return !isSummon() && getHealth() <= mType->info.runAwayHealth && challengeFocusDuration <= 0 &&

@@ -2582,6 +2582,20 @@ void Monster::pushCreatures(Tile* tile)
 	}
 }
 
+bool Monster::hasArrived() const
+{
+	if (!ConfigManager::getBoolean(ConfigManager::MONSTER_EVENT_FOLLOW) || !hasFollowPath || !listWalkDir.empty() ||
+	    isSummon() || isFleeing() || getEffectiveTargetDistance() != 1) {
+		return false;
+	}
+
+	auto goal = followCreature.lock();
+	return goal && goal == attackedCreature.lock() && !goal->isDead() && !goal->isRemoved() &&
+	       goal->getInstanceID() == getInstanceID() && position != goal->getPosition() &&
+	       position.isInRange(goal->getPosition(), 1, 1, 0) && isTarget(goal.get()) &&
+	       g_game.isSightClear(position, goal->getPosition(), true);
+}
+
 bool Monster::getNextStep(Direction& direction, uint32_t& flags)
 {
 	if (isMovementBlocked() || (!walkingToSpawn && (isIdle || isDead()))) {
@@ -2624,7 +2638,7 @@ bool Monster::getNextStep(Direction& direction, uint32_t& flags)
 					} else if (getEffectiveTargetDistance() > 1 &&
 					           mType->info.staticAttackChance < static_cast<uint32_t>(uniform_random(1, 100))) {
 						result = getDanceStep(getPosition(), direction);
-					} else if (!isFleeing() && getEffectiveTargetDistance() <= 1) {
+					} else if (!isFleeing() && getEffectiveTargetDistance() <= 1 && !hasArrived()) {
 						forceUpdateFollowPath = true;
 						requestFollowPathUpdate();
 					}

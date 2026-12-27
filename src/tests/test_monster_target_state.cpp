@@ -904,6 +904,34 @@ TEST_CASE(arrived_melee_wakes_on_target_movement_and_forced_refresh)
 	CHECK(CreatureWalkTestAccess::pending(*monster));
 }
 
+TEST_CASE(arrived_melee_asks_for_no_route_from_the_walk_callback)
+{
+	WorldFixture world;
+	auto monster = makeMonster();
+	auto target = makeMonster(true);
+	world.place(monster, Position{1720, 1500, 7});
+	world.place(target, Position{1721, 1500, 7});
+	selectTarget(monster, target);
+	struct Restore
+	{
+		~Restore() { ConfigManager::setBoolean(ConfigManager::MONSTER_EVENT_FOLLOW, false); }
+	} restore;
+
+	CreatureWalkTestAccess::pathReady(*monster, 0);
+	CreatureWalkTestAccess::walkStep(*monster);
+	CHECK(CreatureWalkTestAccess::pending(*monster)); // off: every walk callback asks again
+
+	ConfigManager::setBoolean(ConfigManager::MONSTER_EVENT_FOLLOW, true);
+	CreatureWalkTestAccess::pathReady(*monster, 0);
+	CreatureWalkTestAccess::walkStep(*monster);
+	CHECK(!CreatureWalkTestAccess::pending(*monster));
+
+	moveCreatureForMonster(target, Position{1723, 1500, 7});
+	CreatureWalkTestAccess::pathReady(*monster, 0);
+	CreatureWalkTestAccess::walkStep(*monster);
+	CHECK(CreatureWalkTestAccess::pending(*monster)); // the target left: follow it again
+}
+
 TEST_CASE(monster_keeps_periodic_follow_refresh)
 {
 	WorldFixture world;

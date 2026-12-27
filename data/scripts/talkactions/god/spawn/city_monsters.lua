@@ -62,8 +62,9 @@ function CityMonsters.start(wanted, center, report)
 	end
 	-- Leave two free tiles for each monster, or none of them could walk.
 	findTiles(run, center, wanted * 3, function(tiles)
-		for i = 1, math.min(wanted, #tiles) do
-			places[i] = tiles[math.floor((i - 1) * #tiles / wanted) + 1]
+		local count = math.min(wanted, #tiles)
+		for i = 1, count do
+			places[i] = tiles[math.floor((i - 1) * #tiles / count) + 1]
 		end
 		batch(1)
 	end)
