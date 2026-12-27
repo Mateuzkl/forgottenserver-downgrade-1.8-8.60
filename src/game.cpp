@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "game.h"
+#include "event_schedule.h"
 #include "spell_effect_source.h"
 
 #include "actions.h"
@@ -924,9 +925,60 @@ uint32_t collectQuickLootTile(Game& game, Player* player, const Position& pos, u
 
 } // namespace
 
+static void applyEventRates()
+{
+	if (const auto now = std::time(nullptr); now != static_cast<std::time_t>(-1)) {
+		const auto rates = EventSchedule::calendar.ratesAt(EventSchedule::Time{std::chrono::seconds{now}});
+		if (rates != EventSchedule::active) {
+			const bool faster = rates.respawn > EventSchedule::active.respawn;
+			EventSchedule::active = rates;
+			if (faster) {
+				for (const auto& spawn : g_game.map.spawns.getSpawnList()) {
+					spawn->refreshSpawnCheck();
+				}
+			}
+			LOG_INFO("[Event Schedule] XP x{}, loot x{}, skill x{}, respawn x{}, bestiary x{}, bosstiary x{}, proficiency x{}, task points x{}",
+			         rates.xp, rates.loot, rates.skill, rates.respawn, rates.bestiary, rates.bosstiary,
+			         rates.proficiency, rates.taskPoints);
+		}
+	}
+}
+
+static void reloadEventSchedule()
+{
+	// Only the dispatcher publishes the snapshot. Schedule the next read after
+	// completion so a slow disk cannot produce overlapping or stale reloads.
+	g_dispatcher.asyncTask(
+	    []() -> std::optional<EventSchedule::Schedule> {
+		    pugi::xml_document doc;
+		    EventSchedule::Schedule next;
+		    if (!doc.load_file("data/XML/event_schedule.xml") || !next.load(doc.child("schedule"))) {
+			    return std::nullopt;
+		    }
+		    return next;
+	    },
+	    [](std::optional<EventSchedule::Schedule> next) {
+		    if (next) {
+			    EventSchedule::calendar = std::move(*next);
+			    applyEventRates();
+		    } else {
+			    LOG_WARN("Cannot load data/XML/event_schedule.xml (check XML, dates and Latin-1 text), keeping the last valid schedule");
+		    }
+		    g_scheduler.addEvent(createSchedulerTask(60000, reloadEventSchedule));
+	    });
+}
+
+static void updateEventSchedule()
+{
+	applyEventRates();
+	g_scheduler.addEvent(createSchedulerTask(1000, updateEventSchedule));
+}
+
 void Game::start(const std::shared_ptr<ServiceManager>& manager)
 {
 	serviceManager = manager;
+	reloadEventSchedule();
+	updateEventSchedule();
 	updateWorldTime();
 
 	// Initialize offline training window

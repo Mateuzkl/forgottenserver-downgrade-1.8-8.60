@@ -11,6 +11,7 @@
 #include "character_bazaar.h"
 #include "configmanager.h"
 #include "database.h"
+#include "event_schedule.h"
 #include "game.h"
 #include "iologindata.h"
 #include "monsters.h"
@@ -60,8 +61,7 @@ struct LoginBoostedEntry {
 
 std::string getBoostedBossDateKey()
 {
-	const std::time_t now = std::time(nullptr);
-	const std::tm* localTime = std::localtime(&now);
+	const auto localTime = EventSchedule::localTime(std::time(nullptr));
 	if (!localTime) {
 		return {};
 	}
@@ -136,6 +136,39 @@ void addBoostedLoginEntry(const OutputMessage_ptr& output, const LoginBoostedEnt
 	output->addByte(entry.outfit.lookLegs);
 	output->addByte(entry.outfit.lookFeet);
 	output->addByte(entry.outfit.lookAddons);
+}
+
+// Dates are server-local civil days. Never shift an announcement to a
+// different day just because a player connects from another time zone.
+void addEventSchedule(const OutputMessage_ptr& output, bool includeTimes)
+{
+	const auto now = std::time(nullptr);
+	const auto local = EventSchedule::localTime(now);
+	if (!local) {
+		return;
+	}
+	const auto civil = EventSchedule::civilTime(*local);
+	// TIME clients compare both boundaries with this same civil clock. Keep
+	// their distance from now accurate even across an offset transition.
+	const auto offset = civil.time_since_epoch() - std::chrono::seconds{now};
+	output->addByte(0xA4);
+	output->add<uint32_t>(static_cast<uint32_t>(civil.time_since_epoch().count()));
+	// Bit 0 controls daily boosts. Bit 1 adds civil start/end seconds to each row.
+	output->addByte((EventSchedule::calendar.showBoosted ? 1 : 0) | (includeTimes ? 2 : 0));
+	for (const auto& event : EventSchedule::calendar.entries) {
+		output->addByte(1);
+		output->addString(event.start);
+		output->addString(event.end);
+		output->addString(event.name);
+		output->addString(event.description);
+		output->addString(event.color);
+		output->addByte(std::min(255U, event.priority));
+		if (includeTimes) {
+			output->add<uint32_t>(static_cast<uint32_t>((event.begin.time_since_epoch() + offset).count()));
+			output->add<uint32_t>(static_cast<uint32_t>((event.finish.time_since_epoch() + offset).count()));
+		}
+	}
+	output->addByte(0);
 }
 
 void addAstraLoginBoostedInfo(const OutputMessage_ptr& output)
@@ -661,6 +694,9 @@ void ProtocolLogin::getFonticakBoostedInfo()
 {
 	auto output = OutputMessagePool::getOutputMessage();
 	addAstraLoginBoostedInfo(output);
+	if (wantsEventSchedule_) {
+		addEventSchedule(output, wantsEventTimes_);
+	}
 	send(output);
 	disconnect();
 }
@@ -863,6 +899,12 @@ void ProtocolLogin::onRecvFirstMessage(NetworkMessage& msg)
 			} else if (marker == FonticakClient::LOGIN_MARKER && msg.getBufferPosition() + sizeof(uint32_t) <= msg.getLength()) {
 				isFonticakClient_ =
 				    msg.get<uint32_t>() == FonticakClient::generateSignature(operatingSystem, version, key);
+				if (isFonticakClient_ && accountName.empty() && password == FONTICAK_LOGIN_BOOSTED_REQUEST &&
+				    msg.getBufferPosition() + 4 <= msg.getLength()) {
+					wantsEventSchedule_ = msg.getString(4) == "EVT1";
+					wantsEventTimes_ = wantsEventSchedule_ && msg.getBufferPosition() + 4 <= msg.getLength() &&
+					                   msg.getString(4) == "TIME";
+				}
 			}
 		}
 	}

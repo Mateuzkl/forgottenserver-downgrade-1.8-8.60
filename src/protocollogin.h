@@ -145,6 +145,8 @@ private:
 
 	bool isAstraClient_ = false;
 	bool isFonticakClient_ = false;
+	bool wantsEventSchedule_ = false;
+	bool wantsEventTimes_ = false;
 	uint8_t astraLoginCapabilities_ = 0;
 };
 

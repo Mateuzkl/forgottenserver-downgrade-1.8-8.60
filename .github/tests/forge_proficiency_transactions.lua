@@ -646,9 +646,17 @@ do
 	end
 
 	-- 2a. Trigger an async save and leave it IN FLIGHT on DatabaseTasks.
-	env.WeaponProficiencySystem.addExperience(p, nil, 1000, weaponId, false)
+	-- A 3x event scales regular proficiency XP, but not explicit fixed grants.
+	env.Game.getEventMultiplier = function(key)
+		assert(key == "double_weapon_proficiency")
+		return 3
+	end
+	env.WeaponProficiencySystem.addExperience(p, nil, 10000, weaponId)
+	env.WeaponProficiencySystem.addExperience(p, nil, 700, weaponId, false)
+	env.Game.getEventMultiplier = nil
 	runAllScheduledEvents()
 	assert(#asyncQueue == 1, "Expected 1 in-flight async proficiency save")
+	assert(asyncQueue[1].query:find("501000", 1, true), "Expected 500000 + 10000 * 0.01 * 3 + 700")
 
 	-- 2b. Attempting Maximise while async save is in flight MUST be rejected cleanly
 	--     without spending any Orb or risking stale async overwrite!

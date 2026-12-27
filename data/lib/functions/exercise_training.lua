@@ -169,10 +169,12 @@ function ExerciseEvent(playerId, tilePosition, weaponId, dummyId)
 		bonusDummy = 1.5
 	end
 
+	-- Exercise grants artificial tries, bypassing the regular skill stages.
+	local eventRate = Game.getEventSkillMultiplier()
 	if weaponConfig.skill == SKILL_MAGLEVEL then
-		player:addManaSpent(500 * bonusDummy)
+		player:addManaSpent(500 * bonusDummy * eventRate)
 	else
-		player:addSkillTries(weaponConfig.skill, 7 * bonusDummy)
+		player:addSkillTries(weaponConfig.skill, math.floor(7 * bonusDummy) * eventRate)
 	end
 
 	weapon:setAttribute(ITEM_ATTRIBUTE_CHARGES, weaponCharges - 1)

@@ -7,6 +7,7 @@
 
 #include "configmanager.h"
 #include "events.h"
+#include "event_schedule.h"
 #include "game.h"
 #include "monster.h"
 #include "pugicast.h"
@@ -411,7 +412,17 @@ void Spawn::startSpawnCheck()
 	}
 
 	if (checkSpawnEvent == 0) {
-		checkSpawnEvent = g_scheduler.addEvent(getInterval(), [this]() { checkSpawn(); });
+		const auto delay = std::max<uint32_t>(MINSPAWN_INTERVAL, getInterval() / EventSchedule::active.respawn);
+		checkSpawnEvent = g_scheduler.addEvent(delay, [this]() { checkSpawn(); });
+	}
+}
+
+void Spawn::refreshSpawnCheck()
+{
+	if (checkSpawnEvent != 0) {
+		// Re-evaluate outstanding deaths without cancelling teleport effects.
+		g_scheduler.stopEvent(checkSpawnEvent);
+		checkSpawnEvent = g_scheduler.addEvent(1000, [this]() { checkSpawn(); });
 	}
 }
 
@@ -583,6 +594,8 @@ void Spawn::checkSpawn()
 	// OPTIMIZATION: Restored rate limiting from upstream to distribute
   	// spawn load over time instead of processing everything at once.
 	uint32_t spawnCount = 0;
+	const auto speed = EventSchedule::active.respawn;
+	uint32_t nextCheck = std::max<uint32_t>(MINSPAWN_INTERVAL, getInterval() / speed);
 
 	for (auto& [spawnId, sb] : spawnMap) {
 		if (spawnedMap.contains(spawnId)) {
@@ -599,8 +612,8 @@ void Spawn::checkSpawn()
 				break;
 			}
 		}
-		const uint32_t spawnInterval = static_cast<uint32_t>(sb.interval / currentRate);
-		if (now >= sb.lastSpawn + std::max<uint32_t>(MINSPAWN_INTERVAL, spawnInterval)) {
+		const uint32_t spawnInterval = std::max<uint32_t>(MINSPAWN_INTERVAL, sb.interval / currentRate / speed);
+		if (now >= sb.lastSpawn + spawnInterval) {
 			if (ConfigManager::getBoolean(ConfigManager::SPAWN_START_EFFECT_ENABLED)) {
 				if (sb.effectInitialInterval == 0) {
 					uint32_t startInterval = ConfigManager::getInteger(ConfigManager::RATE_START_EFFECT);
@@ -618,11 +631,13 @@ void Spawn::checkSpawn()
 			if (++spawnCount >= static_cast<uint32_t>(rate)) {
 				break;
 			}
+		} else if (speed > 1) {
+			nextCheck = std::min<int64_t>(nextCheck, sb.lastSpawn + spawnInterval - now);
 		}
 	}
 
 	if (spawnedMap.size() < spawnMap.size()) {
-		checkSpawnEvent = g_scheduler.addEvent(getInterval(), [this]() { checkSpawn(); });
+		checkSpawnEvent = g_scheduler.addEvent(nextCheck, [this]() { checkSpawn(); });
 	}
 }
 

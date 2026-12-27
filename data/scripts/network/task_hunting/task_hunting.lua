@@ -53,6 +53,7 @@ local RESOURCE_INVENTORY_GOLD = 1
 local RESOURCE_PREY_WILDCARDS = 10
 
 local taskCache = {}
+local sentRewardRates = {}
 local schemaReady = nil
 
 local function debug(message, ...)
@@ -311,7 +312,7 @@ local function buildRewardData()
 	return rewards
 end
 
--- Built once: the client gets this table at login, so the rate cannot change while players are online.
+-- Keep the event multiplier out of the cached base table.
 local REWARD_DATA = buildRewardData()
 
 local function getRewardOption(entry, rarity)
@@ -517,12 +518,20 @@ local function sendBalances(player)
 	return true
 end
 
+local function sendExactReward(player, slotData)
+	local entry = CustomBestiary and CustomBestiary.getMonster(slotData.selectedRaceId)
+	local option = entry and getRewardOption(entry, slotData.rarity)
+	if option then
+		TaskBoard.sendRewardAboveWindow(player, "[Task Hunting] " .. (entry.name or "Task"),
+			TaskBoard.eventPoints(slotData.upgraded and option.secondReward or option.firstReward), "Task Hunting Points")
+	end
+end
+
 function TaskHunting.sendBasicData(player)
 	if not supportsAstra(player) or not CustomBestiary or not CustomBestiary.monstersByRaceId then
 		return false
 	end
 
-	local kills = getBestiaryKills(player)
 	local raceIds = {}
 	for raceId in pairs(CustomBestiary.monstersByRaceId) do
 		raceIds[#raceIds + 1] = raceId
@@ -543,9 +552,9 @@ function TaskHunting.sendBasicData(player)
 		out:addByte(option.difficulty)
 		out:addByte(option.rarity)
 		out:addU16(option.firstKills)
-		out:addU16(clamp(option.firstReward, 0, 0xFFFF))
+		out:addU16(clamp(TaskBoard.eventPoints(option.firstReward), 0, 0xFFFF))
 		out:addU16(option.secondKills)
-		out:addU16(clamp(option.secondReward, 0, 0xFFFF))
+		out:addU16(clamp(TaskBoard.eventPoints(option.secondReward), 0, 0xFFFF))
 	end
 
 	-- Trailing fields must match OTC-Fonticak parseTaskHuntingBasicData (8.60 custom).
@@ -554,8 +563,51 @@ function TaskHunting.sendBasicData(player)
 	out:addByte(WILDCARD_SELECT_PRICE)
 	out:addByte(WILDCARD_REWARD_REROLL_PRICE)
 	debug("send basic data opcode=0xBA player=%s monsters=%d", player:getName(), #raceIds)
-	return out:sendToPlayer(player)
+	local sent = out:sendToPlayer(player)
+	if sent then
+		local id, rate = player:getId(), TaskBoard.eventMultiplier()
+		local changed = sentRewardRates[id] ~= rate
+		sentRewardRates[id] = rate
+		-- Both periodic and early slot refreshes publish this same capped table.
+		local data = changed and taskCache[id]
+		if data then
+			for slot = 0, SLOT_COUNT - 1 do
+				local selected = data.slots[slot]
+				if selected and (selected.state == STATE_ACTIVE or selected.state == STATE_REDEEM) then
+					sendExactReward(player, selected)
+				end
+			end
+		end
+	end
+	return sent
 end
+
+-- The client caches 0xBA independently of slot updates. Only enumerate
+-- players on a rate change, including when an event expires.
+local lastRate = TaskBoard.eventMultiplier()
+local rewardRefresh = GlobalEvent("TaskHuntingRewardRefresh")
+function rewardRefresh.onThink()
+	local rate = TaskBoard.eventMultiplier()
+	if rate ~= lastRate then
+		for _, player in ipairs(Game.getPlayers()) do
+			if supportsAstra(player) then
+				if sentRewardRates[player:getId()] ~= rate then
+					TaskHunting.sendBasicData(player)
+				end
+				if _TASK_BOARD_BOUNTY_MODULE then
+					_TASK_BOARD_BOUNTY_MODULE.refreshRewardPreview(player, rate)
+				end
+				if _TASK_BOARD_WEEKLY_MODULE then
+					_TASK_BOARD_WEEKLY_MODULE.refreshRewardPreview(player, rate)
+				end
+			end
+		end
+		lastRate = rate
+	end
+	return true
+end
+rewardRefresh:interval(1000)
+rewardRefresh:register()
 
 local function writeRaceList(out, raceList, kills)
 	out:addU16(clamp(#raceList, 0, 0xFFFF))
@@ -577,6 +629,11 @@ function TaskHunting.sendSlotData(player, slot)
 	end
 	local slotData = ensureSlotReady(player, data, slot)
 	if not slotData then
+		return false
+	end
+
+	-- A slot can change before the periodic refresh runs.
+	if sentRewardRates[player:getId()] ~= TaskBoard.eventMultiplier() and not TaskHunting.sendBasicData(player) then
 		return false
 	end
 
@@ -682,15 +739,6 @@ local function rerollReward(slotData)
 	end
 end
 
-local function sendExactReward(player, slotData)
-	local entry = CustomBestiary and CustomBestiary.getMonster(slotData.selectedRaceId)
-	local option = getRewardOption(entry, slotData.rarity)
-	if option then
-		TaskBoard.sendRewardAboveWindow(player, "[Task Hunting] " .. (entry.name or "Task"),
-			slotData.upgraded and option.secondReward or option.firstReward, "Task Hunting Points")
-	end
-end
-
 local function sendFailure(player, message)
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "[Task Hunting] " .. message)
 	return false
@@ -743,7 +791,6 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 			return sendFailure(player, "You do not have enough Prey Wildcards.")
 		end
 		rerollReward(slotData)
-		sendExactReward(player, slotData)
 
 	elseif action == ACTION_SELECT_WILDCARD then
 		if slotData.state ~= STATE_SELECT then
@@ -780,7 +827,6 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		slotData.rarity = 1
 		slotData.wildcard = false
 		slotData.raceList = {}
-		sendExactReward(player, slotData)
 
 	elseif action == ACTION_REMOVE then
 		if slotData.state ~= STATE_ACTIVE then
@@ -800,7 +846,7 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		if not option then
 			return sendFailure(player, "Task reward data is unavailable.")
 		end
-		local reward = slotData.upgraded and option.secondReward or option.firstReward
+		local reward = TaskBoard.eventPoints(slotData.upgraded and option.secondReward or option.firstReward)
 		player:addTaskHuntingPoints(reward)
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, string.format("[Task Hunting] You received %d Task Hunting Points.", reward))
 		resetSlot(player, data, slot)
@@ -809,6 +855,11 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		return sendFailure(player, "Unknown Task Hunting action.")
 	end
 
+	-- A pending rate change will announce all selected rewards in sendBasicData.
+	if (action == ACTION_SELECT or action == ACTION_REWARD_REROLL)
+		and sentRewardRates[player:getId()] == TaskBoard.eventMultiplier() then
+		sendExactReward(player, slotData)
+	end
 	saveSlot(player, slot)
 	TaskHunting.sendSlotData(player, slot)
 	sendBalances(player)
@@ -875,6 +926,7 @@ function TaskHunting.onLogin(player)
 end
 
 function TaskHunting.onLogout(player)
+	sentRewardRates[player:getId()] = nil
 	if taskCache[player:getId()] then
 		saveAll(player)
 		taskCache[player:getId()] = nil

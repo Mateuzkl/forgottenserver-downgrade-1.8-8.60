@@ -182,6 +182,9 @@ function bestiaryKill.onDeath(creature, corpse, killer, mostDamageKiller, lastHi
 		return true
 	end
 
+	-- Native kills already include this multiplier. Only the Lua fallback
+	-- needs to apply it when no pending kill was found.
+	local baseKills = Game.getEventMultiplier and Game.getEventMultiplier("double_bestiary") or 1
 	for playerGuid, player in pairs(players) do
 		local oldKills
 		local newKills
@@ -190,11 +193,11 @@ function bestiaryKill.onDeath(creature, corpse, killer, mostDamageKiller, lastHi
 			local handled
 			handled, oldKills, newKills, charmPointsAwarded = Game.takeBestiaryKill(player, raceId, creature:getId())
 			if not handled then
-				oldKills, newKills = addBestiaryKill(player, playerGuid, raceId, 1)
+				oldKills, newKills = addBestiaryKill(player, playerGuid, raceId, baseKills)
 				charmPointsAwarded = false
 			end
 		else
-			oldKills, newKills = addBestiaryKill(player, playerGuid, raceId, 1)
+			oldKills, newKills = addBestiaryKill(player, playerGuid, raceId, baseKills)
 		end
 
 		local bonusKills = 0
@@ -208,7 +211,7 @@ function bestiaryKill.onDeath(creature, corpse, killer, mostDamageKiller, lastHi
 		local newProgress = CustomBestiary.getProgress(entry, newKills)
 
 		if CustomBestiary.updateKillCache then
-			CustomBestiary.updateKillCache(playerGuid, raceId, 1 + bonusKills, oldKills, newKills)
+			CustomBestiary.updateKillCache(playerGuid, raceId, newKills - oldKills, oldKills, newKills)
 		elseif CustomBestiary.invalidatePlayer then
 			CustomBestiary.invalidatePlayer(playerGuid)
 		end

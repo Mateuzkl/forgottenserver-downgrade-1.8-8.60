@@ -17,6 +17,18 @@ function talkaction.onSay(player, words, param)
 	desc[#desc + 1] = fmt("Fishing rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_FISHING)))
 	desc[#desc + 1] = fmt("Magic rate: %s", Game.getMagicLevelStage(player:getMagicLevel()))
 	desc[#desc + 1] = fmt("Loot rate: %s", configManager.getNumber(configKeys.RATE_LOOT))
+	if Game.getEventMultiplier then
+		for _, event in ipairs({
+			{"double_xp", "XP"}, {"double_loot", "Loot rolls"}, {"double_skill", "Skills and magic"},
+			{"rapid_respawn", "Respawn"}, {"double_bestiary", "Bestiary"}, {"double_bosstiary", "Bosstiary"},
+			{"double_weapon_proficiency", "Weapon proficiency"}, {"double_task_points", "Task points"}
+		}) do
+			local rate = Game.getEventMultiplier(event[1])
+			if rate > 1 then
+				desc[#desc + 1] = fmt("Event - %s: x%d", event[2], rate)
+			end
+		end
+	end
 
 	-- Player Rates
 	desc[#desc + 1] = fmt("XP rate base: %+d%%", player:getExperienceRate(ExperienceRateType.BASE) - 100)

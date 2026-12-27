@@ -65,8 +65,7 @@ local function sendUngroupedLootMessage(player, corpse, monsterName, preyLootTex
 end
 
 -- Applies the player's drop bonus (equipped items) to the loot chance.
--- Returns true if the item should be added, false otherwise.
-local function rollWithDropBonus(lootChance, player)
+local function adjustedChance(lootChance, player)
 	local chance = lootChance
 	local rateLoot = configManager.getNumber(configKeys.RATE_LOOT)
 	if rateLoot > 0 then
@@ -80,8 +79,11 @@ local function rollWithDropBonus(lootChance, player)
 			chance = math.floor(chance * (1 + bonus / 100))
 		end
 	end
-	-- Maximum TFS chance is MAX_LOOTCHANCE (100000)
-	return math.random(1, 100000) <= chance
+	return chance
+end
+
+local function rollWithDropBonus(lootChance, player)
+	return math.random(1, 100000) <= adjustedChance(lootChance, player)
 end
 
 local function createGuaranteedLootItem(corpse, lootItem)
@@ -127,19 +129,20 @@ event.onDropLoot = function(self, corpse)
 			end
 		end
 
-		for roll = 1, rolls do
+		-- Keep every normal/boosted roll. Calendar extras only repeat
+		-- non-guaranteed drops; Prey and bounty have separate rolls below.
+		for roll = 1, rolls * Game.getEventLootRolls() do
 			for i = 1, #monsterLoot do
 				local lootItem = monsterLoot[i]
 
-				-- Applies the drop bonus.
-				if player and lootItem.chance and lootItem.chance < 100000 then
-					if rollWithDropBonus(lootItem.chance, player) then
-						createGuaranteedLootItem(corpse, lootItem)
-					end
-				else
-					-- Items with a 100% chance or no defined chance.
-					local item = corpse:createLootItem(lootItem)
-					if not item then
+				local chance = lootItem.chance or 100000
+				local adjusted = chance < 100000 and adjustedChance(chance, player) or chance
+				if roll <= rolls or adjusted < 100000 then
+					if player and chance < 100000 then
+						if math.random(1, 100000) <= adjusted then
+							createGuaranteedLootItem(corpse, lootItem)
+						end
+					elseif not corpse:createLootItem(lootItem) then
 						print("[Warning] DropLoot:", "Could not add loot item to corpse.")
 					end
 				end

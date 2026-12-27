@@ -84,6 +84,13 @@ result.getDataString = function(row, column) return assert(row[column], column) 
 
 local modules = { "PROTOCOL", "BOUNTY", "WEEKLY" }
 local protocol, bounty, weekly, hunting
+local refresh
+GlobalEvent = function(name)
+	assert(name == "TaskHuntingRewardRefresh")
+	refresh = { interval = function(_, ms) assert(ms == 1000) end, register = function() end }
+	return refresh
+end
+
 local function start(newRates)
 	rates = newRates or {}
 	for _, name in ipairs(modules) do _G["_TASK_BOARD_" .. name .. "_MODULE"] = nil end
@@ -298,7 +305,7 @@ local function getUpvalue(fn, name)
 end
 local onReceive
 PacketHandler = function() return setmetatable({ register = function() end }, { __newindex = function(_, _, fn) onReceive = fn end }) end
-local function hunt(rate, upgraded)
+local function hunt(rate, upgraded, eventRate, onSelected, onCompleted)
 	newPlayer() setMonsters(10)
 	start({ RATE_HUNTING_TASK_POINTS = rate })
 	Game = { getBestiaryKills = function() return { upgraded and 1 or 0 } end }
@@ -311,7 +318,13 @@ local function hunt(rate, upgraded)
 		onReceive(player, { len = function() return 5 end, tell = function() return 0 end, getByte = read, getU16 = function() return 1 end })
 	end
 	act(3)
+	if onSelected then onSelected() end
 	for _ = 1, 100 do hunting.onKill(player, 1) end
+	if onCompleted then onCompleted() end
+	Game.getEventMultiplier = function(key)
+		assert(key == "double_task_points")
+		return eventRate or 1
+	end
 	act(5) act(5)
 	return player.balance.TaskHuntingPoints, getUpvalue(hunting.sendBasicData, "REWARD_DATA")
 end
@@ -341,4 +354,100 @@ if arg[1] then -- the statements, to run on a real database
 	file:write(table.concat(queries, ";\n"), ";\n")
 	file:close()
 end
+equal(hunt(1.5, true, 3), 90, "event at claim time, upgraded task")
+newPlayer() setBountyBase(20000)
+equal(playBounty({}), 20000, "event leaves bounty XP alone")
+equal(player.balance.BountyPoints, floor(kills / 10) * 3, "event bounty points")
+newPlayer() start() weekly.selectDifficulty(player, 0) completeWeekly(0, 5)
+weekly.saveOnLogout(player)
+equal(rows.player_weekly_tasks.reward_hunting_points, 750, "no temporary rate in database")
+closeWeek()
+equal(player.balance.TaskHuntingPoints, 2250, "event weekly points")
+equal(player.balance.SoulsealsPoints, 5, "no event soulseals")
+equal(hunt(1), 10, "normal after event")
+-- Stay online across event boundaries. Check the actual 0xBA wire fields.
+local rate, scans = 1, 0
+Game.getPlayers = function()
+	scans = scans + 1
+	return { player, { getId = function() return 2 end } }
+end
+Game.getEventMultiplier = function() return rate end
+start()
+sent = {}
+assert(hunting.sendBasicData(player))
+local base = sent[1]
+local first = 4 + base[2][2] * 2
+local function checkRewards(packet, multiplier)
+	equal(packet[1][2], 0xBA, "reward table opcode")
+	for i = first, #base - 9, 6 do
+		equal(packet[i + 3][2], base[i + 3][2] * multiplier, "normal preview")
+		equal(packet[i + 5][2], base[i + 5][2] * multiplier, "upgraded preview")
+	end
+end
+assert(refresh.onThink())
+equal(scans, 0, "no player scan at steady rate")
+rate = 2
+assert(refresh.onThink())
+equal(#sent, 2, "refresh online compatible clients only")
+checkRewards(sent[2], 2)
+rate = 3
+assert(hunting.sendSlotData(player, 0))
+checkRewards(sent[3], 3)
+equal(sent[4][1][2], 0xBB, "table before slot")
+assert(refresh.onThink())
+equal(#sent, 4, "no duplicate after early slot")
+rate = 1
+assert(refresh.onThink())
+checkRewards(sent[5], 1)
+assert(refresh.onThink())
+equal(#sent, 5, "no duplicate on idle tick")
+-- A completed bounty gets no kill updates. Both boards must still refresh.
+newPlayer() setBountyBase(20000)
+start()
+assert(hunting.sendBasicData(player))
+bounty.openBounty(player)
+bounty.selectTask(player, 0)
+for _ = 1, kills do bounty.onKill(player, 1) end
+weekly.selectDifficulty(player, 0)
+completeWeekly(0, 5)
+local function weeklyPreview()
+	for i = #sent, 1, -1 do
+		local packet = sent[i]
+		if packet[1][2] == 0x53 and packet[2][2] == 1 then return packet[#packet - 6][2] end
+	end
+end
+local _, bountyBase = rewardInPacket()
+local weeklyBase = weeklyPreview()
+assert(bountyBase > 0 and weeklyBase > 0)
+for _, multiplier in ipairs({2, 3, 1}) do
+	sent = {}
+	rate = multiplier
+	assert(refresh.onThink())
+	local _, bountyShown = rewardInPacket()
+	equal(bountyShown, bountyBase * rate, "completed bounty preview")
+	equal(weeklyPreview(), weeklyBase * rate, "weekly preview")
+	local count = #sent
+	assert(refresh.onThink())
+	equal(#sent, count, "no duplicate board previews")
+end
+assert(bounty.claimReward(player))
+equal(player.balance.BountyPoints, bountyBase, "claim after event")
+weekly.saveOnLogout(player)
+equal(rows.player_weekly_tasks.reward_hunting_points, weeklyBase, "base weekly reward persisted")
+-- A 40,000-point selection fits until a calendar bonus starts.
+local function changeRate(multiplier, early)
+	messages, sent = {}, {}
+	Game.getEventMultiplier = function() return multiplier end
+	Game.getPlayers = function() return { player } end
+	if early then assert(hunting.sendSlotData(player, 0)) end
+	assert(refresh.onThink())
+	equal(sent[1][1][2], 0xBA, "rate refresh")
+	equal(sent[1][first + 3][2], 65535, "U16 preview stays capped")
+	assert(hasMessage("the reward is " .. 40000 * multiplier .. " Task Hunting Points"))
+	assert(hunting.sendSlotData(player, 0))
+	assert(refresh.onThink())
+	equal(#messages, 1, "only one exact reward notice per rate change")
+end
+equal(hunt(4000, false, 3, function() changeRate(2, false) end, function() changeRate(3, true) end),
+	120000, "exact claim after periodic and early refreshes")
 print("PASS: task reward rates")

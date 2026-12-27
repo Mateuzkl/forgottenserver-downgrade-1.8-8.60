@@ -47,6 +47,17 @@ function TaskBoard.scaleReward(base, rateKey)
     return math.floor(math.min(base * rate * (1 + 1e-12), MAX_REWARD))
 end
 
+-- Saved task rewards already include the configured base rate. Apply the live
+-- event only to previews and payouts, never to the persisted amount.
+function TaskBoard.eventMultiplier()
+    return Game and Game.getEventMultiplier and Game.getEventMultiplier("double_task_points") or 1
+end
+
+function TaskBoard.eventPoints(points)
+    local multiplier = TaskBoard.eventMultiplier()
+    return math.min((points or 0) * multiplier, MAX_REWARD)
+end
+
 -- Some windows have 16 bits for a reward. The player reads the exact value in the Server Log tab.
 function TaskBoard.sendRewardAboveWindow(player, task, amount, unit)
     if amount > MAX_WINDOW_REWARD then

@@ -39,6 +39,7 @@ public:
 	void startup();
 
 	void startSpawnCheck();
+	void refreshSpawnCheck();
 	void stopEvent();
 
 	void cleanup();

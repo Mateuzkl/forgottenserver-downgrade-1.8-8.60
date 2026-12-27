@@ -355,7 +355,7 @@ function WeeklyTasks.distributeRewards(player)
 
 	-- Give hunting task points
 	if data.rewardHTP > 0 then
-		player:addTaskHuntingPoints(data.rewardHTP)
+		player:addTaskHuntingPoints(TaskBoard.eventPoints(data.rewardHTP))
 		if proto then
 			proto.sendResourceBalance(player, proto.RESOURCE_TASK_HUNTING, player:getTaskHuntingPoints())
 		end
@@ -806,7 +806,7 @@ function WeeklyTasks.sendWeeklyData(player)
 		completedKills = data.completedKillTasks or 0,
 		completedDeliveries = data.completedDeliveryTasks or 0,
 		weeklyProgress = data.weeklyProgressFinished or 0,
-		huntingPts = data.rewardHTP or 0,
+		huntingPts = TaskBoard.eventPoints(data.rewardHTP),
 		soulseals = data.rewardSoulseals or 0,
 		soulsealsBalance = soulsealsBalance,
 		needsReward = data.needsReward or false,
@@ -817,7 +817,20 @@ function WeeklyTasks.sendWeeklyData(player)
 	if not proto or not proto.sendWeeklyTaskData then
 		return false
 	end
-	return proto.sendWeeklyTaskData(player, protocolData)
+	local sent = proto.sendWeeklyTaskData(player, protocolData)
+	if sent then
+		data.previewRate = TaskBoard.eventMultiplier()
+	end
+	return sent
+end
+
+-- Only refresh previews already sent in this session. Never load unopened
+-- boards or write the temporary multiplier into a saved reward.
+function WeeklyTasks.refreshRewardPreview(player, rate)
+	local data = weeklyCache[getPlayerGuid(player)]
+	if data and data.previewRate and data.previewRate ~= rate then
+		WeeklyTasks.sendWeeklyData(player)
+	end
 end
 
 function WeeklyTasks.setProtocol(protoModule)

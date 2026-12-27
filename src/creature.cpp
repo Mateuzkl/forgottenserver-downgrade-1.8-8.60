@@ -7,6 +7,7 @@
 
 #include "configmanager.h"
 #include "events.h"
+#include "event_schedule.h"
 #include "game.h"
 #include "monster.h"
 #include "performance_metrics.h"
@@ -741,7 +742,8 @@ void Creature::onDeath()
 
 				const BestiaryCreatureInfo& info = registeredMonster->get();
 				for (const auto& [_, player] : recipients) {
-					const auto [oldCount, newCount] = player->addBestiaryKillCount(raceId, 1);
+					const auto [oldCount, newCount] =
+					    player->addBestiaryKillCount(raceId, EventSchedule::active.bestiary);
 					const uint8_t oldProgress = BestiaryCharmSystem::getProgress(info, oldCount);
 					const uint8_t newProgress = BestiaryCharmSystem::getProgress(info, newCount);
 					if (oldProgress != newProgress) {
