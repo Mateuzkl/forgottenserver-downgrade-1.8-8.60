@@ -505,7 +505,7 @@ local function sendExactReward(player, raceId, rewardExp, bountyPts)
 	local entry = CustomBestiary and CustomBestiary.getMonster(raceId)
 	local task = "[Bounty Tasks] " .. (entry and entry.name or "Task")
 	TaskBoard.sendRewardAboveWindow(player, task, rewardExp or 0, "experience")
-	TaskBoard.sendRewardAboveWindow(player, task, bountyPts or 0, "Bounty Points")
+	TaskBoard.sendRewardAboveWindow(player, task, TaskBoard.eventPoints(bountyPts), "Bounty Points")
 end
 
 local function sendExactRewards(player, data)
@@ -682,7 +682,7 @@ function BountyTasks.claimReward(player)
 
 	-- Give rewards
 	local rewardExp = active.rewardExp or 0
-	local rewardBountyPts = active.rewardBountyPoints or 0
+	local rewardBountyPts = TaskBoard.eventPoints(active.rewardBountyPoints)
 	local rerollsBefore = data.rerollTokens or 0
 	local rerollsAfter = math.min(rerollsBefore + BOUNTY_REWARD_REROLL_TOKENS, MAX_REROLL_TOKENS)
 	local rewardRerolls = rerollsAfter - rerollsBefore
@@ -993,7 +993,7 @@ function BountyTasks.sendBountyData(player, includeAvailableCreatures)
 					kills = c.kills or 0,
 					required = c.required or 0,
 					reward = c.reward or 0,
-					bountyPts = c.bountyPts or 0,
+					bountyPts = TaskBoard.eventPoints(c.bountyPts),
 					grade = c.grade or 0,
 					claimState = c.claimState or 0,
 					index = c.index or (i - 1),
@@ -1012,7 +1012,7 @@ function BountyTasks.sendBountyData(player, includeAvailableCreatures)
 					kills = a.currentKills or 0,
 					required = a.requiredKills or 0,
 					reward = a.rewardExp or 0,
-					bountyPts = a.rewardBountyPoints or 0,
+					bountyPts = TaskBoard.eventPoints(a.rewardBountyPoints),
 					grade = a.grade or 0,
 					claimState = a.claimState or 0,
 					index = a.taskIndex or 0,

@@ -358,6 +358,19 @@ int luaGameLoadMap(lua_State* L)
 	return 0;
 }
 
+int luaGameGetEventMultiplier(lua_State* L)
+{
+	const auto type = getString(L, 1);
+	for (const auto& benefit : EventSchedule::benefits) {
+		if (type == benefit.type) {
+			lua_pushinteger(L, EventSchedule::active.*benefit.field);
+			return 1;
+		}
+	}
+	lua_pushinteger(L, 1);
+	return 1;
+}
+
 int luaGameGetEventLootRolls(lua_State* L)
 {
 	lua_pushinteger(L, EventSchedule::active.loot);
@@ -2151,6 +2164,7 @@ void LuaScriptInterface::registerGame()
 	registerMethod("Game", "getTilesInZone", luaGameGetTilesInZone);
 	registerMethod("Game", "loadMap", luaGameLoadMap);
 
+	registerMethod("Game", "getEventMultiplier", luaGameGetEventMultiplier);
 	registerMethod("Game", "getEventLootRolls", luaGameGetEventLootRolls);
 	registerMethod("Game", "getEventSkillMultiplier", luaGameGetEventSkillMultiplier);
 	registerMethod("Game", "getExperienceStage", luaGameGetExperienceStage);

@@ -355,7 +355,7 @@ function WeeklyTasks.distributeRewards(player)
 
 	-- Give hunting task points
 	if data.rewardHTP > 0 then
-		player:addTaskHuntingPoints(data.rewardHTP)
+		player:addTaskHuntingPoints(TaskBoard.eventPoints(data.rewardHTP))
 		if proto then
 			proto.sendResourceBalance(player, proto.RESOURCE_TASK_HUNTING, player:getTaskHuntingPoints())
 		end
@@ -806,7 +806,7 @@ function WeeklyTasks.sendWeeklyData(player)
 		completedKills = data.completedKillTasks or 0,
 		completedDeliveries = data.completedDeliveryTasks or 0,
 		weeklyProgress = data.weeklyProgressFinished or 0,
-		huntingPts = data.rewardHTP or 0,
+		huntingPts = TaskBoard.eventPoints(data.rewardHTP),
 		soulseals = data.rewardSoulseals or 0,
 		soulsealsBalance = soulsealsBalance,
 		needsReward = data.needsReward or false,

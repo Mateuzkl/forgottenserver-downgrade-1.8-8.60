@@ -239,6 +239,7 @@ function CustomBosstiary.addKill(players, entry)
 	local boostedBoss = CustomBosstiary.getBoostedBoss()
 	local isBoosted = boostedBoss and boostedBoss.raceId == entry.raceId
 	local increment = isBoosted and math.max(CustomBosstiary.getBoostedBossKillBonus(), 1) or 1
+	increment = increment * (Game.getEventMultiplier and Game.getEventMultiplier("double_bosstiary") or 1)
 
 	for playerGuid, player in pairs(players or {}) do
 		local oldKills, newKills

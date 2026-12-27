@@ -298,7 +298,7 @@ local function getUpvalue(fn, name)
 end
 local onReceive
 PacketHandler = function() return setmetatable({ register = function() end }, { __newindex = function(_, _, fn) onReceive = fn end }) end
-local function hunt(rate, upgraded)
+local function hunt(rate, upgraded, eventRate)
 	newPlayer() setMonsters(10)
 	start({ RATE_HUNTING_TASK_POINTS = rate })
 	Game = { getBestiaryKills = function() return { upgraded and 1 or 0 } end }
@@ -312,6 +312,10 @@ local function hunt(rate, upgraded)
 	end
 	act(3)
 	for _ = 1, 100 do hunting.onKill(player, 1) end
+	Game.getEventMultiplier = function(key)
+		assert(key == "double_task_points")
+		return eventRate or 1
+	end
 	act(5) act(5)
 	return player.balance.TaskHuntingPoints, getUpvalue(hunting.sendBasicData, "REWARD_DATA")
 end
@@ -341,4 +345,15 @@ if arg[1] then -- the statements, to run on a real database
 	file:write(table.concat(queries, ";\n"), ";\n")
 	file:close()
 end
+equal(hunt(1.5, true, 3), 90, "event at claim time, upgraded task")
+newPlayer() setBountyBase(20000)
+equal(playBounty({}), 20000, "event leaves bounty XP alone")
+equal(player.balance.BountyPoints, floor(kills / 10) * 3, "event bounty points")
+newPlayer() start() weekly.selectDifficulty(player, 0) completeWeekly(0, 5)
+weekly.saveOnLogout(player)
+equal(rows.player_weekly_tasks.reward_hunting_points, 750, "no temporary rate in database")
+closeWeek()
+equal(player.balance.TaskHuntingPoints, 2250, "event weekly points")
+equal(player.balance.SoulsealsPoints, 5, "no event soulseals")
+equal(hunt(1), 10, "normal after event")
 print("PASS: task reward rates")

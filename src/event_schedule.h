@@ -2,6 +2,7 @@
 // Use of this source code is governed by the GPL-2.0 License in the LICENSE file.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <ctime>
@@ -78,11 +79,50 @@ inline std::optional<Time> parseDate(std::string_view date, std::string_view clo
 
 struct Rates {
 	int xp = 1, loot = 1, skill = 1;
+	int respawn = 1, bestiary = 1, bosstiary = 1, proficiency = 1, taskPoints = 1;
 	bool operator==(const Rates&) const = default;
 };
 
+struct Benefit {
+	std::string_view type, name;
+	int Rates::*field;
+	int defaultMultiplier = 2;
+};
+
+inline constexpr Benefit benefits[] = {
+    {"double_xp", "Double XP", &Rates::xp},
+    {"double_loot", "Double Loot", &Rates::loot},
+    {"double_skill", "Double Skill", &Rates::skill},
+    {"rapid_respawn", "Rapid Respawn", &Rates::respawn, 3},
+    {"double_bestiary", "Double Bestiary", &Rates::bestiary},
+    {"double_bosstiary", "Double Bosstiary", &Rates::bosstiary},
+    {"double_weapon_proficiency", "Double Weapon Proficiency", &Rates::proficiency},
+    {"double_task_points", "Double Task Points", &Rates::taskPoints},
+};
+
+inline bool addBenefit(Rates& rates, const pugi::xml_node& node, bool parent)
+{
+	const std::string_view type = node.attribute("type").value();
+	const std::string_view name = node.attribute("name").value();
+	const auto multiplier = node.attribute("multiplier");
+	for (const auto& benefit : benefits) {
+		if (type != benefit.type && !(parent && type.empty() && name == benefit.name)) {
+			continue;
+		}
+		const std::string_view text = multiplier.value();
+		if (text.size() > 2) return false;
+		const int value = multiplier ? digits(text) : benefit.defaultMultiplier;
+		if (value < 1 || value > 10) return false;
+		auto& current = rates.*benefit.field;
+		current = std::max(current, value);
+		return true;
+	}
+	return parent && !multiplier && (type.empty() || type == "announcement");
+}
+
 struct Entry {
-	std::string start, end, name, description, color, type;
+	std::string start, end, name, description, color;
+	Rates bonuses;
 	unsigned priority;
 	Time begin, finish;
 };
@@ -98,9 +138,10 @@ struct Schedule {
 			if (now < entry.begin || now >= entry.finish) {
 				continue;
 			}
-			if (entry.type == "double_xp") rates.xp = 2;
-			if (entry.type == "double_loot") rates.loot = 2;
-			if (entry.type == "double_skill") rates.skill = 2;
+			for (const auto& benefit : benefits) {
+				auto& value = rates.*benefit.field;
+				value = std::max(value, entry.bonuses.*benefit.field);
+			}
 		}
 		return rates;
 	}
@@ -118,11 +159,9 @@ struct Schedule {
 			e.description = row.attribute("description").value();
 			e.color = row.attribute("color").as_string("green");
 			e.priority = row.attribute("priority").as_uint(100);
-			e.type = row.attribute("type").value();
-			if (e.type.empty()) {
-				if (e.name == "Double XP") e.type = "double_xp";
-				if (e.name == "Double Loot") e.type = "double_loot";
-				if (e.name == "Double Skill") e.type = "double_skill";
+			if (!addBenefit(e.bonuses, row, true)) return false;
+			for (auto bonus : row.children("bonus")) {
+				if (!addBenefit(e.bonuses, bonus, false)) return false;
 			}
 			const auto begin = parseDate(e.start, row.attribute("startTime").as_string(save));
 			const auto end = parseDate(e.end, row.attribute("endTime").as_string(save));

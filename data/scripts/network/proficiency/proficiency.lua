@@ -1905,7 +1905,8 @@ function System.addExperience(player, source, experience, itemId, applyMultiplie
 		return false
 	end
 	if applyMultiplier ~= false then
-		experience = math.floor(experience * getExperienceGainMultiplier())
+		local eventRate = Game.getEventMultiplier and Game.getEventMultiplier("double_weapon_proficiency") or 1
+		experience = math.floor(experience * getExperienceGainMultiplier() * eventRate)
 	else
 		experience = math.floor(experience)
 	end

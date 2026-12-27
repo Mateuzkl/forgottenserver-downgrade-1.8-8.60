@@ -930,8 +930,16 @@ static void applyEventRates()
 	if (const auto local = EventSchedule::localTime(std::time(nullptr))) {
 		const auto rates = EventSchedule::calendar.ratesAt(EventSchedule::civilTime(*local));
 		if (rates != EventSchedule::active) {
+			const bool faster = rates.respawn > EventSchedule::active.respawn;
 			EventSchedule::active = rates;
-			LOG_INFO("[Event Schedule] XP x{}, loot rolls x{}, skill and magic x{}", rates.xp, rates.loot, rates.skill);
+			if (faster) {
+				for (const auto& spawn : g_game.map.spawns.getSpawnList()) {
+					spawn->refreshSpawnCheck();
+				}
+			}
+			LOG_INFO("[Event Schedule] XP x{}, loot x{}, skill x{}, respawn x{}, bestiary x{}, bosstiary x{}, proficiency x{}, task points x{}",
+			         rates.xp, rates.loot, rates.skill, rates.respawn, rates.bestiary, rates.bosstiary,
+			         rates.proficiency, rates.taskPoints);
 		}
 	}
 }

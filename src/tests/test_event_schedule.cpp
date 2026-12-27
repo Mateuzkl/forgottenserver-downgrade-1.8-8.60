@@ -80,4 +80,41 @@ TEST_CASE(local_time_has_independent_storage)
 	CHECK(civilTime(*first) == before);
 }
 
+TEST_CASE(combined_bonuses_have_independent_boundaries_and_do_not_stack)
+{
+	Schedule calendar;
+	pugi::xml_document doc;
+	CHECK(doc.load_string(R"(<schedule>
+	    <event name="Festival" start="2026-12-31" end="2027-01-02">
+	        <bonus type="double_xp" multiplier="3"/>
+	        <bonus type="double_loot" multiplier="4"/>
+	        <bonus type="double_skill" multiplier="5"/>
+	        <bonus type="rapid_respawn"/>
+	        <bonus type="double_bestiary" multiplier="6"/>
+	        <bonus type="double_bosstiary" multiplier="7"/>
+	        <bonus type="double_weapon_proficiency" multiplier="8"/>
+	        <bonus type="double_task_points" multiplier="9"/>
+	    </event>
+	    <event name="Rapid Respawn" start="2027-01-01" end="2027-01-03" multiplier="10"/>
+	    <event name="Double XP" start="2027-01-01" end="2027-01-03"/>
+	</schedule>)"));
+	CHECK(calendar.load(doc.child("schedule")));
+	CHECK(calendar.entries.size() == 3);
+	const auto start = parseDate("2026-12-31", "10:00").value();
+	using namespace std::chrono_literals;
+	CHECK((calendar.ratesAt(start) == Rates{3, 4, 5, 3, 6, 7, 8, 9}));
+	CHECK((calendar.ratesAt(start + 24h) == Rates{3, 4, 5, 10, 6, 7, 8, 9}));
+	CHECK((calendar.ratesAt(start + 48h) == Rates{2, 1, 1, 10}));
+	CHECK(calendar.ratesAt(start + 72h) == Rates{});
+	auto bonus = doc.child("schedule").child("event").child("bonus");
+	for (auto bad : {"", "-1", "0", "1.5", "11", "abc", "9999999999"}) {
+		bonus.attribute("multiplier").set_value(bad);
+		CHECK(!calendar.load(doc.child("schedule")));
+		CHECK(calendar.ratesAt(start).xp == 3);
+	}
+	bonus.attribute("multiplier").set_value("2");
+	bonus.attribute("type").set_value("unknown");
+	CHECK(!calendar.load(doc.child("schedule")));
+}
+
 TFS_TEST_MAIN()

@@ -311,7 +311,7 @@ local function buildRewardData()
 	return rewards
 end
 
--- Built once: the client gets this table at login, so the rate cannot change while players are online.
+-- Keep the event multiplier out of the cached base table.
 local REWARD_DATA = buildRewardData()
 
 local function getRewardOption(entry, rarity)
@@ -543,9 +543,9 @@ function TaskHunting.sendBasicData(player)
 		out:addByte(option.difficulty)
 		out:addByte(option.rarity)
 		out:addU16(option.firstKills)
-		out:addU16(clamp(option.firstReward, 0, 0xFFFF))
+		out:addU16(clamp(TaskBoard.eventPoints(option.firstReward), 0, 0xFFFF))
 		out:addU16(option.secondKills)
-		out:addU16(clamp(option.secondReward, 0, 0xFFFF))
+		out:addU16(clamp(TaskBoard.eventPoints(option.secondReward), 0, 0xFFFF))
 	end
 
 	-- Trailing fields must match OTC-Fonticak parseTaskHuntingBasicData (8.60 custom).
@@ -687,7 +687,7 @@ local function sendExactReward(player, slotData)
 	local option = getRewardOption(entry, slotData.rarity)
 	if option then
 		TaskBoard.sendRewardAboveWindow(player, "[Task Hunting] " .. (entry.name or "Task"),
-			slotData.upgraded and option.secondReward or option.firstReward, "Task Hunting Points")
+			TaskBoard.eventPoints(slotData.upgraded and option.secondReward or option.firstReward), "Task Hunting Points")
 	end
 end
 
@@ -800,7 +800,7 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		if not option then
 			return sendFailure(player, "Task reward data is unavailable.")
 		end
-		local reward = slotData.upgraded and option.secondReward or option.firstReward
+		local reward = TaskBoard.eventPoints(slotData.upgraded and option.secondReward or option.firstReward)
 		player:addTaskHuntingPoints(reward)
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, string.format("[Task Hunting] You received %d Task Hunting Points.", reward))
 		resetSlot(player, data, slot)

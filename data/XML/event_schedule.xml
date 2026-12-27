@@ -3,9 +3,12 @@
      boundary dates. Bonuses start at saveTime on start and stop at saveTime on end.
      Identical dates and times mean one server day. Optional startTime and endTime
      (HH:MM, 24-hour clock) override the defaults for short events.
-     Types: double_xp, double_loot, double_skill. Without a type, only the exact
-     names Double XP, Double Loot and Double Skill activate bonuses. Use
-     type="announcement" for a display-only entry. Matching bonuses never stack.
+     Use a type from the examples or its exact English name. Default multiplier
+     is 2 (3 for rapid_respawn). Override with a whole number from 1 to 10.
+     For a combined event, list each benefit as a bonus child. The highest
+     active multiplier for each benefit wins. Use type="announcement" without
+     bonuses for a display-only entry. Task points use the rate at claim time.
+     Respawns retain the 10 second minimum. Unique boss loot stays unique.
      Lower priority numbers appear first. Colors: green, orange, red, gold, blue.
      Save the XML as UTF-8. Names, descriptions and colors must fit Latin-1.
      Reloaded every minute. Invalid files keep the previous valid schedule.
@@ -15,4 +18,16 @@
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_xp" name="Double XP" description="Twice the hunting experience." color="green" priority="10" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_loot" name="Double Loot" description="Two loot rolls for regular drops." color="gold" priority="20" /> -->
     <!-- <event start="2026-12-30" end="2027-01-02" type="double_skill" name="Double Skill" description="Twice the skill and magic training." color="orange" priority="30" /> -->
+    <!-- <event start="2026-12-30" end="2027-01-02" type="rapid_respawn" name="Rapid Respawn" multiplier="3" color="red" /> -->
+     <event start="2026-12-26" end="2027-01-02" type="double_bestiary" name="Double Bestiary" color="green" />
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_bosstiary" name="Double Bosstiary" color="gold" /> -->
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_weapon_proficiency" name="Double Weapon Proficiency" color="blue" /> -->
+    <!-- <event start="2026-12-30" end="2027-01-02" type="double_task_points" name="Double Task Points" color="orange" /> -->
+
+    <event start="2026-12-30" end="2027-01-02" name="Madness Domination" description="Triple XP, double loot and faster respawns." color="red">
+        <bonus type="double_xp" multiplier="3" />
+        <bonus type="double_loot" multiplier="2" />
+        <bonus type="rapid_respawn" multiplier="4" />
+    </event>
+
 </schedule>
