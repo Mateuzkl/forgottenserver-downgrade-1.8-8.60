@@ -70,7 +70,7 @@ TEST_CASE(unjustified_kills_database)
 	for (int run = 0; run < 2; ++run) {
 		DatabaseManager::registerDatabaseConfig("db_version", 75);
 		DatabaseManager::updateDatabase();
-		CHECK(number("SELECT `value` FROM `server_config` WHERE `config` = 'db_version'") == 76);
+		CHECK(number("SELECT `value` FROM `server_config` WHERE `config` = 'db_version'") == 77);
 		CHECK(structure() == clean);
 	}
 
