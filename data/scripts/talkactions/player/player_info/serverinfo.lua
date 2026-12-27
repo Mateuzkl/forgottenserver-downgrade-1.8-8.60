@@ -2,24 +2,19 @@ local talkaction = TalkAction("!serverinfo")
 
 local fmt = string.format
 
--- The levels added by loyalty do not count for training.
-local function skillRate(player, skill)
-	return Game.getSkillStage(math.max(0, player:getSkillLevel(skill) - player:getLoyaltySkillBonus(skill)))
-end
-
 function talkaction.onSay(player, words, param)
 
 	local desc = {"Server Info:\n"}
 
 	-- Global Rates
 	desc[#desc + 1] = fmt("Exp rate: %s", Game.getExperienceStage(player:getLevel()))
-	desc[#desc + 1] = fmt("Fist rate: %s", skillRate(player, SKILL_FIST))
-	desc[#desc + 1] = fmt("Club rate: %s", skillRate(player, SKILL_CLUB))
-	desc[#desc + 1] = fmt("Sword rate: %s", skillRate(player, SKILL_SWORD))
-	desc[#desc + 1] = fmt("Axe rate: %s", skillRate(player, SKILL_AXE))
-	desc[#desc + 1] = fmt("Distance rate: %s", skillRate(player, SKILL_DISTANCE))
-	desc[#desc + 1] = fmt("Shield rate: %s", skillRate(player, SKILL_SHIELD))
-	desc[#desc + 1] = fmt("Fishing rate: %s", skillRate(player, SKILL_FISHING))
+	desc[#desc + 1] = fmt("Fist rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_FIST)))
+	desc[#desc + 1] = fmt("Club rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_CLUB)))
+	desc[#desc + 1] = fmt("Sword rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_SWORD)))
+	desc[#desc + 1] = fmt("Axe rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_AXE)))
+	desc[#desc + 1] = fmt("Distance rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_DISTANCE)))
+	desc[#desc + 1] = fmt("Shield rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_SHIELD)))
+	desc[#desc + 1] = fmt("Fishing rate: %s", Game.getSkillStage(player:getSkillLevel(SKILL_FISHING)))
 	desc[#desc + 1] = fmt("Magic rate: %s", Game.getMagicLevelStage(math.max(0, player:getMagicLevel() - player:getLoyaltyMagicBonus())))
 	desc[#desc + 1] = fmt("Loot rate: %s", configManager.getNumber(configKeys.RATE_LOOT))
 	if Game.getEventMultiplier then

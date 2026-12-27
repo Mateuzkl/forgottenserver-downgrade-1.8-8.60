@@ -122,7 +122,7 @@ function Player:onGainSkillTries(skill, tries, artificial)
 		return hasEvent.onGainSkillTries and math.floor(Event.onGainSkillTries(self, skill, tries, artificial)) or
 			tries
 	end
-	tries = math.floor(tries * Game.getSkillStage(math.max(0, self:getSkillLevel(skill) - self:getLoyaltySkillBonus(skill))))
+	tries = math.floor(tries * Game.getSkillStage(self:getSkillLevel(skill)))
 	return hasEvent.onGainSkillTries and math.floor(Event.onGainSkillTries(self, skill, tries, artificial)) or
 		tries
 end
