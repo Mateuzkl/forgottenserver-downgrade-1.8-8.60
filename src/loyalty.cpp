@@ -15,6 +15,7 @@
 #include "vocation.h"
 
 #include <fmt/ranges.h>
+#include <utility>
 
 extern Game g_game;
 
@@ -256,14 +257,28 @@ void refreshBalances(int64_t day)
 	                       });
 }
 
-bool retryCheck = false; // dispatcher thread
+// Dispatcher thread only.
+bool retryCheck = false;
+bool checking = false;
+bool checkAgain = false;
 
+// One at a time: the pool could finish an older policy after a newer one and undo a pause.
 void check()
 {
+	if (checking) {
+		checkAgain = true;
+		return;
+	}
+	checking = true;
 	// The policy is read here: a reload changes the settings one by one on this thread.
 	g_dispatcher.asyncTask([policy = getPolicy()] { return settle(policy); },
 	                       [](const Settlement& settlement) {
+		                       checking = false;
 		                       retryCheck = settlement.result == Settlement::Result::Failed;
+		                       if (std::exchange(checkAgain, false)) {
+			                       check();
+			                       return;
+		                       }
 		                       if (settlement.day > 0 && settlement.result != Settlement::Result::Disabled) {
 			                       refreshBalances(settlement.day);
 		                       }
