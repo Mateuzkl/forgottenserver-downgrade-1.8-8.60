@@ -1405,7 +1405,7 @@ int NpcScriptInterface::luaOpenShopWindow(lua_State* L)
 		const auto tableIndex = lua_gettop(L);
 		ShopInfo item;
 
-		item.itemId = Lua::getField<uint16_t>(L, tableIndex, "id");
+		item.itemId = Lua::getField<ItemId>(L, tableIndex, "id");
 		item.subType = Lua::getField<int32_t>(L, tableIndex, "subType");
 		if (item.subType == 0) {
 			item.subType = Lua::getField<int32_t>(L, tableIndex, "subtype");
@@ -1624,7 +1624,7 @@ int NpcScriptInterface::luaNpcOpenShopWindow(lua_State* L)
 		const auto tableIndex = lua_gettop(L);
 		ShopInfo item;
 
-		item.itemId = Lua::getField<uint16_t>(L, tableIndex, "id");
+		item.itemId = Lua::getField<ItemId>(L, tableIndex, "id");
 		item.subType = Lua::getField<int32_t>(L, tableIndex, "subType");
 		if (item.subType == 0) {
 			item.subType = Lua::getField<int32_t>(L, tableIndex, "subtype");

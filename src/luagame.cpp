@@ -1463,7 +1463,7 @@ int luaGameGetItemMarketOffers(lua_State* L)
 {
 	// Game.getItemMarketOffers(itemId, sale[, limit = 250])
 	pushMarketOffers(L, Market::getItemOffers(
-		getInteger<uint16_t>(L, 1), getInteger<uint8_t>(L, 2),
+		getInteger<ItemId>(L, 1), getInteger<uint8_t>(L, 2),
 		getInteger<uint32_t>(L, 3, Market::MAX_PACKET_OFFERS)));
 	return 1;
 }
@@ -1488,7 +1488,7 @@ int luaGameGetMarketStatistics(lua_State* L)
 {
 	// Game.getMarketStatistics(itemId, sale, firstDay[, limit = 30])
 	const auto statistics = Market::getStatistics(
-		getInteger<uint16_t>(L, 1), getInteger<uint8_t>(L, 2), getInteger<uint32_t>(L, 3),
+		getInteger<ItemId>(L, 1), getInteger<uint8_t>(L, 2), getInteger<uint32_t>(L, 3),
 		getInteger<uint32_t>(L, 4, Market::MAX_STATISTIC_DAYS));
 	lua_createtable(L, static_cast<int>(statistics.size()), 0);
 	int index = 0;
@@ -1827,7 +1827,7 @@ int luaGameConfigureEchoRaid(lua_State* L)
 			for (size_t index = 1; index <= count; ++index) {
 				lua_rawgeti(L, items, static_cast<int>(index));
 				config.basicScrollItemIds.push_back(
-				    getEchoIntegerValue<uint16_t>(L, -1, 0, integerFieldsValid));
+				    getEchoIntegerValue<ItemId>(L, -1, 0, integerFieldsValid));
 				lua_pop(L, 1);
 			}
 		});
