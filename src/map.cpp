@@ -21,6 +21,10 @@
 #include "zones.h"
 #include <fmt/format.h>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 extern Game g_game;
 
 bool Map::loadMap(const std::string& identifier, bool loadHouses)
@@ -35,6 +39,13 @@ bool Map::loadMap(const std::string& identifier, bool loadHouses)
 		LOG_ERROR(fmt::format("[Fatal - Map::loadMap] {}", loader.getLastErrorString()));
 		return false;
 	}
+#ifdef __GLIBC__
+	// glibc keeps the memory of the parsed file, more than 1 GiB for a map of 200 MB.
+	// Only at startup: with players online this would stop the game for a moment.
+	if (loadHouses) {
+		malloc_trim(0);
+	}
+#endif
 	startupProgress().complete("OTBM parsed");
 	startupProgress().begin(StartupStage::MAP_AUXILIARY, "houses");
 

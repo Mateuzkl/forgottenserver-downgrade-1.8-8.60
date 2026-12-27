@@ -186,7 +186,7 @@ namespace {
 	}
 } // namespace
 
-std::shared_ptr<Item> Item::CreateItem(const ItemId type, uint16_t count /*= 0*/)
+std::shared_ptr<Item> Item::CreateItem(const ItemId type, uint16_t count /*= 0*/, bool fromMap /*= false*/)
 {
 	const ItemType& it = Item::items[type];
 	if (it.group == ITEM_GROUP_DEPRECATED) {
@@ -202,8 +202,8 @@ std::shared_ptr<Item> Item::CreateItem(const ItemId type, uint16_t count /*= 0*/
 	}
 
 	// Helper: assign UID to non-stackable items
-	const auto assignUID = [](const std::shared_ptr<Item>& item) {
-		if (item && !item->isStackable()) [[likely]] {
+	const auto assignUID = [fromMap](const std::shared_ptr<Item>& item) {
+		if (item && !item->isStackable() && (!fromMap || item->isPickupable())) {
 			item->setItemUID(Item::generateItemUID());
 		}
 		return item;

@@ -1,9 +1,12 @@
 #include "../otpch.h"
 
+#include "../container.h"
+#include "../item.h"
 #include "../mapcache.h"
 
 #include "test_support.h"
 
+#include <filesystem>
 #include <memory>
 
 namespace {
@@ -111,6 +114,44 @@ TEST_CASE(tile_cache_dedup_and_flush)
 	MapCache::flush();
 	CHECK(MapCache::getTileCacheSize() == 0);
 	CHECK(MapCache::getItemCacheSize() == 0);
+}
+
+TEST_CASE(only_items_that_can_be_picked_up_get_a_uid_from_the_map)
+{
+	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+	CHECK(Item::items.loadFromOtb((root / "data/items/items.otb").string()));
+	const auto find = [](bool pickupable, bool container) {
+		for (size_t id = 100; id < Item::items.size(); ++id) {
+			const ItemType& type = Item::items.getItemType(id);
+			const bool plain = type.group == ITEM_GROUP_NONE && type.type == ITEM_TYPE_NONE;
+			if (type.id == id && !type.stackable && type.pickupable == pickupable &&
+			    (container ? type.isContainer() && type.type == ITEM_TYPE_CONTAINER : plain) && !(id >= 3086 && id <= 3100)) {
+				return type.id;
+			}
+		}
+		return ItemType{}.id;
+	};
+	const auto WALL = find(false, false), SWORD = find(true, false), CHEST = find(false, true), BAG = find(true, true);
+	CHECK(WALL != 0 && SWORD != 0 && CHEST != 0 && BAG != 0);
+
+	auto chest = std::make_shared<BasicItem>(makeItem(CHEST));
+	chest->items.push_back(std::make_shared<BasicItem>(makeItem(SWORD)));
+	const Position pos{100, 100, 7};
+	const auto create = [&pos](uint16_t id) {
+		return MapCacheUtils::createItemFromBasic(std::make_shared<BasicItem>(makeItem(id, 1000)), pos);
+	};
+
+	const auto wall = create(WALL);
+	CHECK(wall && !wall->hasItemUID() && wall->getActionId() == 1000);
+	const auto sword = create(SWORD);
+	const auto bag = create(BAG);
+	CHECK(sword->hasItemUID() && bag->hasItemUID() && sword->getItemUID() != bag->getItemUID());
+	const auto filled = MapCacheUtils::createItemFromBasic(chest, pos);
+	CHECK(!filled->hasItemUID());
+	CHECK(filled->getContainer()->size() == 1 && filled->getContainer()->getItemByIndex(0)->hasItemUID());
+
+	// Everything that is not from the map keeps its UID, a portal of the Echo Raid for example.
+	CHECK(Item::CreateItem(WALL, 1)->hasItemUID() && Item::CreateItem(CHEST)->hasItemUID());
 }
 
 TFS_TEST_MAIN()
