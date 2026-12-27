@@ -876,7 +876,7 @@ int luaSpellRuneId(lua_State* L)
 		if (lua_gettop(L) == 1) {
 			lua_pushinteger(L, rune->getRuneItemId());
 		} else {
-			rune->setRuneItemId(getInteger<uint16_t>(L, 2));
+			rune->setRuneItemId(getInteger<ItemId>(L, 2));
 			pushBoolean(L, true);
 		}
 	} else {

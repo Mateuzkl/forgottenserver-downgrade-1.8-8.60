@@ -932,9 +932,9 @@ int luaItemTransform(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {

@@ -102,7 +102,7 @@ int luaWeaponRegister(lua_State* L)
 			return 1;
 		}
 
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.weaponType = weapon->weaponType;
 
@@ -365,7 +365,7 @@ int luaWeaponId(lua_State* L)
 	// weapon:id(id)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		weapon->setID(getInteger<uint16_t>(L, 2));
+		weapon->setID(getInteger<ItemId>(L, 2));
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -378,7 +378,7 @@ int luaWeaponAttack(lua_State* L)
 	// weapon:attack(atk)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.attack = getInteger<int32_t>(L, 2);
 		pushBoolean(L, true);
@@ -393,7 +393,7 @@ int luaWeaponDefense(lua_State* L)
 	// weapon:defense(defense[, extraDefense])
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.defense = getInteger<int32_t>(L, 2);
 		if (lua_gettop(L) > 2) {
@@ -411,7 +411,7 @@ int luaWeaponRange(lua_State* L)
 	// weapon:range(range)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.shootRange = getInteger<uint8_t>(L, 2);
 		pushBoolean(L, true);
@@ -427,7 +427,7 @@ int luaWeaponCharges(lua_State* L)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
 		bool showCharges = getBoolean(L, 3, true);
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 
 		it.charges = getInteger<uint32_t>(L, 2);
@@ -445,7 +445,7 @@ int luaWeaponDuration(lua_State* L)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
 		bool showDuration = getBoolean(L, 3, true);
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 
 		if (isTable(L, 2)) {
@@ -468,8 +468,8 @@ int luaWeaponDecayTo(lua_State* L)
 	// weapon:decayTo([itemid = 0])
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t itemid = getInteger<uint16_t>(L, 2, 0);
-		uint16_t id = weapon->getID();
+		ItemId itemid = getInteger<ItemId>(L, 2, 0);
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 
 		it.decayTo = itemid;
@@ -485,9 +485,9 @@ int luaWeaponTransformEquipTo(lua_State* L)
 	// weapon:transformEquipTo(itemid)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
-		it.transformEquipTo = getInteger<uint16_t>(L, 2);
+		it.transformEquipTo = getInteger<ItemId>(L, 2);
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -500,9 +500,9 @@ int luaWeaponTransformDeEquipTo(lua_State* L)
 	// weapon:transformDeEquipTo(itemid)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
-		it.transformDeEquipTo = getInteger<uint16_t>(L, 2);
+		it.transformDeEquipTo = getInteger<ItemId>(L, 2);
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -515,7 +515,7 @@ int luaWeaponShootType(lua_State* L)
 	// weapon:shootType(type)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.shootType = getInteger<ShootType_t>(L, 2);
 		pushBoolean(L, true);
@@ -530,7 +530,7 @@ int luaWeaponSlotType(lua_State* L)
 	// weapon:slotType(slot)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		std::string slot = getString(L, 2);
 
@@ -551,7 +551,7 @@ int luaWeaponAmmoType(lua_State* L)
 	// weapon:ammoType(type)
 	WeaponDistance* weapon = getUserdata<WeaponDistance>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		std::string type = getString(L, 2);
 
@@ -576,7 +576,7 @@ int luaWeaponHitChance(lua_State* L)
 	// weapon:hitChance(chance)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.hitChance = getInteger<int8_t>(L, 2);
 		pushBoolean(L, true);
@@ -591,7 +591,7 @@ int luaWeaponMaxHitChance(lua_State* L)
 	// weapon:maxHitChance(max)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		it.maxHitChance = getInteger<int32_t>(L, 2);
 		pushBoolean(L, true);
@@ -606,7 +606,7 @@ int luaWeaponExtraElement(lua_State* L)
 	// weapon:extraElement(atk, combatType)
 	Weapon* weapon = getUserdata<Weapon>(L, 1);
 	if (weapon) {
-		uint16_t id = weapon->getID();
+		ItemId id = weapon->getID();
 		ItemType& it = Item::items.getItemType(id);
 		CombatType_t elementType = getInteger<CombatType_t>(L, 3);
 

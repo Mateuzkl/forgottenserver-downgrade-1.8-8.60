@@ -215,7 +215,7 @@ local function writeItemReward(out, reward, premium)
 	for i = 1, math.min(#items, 0xFF) do
 		local itemId = items[i]
 		local itemType = ItemType(itemId)
-		out:addU16(itemId)
+		out:addRawItemId(itemId)
 		out:addString(itemType:getName())
 		out:addU32(math.max(0, tonumber(itemType:getWeight(1)) or 0))
 	end
@@ -457,7 +457,7 @@ local function parseSelectedItems(msg)
 			return nil
 		end
 
-		local itemId = NetworkGuard.readU16(msg)
+		local itemId = NetworkGuard.readItemId(msg)
 		local amount = NetworkGuard.readByte(msg)
 		if not itemId or not amount then
 			return nil

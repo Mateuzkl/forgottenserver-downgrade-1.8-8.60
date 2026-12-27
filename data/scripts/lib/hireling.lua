@@ -793,7 +793,7 @@ function Player:sendHirelingOutfitWindow(hireling)
 	msg:addByte(0xC8)
 	msg:addU16(outfit.lookType)
 	if outfit.lookType == 0 then
-		msg:addU16(outfit.lookTypeEx or 0)
+		msg:addRawItemId(outfit.lookTypeEx or 0)
 	else
 		msg:addByte(outfit.lookHead)
 		msg:addByte(outfit.lookBody)

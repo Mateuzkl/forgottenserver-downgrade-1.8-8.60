@@ -4,6 +4,8 @@
 #ifndef FS_PERFORMANCE_METRICS_H
 #define FS_PERFORMANCE_METRICS_H
 
+#include "itemid.h"
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -113,7 +115,7 @@ struct AreaCombatMetricsSample
 
 	uint16_t positionX = 0;
 	uint16_t positionY = 0;
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	uint16_t impactEffect = 0;
 	uint8_t positionZ = 0;
 	bool scripted = false;

@@ -629,7 +629,7 @@ int luaPlayerSendCharmActivated(lua_State* L)
 int luaPlayerRecordPartySupply(lua_State* L)
 {
 	if (const auto player = getPlayer(L, 1)) {
-		player->recordPartySupply(getInteger<uint16_t>(L, 2), getInteger<uint32_t>(L, 3, 1));
+		player->recordPartySupply(getInteger<ItemId>(L, 2), getInteger<uint32_t>(L, 3, 1));
 	}
 	return 0;
 }
@@ -1343,9 +1343,9 @@ int luaPlayerGetItemCount(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -1369,9 +1369,9 @@ int luaPlayerGetItemById(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -2262,9 +2262,9 @@ int luaPlayerAddItem(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -2392,9 +2392,9 @@ int luaPlayerAddItemExact(lua_State* L)
 		return 2;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -2429,9 +2429,9 @@ int luaPlayerExchangeItemsExact(lua_State* L)
 		return 2;
 	}
 
-	const uint16_t removeItemId = getInteger<uint16_t>(L, 2, 0);
+	const ItemId removeItemId = getInteger<ItemId>(L, 2, 0);
 	const int64_t rawRemoveCount = getInteger<int64_t>(L, 3, 0);
-	const uint16_t addItemId = getInteger<uint16_t>(L, 4, 0);
+	const ItemId addItemId = getInteger<ItemId>(L, 4, 0);
 	const int64_t rawAddCount = getInteger<int64_t>(L, 5, 0);
 	if (removeItemId == 0 || addItemId == 0 || rawRemoveCount <= 0 || rawAddCount <= 0 ||
 	    rawRemoveCount > std::numeric_limits<uint32_t>::max() ||
@@ -2504,7 +2504,7 @@ int luaPlayerConsumeLunarAscensionOrbForProficiency(lua_State* L)
 		return 3;
 	}
 
-	const uint16_t itemId = getInteger<uint16_t>(L, 2, 0);
+	const ItemId itemId = getInteger<ItemId>(L, 2, 0);
 	const uint32_t experience = getInteger<uint32_t>(L, 3, 0);
 	const std::string perks = getString(L, 4);
 	const std::string modifiers = getString(L, 5);
@@ -2549,9 +2549,9 @@ int luaPlayerRemoveItem(lua_State* L)
 		return 1;
 	}
 
-	uint16_t itemId;
+	ItemId itemId;
 	if (isInteger(L, 2)) {
-		itemId = getInteger<uint16_t>(L, 2);
+		itemId = getInteger<ItemId>(L, 2);
 	} else {
 		itemId = Item::items.getItemIdByName(getString(L, 2));
 		if (itemId == 0) {
@@ -2659,7 +2659,7 @@ int luaPlayerShowTextDialog(lua_State* L)
 	std::shared_ptr<Item> itemHolder;
 	Item* item;
 	if (isInteger(L, 2)) {
-		itemHolder = Item::CreateItem(getInteger<uint16_t>(L, 2));
+		itemHolder = Item::CreateItem(getInteger<ItemId>(L, 2));
 		item = itemHolder.get();
 	} else if (isString(L, 2)) {
 		itemHolder = Item::CreateItem(Item::items.getItemIdByName(getString(L, 2)));
@@ -2966,7 +2966,7 @@ int luaPlayerAddProficiencySpellAugment(lua_State* L)
 		return 1;
 	}
 
-	player->addProficiencySpellAugment(getInteger<uint16_t>(L, 2), getInteger<uint16_t>(L, 3),
+	player->addProficiencySpellAugment(getInteger<ItemId>(L, 2), getInteger<uint16_t>(L, 3),
 	                                  static_cast<Augment_t>(getInteger<uint8_t>(L, 4)),
 	                                  getNumber<double>(L, 5));
 	pushBoolean(L, true);

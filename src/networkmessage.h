@@ -5,6 +5,7 @@
 #define FS_NETWORKMESSAGE_H
 
 #include "const.h"
+#include "itemid.h"
 
 #include <limits>
 #include <memory>
@@ -147,6 +148,12 @@ public:
 		return value;
 	}
 
+	ItemId getItemId() noexcept
+	{
+		const uint16_t id = get<uint16_t>();
+		return id == WIDE_ITEM_ID ? get<uint32_t>() : id;
+	}
+
 	std::string getString(uint16_t stringLen = 0);
 	Position getPosition();
 
@@ -193,8 +200,18 @@ public:
 
 	// write functions for complex types
 	void addPosition(const Position& pos);
-	void addItemId(uint16_t itemId);
-	void addItem(uint16_t id, uint8_t count, bool sendTier = false, bool alwaysSendTier = false,
+	// Writes the id as it is, in the format of itemid.h.
+	void addRawItemId(ItemId id)
+	{
+		if (id < FIRST_WIDE_ITEM_ID) {
+			add<uint16_t>(static_cast<uint16_t>(id));
+		} else {
+			add<uint16_t>(WIDE_ITEM_ID);
+			add<uint32_t>(id);
+		}
+	}
+	void addItemId(ItemId itemId);
+	void addItem(ItemId id, uint8_t count, bool sendTier = false, bool alwaysSendTier = false,
 	             bool sendQuickLootFlags = false, bool sendAstraItemState = false,
 	             bool sendAstraQuiverCountU16 = false, bool sendAstraItemMetadata = false,
 	             bool sendContainerTypes = false, const Player* viewer = nullptr);

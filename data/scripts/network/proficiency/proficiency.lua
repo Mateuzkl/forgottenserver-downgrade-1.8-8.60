@@ -177,7 +177,7 @@ local function ensureTables()
 	local ok, success = pcall(db.query, [[
 		CREATE TABLE IF NOT EXISTS `player_weapon_proficiency` (
 			`player_id` int NOT NULL,
-			`item_id` smallint unsigned NOT NULL,
+			`item_id` int unsigned NOT NULL,
 			`experience` int unsigned NOT NULL DEFAULT '0',
 			`perks` varchar(64) NOT NULL DEFAULT '',
 			`modifiers` varchar(512) NOT NULL DEFAULT '',
@@ -209,7 +209,7 @@ local function sendProficiencyBanner(player, itemId, message)
 	local out = NetworkMessage(player)
 	out:addByte(0x75)
 	out:addByte(10) -- SCREENSHOT_AND_BANNER_TYPE_PROFICIENCY
-	out:addU16(itemId)
+	out:addRawItemId(itemId)
 	out:addString(message)
 	return out:sendToPlayer(player)
 end
@@ -335,7 +335,7 @@ end
 
 local function isValidWeaponId(itemId)
 	itemId = tonumber(itemId)
-	if not itemId or itemId <= 0 or itemId > 0xFFFF or itemId % 1 ~= 0 then
+	if not itemId or itemId <= 0 or itemId > 0xFFFFFFFF or itemId % 1 ~= 0 then
 		return false
 	end
 
@@ -359,7 +359,7 @@ local function ensureCatalog()
 		if isValidWeaponId(serverId) then
 			local itemType = getItemType(serverId)
 			local clientId = itemType:getClientId()
-			if not clientId or clientId == 0 or clientId > 0xFFFF then
+			if not clientId or clientId == 0 or clientId > 0xFFFFFFFF then
 				clientId = serverId
 			end
 			local entry = catalogByServerId[serverIdByClientId[clientId]]
@@ -1377,7 +1377,7 @@ local function writeInfoPayload(out, entry, state)
 	end
 	table.sort(levels)
 
-	out:addU16(entry.clientId)
+	out:addRawItemId(entry.clientId)
 	out:addU32(state.experience)
 	out:addByte(math.min(#levels, 0xFF))
 	for index = 1, math.min(#levels, 0xFF) do
@@ -1495,7 +1495,7 @@ local function sendExperience(player, itemId)
 	local state = getState(player, itemId)
 	local out = NetworkMessage(player)
 	out:addByte(OPCODE_EXPERIENCE)
-	out:addU16(entry.clientId)
+	out:addRawItemId(entry.clientId)
 	out:addU32(state.experience)
 	out:addByte(hasUnusedPerk(itemId, state) and 1 or 0)
 	return out:sendToPlayer(player)
@@ -1513,7 +1513,7 @@ local function sendCatalog(player)
 	out:addU16(count)
 	for index = 1, count do
 		local entry = catalogEntries[index]
-		out:addU16(entry.clientId)
+		out:addRawItemId(entry.clientId)
 		out:addU16(entry.category)
 		out:addU16(entry.proficiencyId or 0)
 		out:addString(entry.name)
@@ -1825,7 +1825,7 @@ local function sendReshapeOffers(player, itemId, level, position, offers, rank)
 	if not entry then return false end
 	local out = NetworkMessage(player)
 	out:addByte(OPCODE_RESHAPE)
-	out:addU16(entry.clientId)
+	out:addRawItemId(entry.clientId)
 	out:addByte(level)
 	out:addByte(position)
 	out:addByte(#offers)
@@ -1992,7 +1992,7 @@ function requestHandler.onReceive(player, msg)
 		return
 	end
 
-	local itemId = resolveServerId(msg:getU16())
+	local itemId = resolveServerId(msg:getItemId())
 	if action == ACTION_ITEM_INFO then
 		sendInfo(player, itemId)
 	elseif action == ACTION_RESET_PERKS then

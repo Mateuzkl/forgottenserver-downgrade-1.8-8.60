@@ -1263,7 +1263,7 @@ int luaMonsterTypeCorpseId(lua_State* L)
 		if (lua_gettop(L) == 1) {
 			lua_pushinteger(L, monsterType->info.lookcorpse);
 		} else {
-			monsterType->info.lookcorpse = getInteger<uint16_t>(L, 2);
+			monsterType->info.lookcorpse = getInteger<ItemId>(L, 2);
 			lua_pushboolean(L, true);
 		}
 	} else {

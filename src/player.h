@@ -147,7 +147,7 @@ struct Skill
 	uint8_t percent = 0;
 };
 
-using AutoLootMap = std::map<uint16_t, std::pair<uint16_t, bool>>;
+using AutoLootMap = std::map<ItemId, std::pair<ItemId, bool>>;
 
 struct AutoLootConfig
 {
@@ -160,8 +160,8 @@ struct AutoLootConfig
 
 struct ManagedLootContainer
 {
-	uint16_t loot = 0;
-	uint16_t obtain = 0;
+	ItemId loot = 0;
+	ItemId obtain = 0;
 	uint64_t lootUid = 0;
 	uint64_t obtainUid = 0;
 };
@@ -706,7 +706,7 @@ public:
 	void addMessageBuffer();
 	void removeMessageBuffer();
 
-	bool removeItemOfType(uint16_t itemId, uint32_t amount, int32_t subType, bool ignoreEquipped = false) const;
+	bool removeItemOfType(ItemId itemId, uint32_t amount, int32_t subType, bool ignoreEquipped = false) const;
 
 	uint32_t getCapacity() const
 	{
@@ -739,7 +739,7 @@ public:
 	std::vector<std::shared_ptr<Item>> getEquippedAugmentItems() const;
 	std::vector<std::shared_ptr<Item>> getEquippedAugmentItemsByType(Augment_t augmentType) const;
 	void clearProficiencySpellAugments();
-	void addProficiencySpellAugment(uint16_t weaponId, uint16_t spellId, Augment_t augmentType, double value);
+	void addProficiencySpellAugment(ItemId weaponId, uint16_t spellId, Augment_t augmentType, double value);
 	ProficiencySpellAugmentBonus getProficiencySpellAugmentBonus(uint16_t spellId) const;
 	void clearWheelSpellAugments();
 	void addWheelSpellAugment(std::string spellName, Augment_t augmentType, double value);
@@ -1440,7 +1440,7 @@ public:
 	void updateKillTracker(const std::shared_ptr<Monster>& monster, const std::shared_ptr<Container>& corpse) const;
 	void updateImpactTracker(uint8_t analyzerType, uint32_t amount, CombatType_t combatType,
 	                         std::string_view targetName = {}) const;
-	void recordPartySupply(uint16_t itemId, uint32_t count = 1) const;
+	void recordPartySupply(ItemId itemId, uint32_t count = 1) const;
 	void sendItemValues() const;
 	void sendBannerType(Banner_t bannerType) const
 	{
@@ -1528,7 +1528,7 @@ public:
 			client->sendTextWindow(windowTextId, item, maxlen, canWrite);
 		}
 	}
-	void sendTextWindow(uint16_t itemId, std::string_view text) const
+	void sendTextWindow(ItemId itemId, std::string_view text) const
 	{
 		if (client) {
 			client->sendTextWindow(windowTextId, itemId, text);
@@ -1589,14 +1589,14 @@ public:
 			client->sendOutfitWindow();
 		}
 	}
-	void sendItemInspection(std::shared_ptr<Item> item = nullptr, uint16_t itemId = 0, uint8_t itemCount = 1,
+	void sendItemInspection(std::shared_ptr<Item> item = nullptr, ItemId itemId = 0, uint8_t itemCount = 1,
 	                        uint8_t inspectionType = INSPECT_NORMALOBJECT)
 	{
 		if (client) {
 			client->sendItemInspection(item, itemId, itemCount, inspectionType);
 		}
 	}
-	void sendMonsterPodiumWindow(const Item* podium, const Position& position, uint16_t itemId, uint8_t stackPos)
+	void sendMonsterPodiumWindow(const Item* podium, const Position& position, ItemId itemId, uint8_t stackPos)
 	{
 		if (client) {
 			client->sendMonsterPodiumWindow(podium, position, itemId, stackPos);
@@ -1671,13 +1671,13 @@ public:
 	// Autoloot
 	void sendAutoLootWindow() const;
 	void parseAutoLootWindow(const std::string& text);
-	Container* findNonEmptyContainer(uint16_t itemId);
+	Container* findNonEmptyContainer(ItemId itemId);
 	Container* findGoldPouch() const;
 	Container* getOrCreateGoldPouchPage(Container* pouch);
 	void lootCorpse(Container* container);
 	bool isQuickLootListedItem(const Item* item) const;
 	QuickLootFilter_t getQuickLootFilter() const { return quickLootFilter; }
-	void setQuickLootBlackWhitelist(QuickLootFilter_t filter, const std::vector<uint16_t>& itemIds);
+	void setQuickLootBlackWhitelist(QuickLootFilter_t filter, const std::vector<ItemId>& itemIds);
 	void setQuickLootFallbackToMainContainer(bool fallback);
 	bool getQuickLootFallbackToMainContainer() const { return quickLootFallbackToMainContainer; }
 	bool isQuickLootAutoEnabled() const;
@@ -1685,9 +1685,9 @@ public:
 	void saveQuickLootState() const;
 	bool flushQuickLootPersistence(bool sync = false) const;
 	void scheduleQuickLootPersistence() const;
-	void setManagedLootContainer(ObjectCategory_t category, uint16_t containerId, uint64_t containerUid, bool isLootContainer);
+	void setManagedLootContainer(ObjectCategory_t category, ItemId containerId, uint64_t containerUid, bool isLootContainer);
 	void clearManagedLootContainer(ObjectCategory_t category, bool isLootContainer);
-	uint16_t getManagedLootContainerId(ObjectCategory_t category, bool isLootContainer) const;
+	ItemId getManagedLootContainerId(ObjectCategory_t category, bool isLootContainer) const;
 	uint64_t getManagedLootContainerUid(ObjectCategory_t category, bool isLootContainer) const;
 	Container* getManagedLootContainer(ObjectCategory_t category, bool isLootContainer) const;
 	ContainerPtr getManagedLootContainerRef(ObjectCategory_t category, bool isLootContainer) const;
@@ -1739,7 +1739,7 @@ public:
 	int32_t getBaseMaxHealth() const { return healthMax; }
 	int32_t getBaseMaxMana() const { return manaMax; }
 
-	uint32_t getItemTypeCount(uint16_t itemId, int32_t subType = -1, bool ignoreEquipped = false) const override;
+	uint32_t getItemTypeCount(ItemId itemId, int32_t subType = -1, bool ignoreEquipped = false) const override;
 
 	void setStaminaMinutes(uint16_t newStamina) { staminaMinutes = std::min<uint16_t>(2520, newStamina); }
 
@@ -1860,7 +1860,7 @@ private:
 	void addThing(Thing*) override {}
 	void addThing(int32_t index, Thing* thing) override;
 
-	void updateThing(Thing* thing, uint16_t itemId, uint32_t count) override;
+	void updateThing(Thing* thing, ItemId itemId, uint32_t count) override;
 	void refreshThing(Thing* thing) override;
 	void replaceThing(uint32_t index, Thing* thing) override;
 
@@ -1910,7 +1910,7 @@ private:
 	LightInfo itemsLight;
 	Position loginPosition;
 	AutoLootConfig autolootConfig;
-	std::unordered_set<uint16_t> quickLootListItemIds;
+	std::unordered_set<ItemId> quickLootListItemIds;
 	std::map<ObjectCategory_t, ManagedLootContainer> managedLootContainers;
 
 	time_t lastLoginSaved = 0;
@@ -1945,7 +1945,7 @@ private:
 	std::shared_ptr<Group> group;
 	std::weak_ptr<Item> tradeItem;
 	std::shared_ptr<Item> inventory[CONST_SLOT_LAST + 1] = {};
-	std::unordered_map<uint16_t, std::unordered_map<uint16_t, ProficiencySpellAugmentBonus>> proficiencySpellAugments;
+	std::unordered_map<ItemId, std::unordered_map<uint16_t, ProficiencySpellAugmentBonus>> proficiencySpellAugments;
 	std::unordered_map<std::string, ProficiencySpellAugmentBonus> wheelSpellAugments;
 	std::unordered_map<uint16_t, uint32_t> bestiaryKills;
 	std::unordered_set<uint16_t> modifiedBestiaryRaceIds;
@@ -2157,13 +2157,13 @@ private:
 	uint32_t getDamageImmunities() const override { return damageImmunities; }
 	uint64_t getConditionImmunities() const override { return conditionImmunities; }
 	uint64_t getConditionSuppressions() const override { return conditionSuppressions; }
-	uint16_t getLookCorpse() const override;
+	ItemId getLookCorpse() const override;
 	void getPathSearchParams(const Creature* creature, FindPathParams& fpp) const override;
 
 	struct LootGroup {
 		std::string monsterName;
 		uint32_t killCount = 0;
-		std::unordered_map<uint16_t, uint32_t> items;
+		std::unordered_map<ItemId, uint32_t> items;
 		uint32_t flushEventId = 0;
 	};
 	std::unordered_map<std::string, std::shared_ptr<LootGroup>> m_pendingLootGroups;
@@ -2174,7 +2174,7 @@ private:
 	friend class Map;
 	friend class Actions;
 	// Supply Stash is loaded on demand and saved together with inventory and depot.
-	std::optional<std::map<std::pair<uint16_t, uint8_t>, uint32_t>> supplyStash;
+	std::optional<std::map<std::pair<ItemId, uint8_t>, uint32_t>> supplyStash;
 	uint64_t supplyStashRevision = 0;
 	uint64_t supplyStashSavedRevision = 0;
 	bool supplyStashMutating = false;

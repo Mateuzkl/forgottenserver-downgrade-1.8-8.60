@@ -97,7 +97,7 @@ function action.onReceive(player, msg)
 		end
 
 		local position = NetworkGuard.readPosition(msg)
-		local itemId = NetworkGuard.readU16(msg)
+		local itemId = NetworkGuard.readItemId(msg)
 		local stackpos = NetworkGuard.readByte(msg)
 		if not position or not itemId or stackpos == nil then
 			return

@@ -228,7 +228,7 @@ bool Spells::registerRuneLuaEvent(RuneSpell* event)
 {
 	RuneSpell_ptr rune{event};
 	if (rune) {
-		uint16_t id = rune->getRuneItemId();
+		ItemId id = rune->getRuneItemId();
 		auto result = runes.emplace(id, std::move(*rune));
 		if (!result.second) {
 			LOG_WARN(fmt::format("[Warning - Spells::registerRuneLuaEvent] Duplicate registered rune with id: {}", id));
@@ -252,7 +252,7 @@ Spell* Spells::getSpellByName(std::string_view name)
 
 RuneSpell* Spells::getRuneSpell(uint32_t id)
 {
-	auto it = runes.find(static_cast<uint16_t>(id));
+	auto it = runes.find(static_cast<ItemId>(id));
 	if (it == runes.end()) {
 		return nullptr;
 	}

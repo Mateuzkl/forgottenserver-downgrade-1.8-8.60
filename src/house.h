@@ -22,7 +22,7 @@ public:
 	ReturnValue move(Item* item, Cylinder* destination, uint32_t flags, Item* tradeItem = nullptr);
 	ReturnValue remove(Item* item, uint32_t count);
 	bool addTemporary(Item& item, Container& destination);
-	std::shared_ptr<Item> wrap(const std::shared_ptr<Item>& item, uint16_t wrapId);
+	std::shared_ptr<Item> wrap(const std::shared_ptr<Item>& item, ItemId wrapId);
 	void commit();
 	void discard() { changes.clear(); }
 
@@ -34,7 +34,7 @@ private:
 		Cylinder* source;
 		int32_t index;
 		uint32_t instanceId;
-		uint16_t id;
+		ItemId id;
 		uint16_t subtype;
 		bool notify = false;
 		bool moved = false;
@@ -66,7 +66,7 @@ private:
 class Door final : public Item
 {
 public:
-	explicit Door(uint16_t type);
+	explicit Door(ItemId type);
 
 	// non-copyable
 	Door(const Door&) = delete;

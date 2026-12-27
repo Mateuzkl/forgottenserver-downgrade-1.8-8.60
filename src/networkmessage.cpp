@@ -122,12 +122,9 @@ void NetworkMessage::addPosition(const Position& pos)
 	addByte(pos.z);
 }
 
-void NetworkMessage::addItemId(uint16_t itemId)
+void NetworkMessage::addItemId(ItemId itemId)
 {
-	const ItemType& it = Item::items[itemId];
-	uint16_t clientId = it.id;
-
-	add<uint16_t>(clientId);
+	addRawItemId(Item::items[itemId].id);
 }
 
 namespace {
@@ -179,7 +176,7 @@ void addContainerSpecialType(NetworkMessage& msg, const Item* item, bool sendCon
 
 } // namespace
 
-void NetworkMessage::addItem(uint16_t id, uint8_t count, bool sendTier, bool alwaysSendTier, bool sendQuickLootFlags,
+void NetworkMessage::addItem(ItemId id, uint8_t count, bool sendTier, bool alwaysSendTier, bool sendQuickLootFlags,
                              bool sendAstraItemState, bool sendAstraQuiverCountU16, bool sendAstraItemMetadata,
                              bool sendContainerTypes, const Player* viewer)
 {

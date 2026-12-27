@@ -11,7 +11,7 @@
 class Mailbox final : public Item, public Cylinder
 {
 public:
-	explicit Mailbox(uint16_t itemId) : Item(itemId) {}
+	explicit Mailbox(ItemId itemId) : Item(itemId) {}
 
 	Mailbox* getMailbox() override { return this; }
 	const Mailbox* getMailbox() const override { return this; }
@@ -29,7 +29,7 @@ public:
 	void addThing(Thing* thing) override;
 	void addThing(int32_t index, Thing* thing) override;
 
-	void updateThing(Thing* thing, uint16_t itemId, uint32_t count) override;
+	void updateThing(Thing* thing, ItemId itemId, uint32_t count) override;
 	void replaceThing(uint32_t index, Thing* thing) override;
 
 	void removeThing(Thing* thing, uint32_t count) override;

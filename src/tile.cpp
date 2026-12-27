@@ -1360,7 +1360,7 @@ void Tile::addThing(int32_t, Thing* thing)
 	}
 }
 
-void Tile::updateThing(Thing* thing, uint16_t itemId, uint32_t count)
+void Tile::updateThing(Thing* thing, ItemId itemId, uint32_t count)
 {
 	int32_t index = getThingIndex(thing);
 	if (index == -1) {
@@ -1720,7 +1720,7 @@ size_t Tile::getFirstIndex() const { return 0; }
 
 size_t Tile::getLastIndex() const { return getThingCount(); }
 
-uint32_t Tile::getItemTypeCount(uint16_t itemId, int32_t subType /*= -1*/, bool /*ignoreEquipped = false*/) const
+uint32_t Tile::getItemTypeCount(ItemId itemId, int32_t subType /*= -1*/, bool /*ignoreEquipped = false*/) const
 {
 	uint32_t count = 0;
 	if (ground && ground->getID() == itemId) {

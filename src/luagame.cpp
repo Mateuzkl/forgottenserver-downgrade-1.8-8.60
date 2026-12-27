@@ -499,7 +499,7 @@ int luaGameGetItemPrices(lua_State* L)
 int luaGameGetItemTypeByClientId(lua_State* L)
 {
 	// Game.getItemTypeByClientId(clientId)
-	uint16_t spriteId = getInteger<uint16_t>(L, 1);
+	ItemId spriteId = getInteger<ItemId>(L, 1);
 	const ItemType& itemType = Item::items[spriteId];
 	if (itemType.id != 0) {
 		pushUserdata<const ItemType>(L, &itemType);
@@ -784,9 +784,9 @@ int luaGameCreateItem(lua_State* L)
 {
 	// Game.createItem(itemId[, count[, position[, instanceId]]])
 	uint16_t count = getInteger<uint16_t>(L, 2, 1);
-	uint16_t id;
+	ItemId id;
 	if (isInteger(L, 1)) {
-		id = getInteger<uint16_t>(L, 1);
+		id = getInteger<ItemId>(L, 1);
 	} else {
 		id = Item::items.getItemIdByName(getString(L, 1));
 		if (id == 0) {
@@ -856,9 +856,9 @@ int luaGameCreateContainer(lua_State* L)
 {
 	// Game.createContainer(itemId, size[, position[, instanceId]])
 	uint16_t size = getInteger<uint16_t>(L, 2);
-	uint16_t id;
+	ItemId id;
 	if (isInteger(L, 1)) {
-		id = getInteger<uint16_t>(L, 1);
+		id = getInteger<ItemId>(L, 1);
 	} else {
 		id = Item::items.getItemIdByName(getString(L, 1));
 		if (id == 0) {
@@ -1591,7 +1591,7 @@ int luaGameCreateMarketOffer(lua_State* L)
 	MarketOfferRecord offer;
 	offer.playerId = getInteger<uint32_t>(L, 1);
 	offer.sale = getInteger<uint8_t>(L, 2);
-	offer.itemId = getInteger<uint16_t>(L, 3);
+	offer.itemId = getInteger<ItemId>(L, 3);
 	offer.amount = getInteger<uint32_t>(L, 4);
 	offer.created = getInteger<uint32_t>(L, 5);
 	offer.anonymous = getBoolean(L, 6);
@@ -1659,12 +1659,12 @@ int luaGameWithdrawSupplyStash(lua_State* L)
 	const auto itemId = getInteger<int64_t>(L, 2, 0);
 	const auto amount = getInteger<int64_t>(L, 3, 0);
 	const auto tier = getInteger<int64_t>(L, 4, 0);
-	if (!player || itemId <= 0 || itemId > std::numeric_limits<uint16_t>::max() ||
+	if (!player || itemId <= 0 || itemId > std::numeric_limits<ItemId>::max() ||
 	    amount <= 0 || amount > 100000 || tier < 0 || tier > Stash::MAX_ITEM_TIER) {
 		lua_pushinteger(L, RETURNVALUE_NOTPOSSIBLE);
 		return 1;
 	}
-	lua_pushinteger(L, Stash::withdraw(*player, static_cast<uint16_t>(itemId), static_cast<uint32_t>(amount),
+	lua_pushinteger(L, Stash::withdraw(*player, static_cast<ItemId>(itemId), static_cast<uint32_t>(amount),
 	                                  static_cast<uint8_t>(tier)));
 	return 1;
 }
@@ -1738,7 +1738,7 @@ int luaGameConfigureEchoRaid(lua_State* L)
 	    getEchoIntegerField<uint32_t>(L, 1, "lifetimeMs", config.lifetimeMs, integerFieldsValid);
 
 	withEchoTableField(L, 1, "portal", [&](int table) {
-		config.portalItemId = getEchoIntegerField<uint16_t>(L, table, "itemId", config.portalItemId,
+		config.portalItemId = getEchoIntegerField<ItemId>(L, table, "itemId", config.portalItemId,
 		                                                    integerFieldsValid);
 		config.portalDelayMs = getEchoIntegerField<uint32_t>(L, table, "delayMs", config.portalDelayMs,
 		                                                      integerFieldsValid);
@@ -1840,7 +1840,7 @@ int luaGameConfigureEchoRaid(lua_State* L)
 				if (lua_istable(L, -1)) {
 					const int entry = lua_gettop(L);
 					config.catalystItems.push_back({
-					    getEchoIntegerField<uint16_t>(L, entry, "itemId", 0, integerFieldsValid),
+					    getEchoIntegerField<ItemId>(L, entry, "itemId", 0, integerFieldsValid),
 					    getEchoIntegerField<uint32_t>(L, entry, "weight", 0, integerFieldsValid),
 					});
 				} else {

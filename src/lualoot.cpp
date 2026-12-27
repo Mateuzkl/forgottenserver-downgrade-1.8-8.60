@@ -33,7 +33,7 @@ int luaLootSetId(lua_State* L)
 	Loot* loot = getUserdata<Loot>(L, 1);
 	if (loot) {
 		if (isInteger(L, 2)) {
-			loot->lootBlock.id = getInteger<uint16_t>(L, 2);
+			loot->lootBlock.id = getInteger<ItemId>(L, 2);
 		} else {
 			auto name = getString(L, 2);
 			auto ids = Item::items.nameToItems.equal_range(asLowerCaseString(name));

@@ -30,7 +30,7 @@ public:
 private:
 	std::shared_ptr<Container> corpse;
 	std::shared_ptr<Container> destinationCorpse; // when it goes into a corpse from elsewhere
-	std::vector<std::pair<uint16_t, uint32_t>> items;
+	std::vector<std::pair<ItemId, uint32_t>> items;
 };
 
 #endif // FS_LOOTCOLLECTION_H

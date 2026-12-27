@@ -11,7 +11,7 @@ const uint32_t MAX_LOOTCHANCE = 100000;
 
 struct LootBlock
 {
-	uint16_t id;
+	ItemId id;
 	uint32_t countmin;
 	uint32_t countmax;
 	uint32_t chance;
@@ -122,7 +122,7 @@ class MonsterType
 		RaceType_t race = RACE_BLOOD;
 
 		LightInfo light = {};
-		uint16_t lookcorpse = 0;
+		ItemId lookcorpse = 0;
 
 		uint64_t experience = 0;
 

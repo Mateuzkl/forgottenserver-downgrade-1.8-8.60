@@ -242,7 +242,7 @@ bool EchoRaidManager::validateConfig(const EchoRaidConfig& candidate, std::strin
 		return false;
 	}
 
-	auto validItem = [](uint16_t itemId) {
+	auto validItem = [](ItemId itemId) {
 		return itemId != 0 && Item::items[itemId].id == itemId &&
 		       Item::items[itemId].group != ITEM_GROUP_DEPRECATED;
 	};
@@ -285,7 +285,7 @@ bool EchoRaidManager::validateConfig(const EchoRaidConfig& candidate, std::strin
 		error = "Warden loot tables are empty";
 		return false;
 	}
-	for (uint16_t itemId : candidate.basicScrollItemIds) {
+	for (ItemId itemId : candidate.basicScrollItemIds) {
 		if (!validItem(itemId)) {
 			error = fmt::format("basic scroll item {} is missing from items.otb", itemId);
 			return false;
@@ -1059,13 +1059,13 @@ void EchoRaidManager::grantWardenRewards(Monster& monster,
 	retryPendingWardenRewards(static_cast<uint64_t>(OTSYS_TIME()));
 }
 
-uint16_t EchoRaidManager::selectBasicScroll() const
+ItemId EchoRaidManager::selectBasicScroll() const
 {
 	return config.basicScrollItemIds[static_cast<size_t>(
 	    uniform_random(0, static_cast<int32_t>(config.basicScrollItemIds.size() - 1)))];
 }
 
-uint16_t EchoRaidManager::selectCatalyst() const
+ItemId EchoRaidManager::selectCatalyst() const
 {
 	uint32_t totalWeight = 0;
 	for (const EchoRaidWeightedItem& entry : config.catalystItems) {
@@ -1086,8 +1086,8 @@ void EchoRaidManager::addWardenLoot(Monster& monster, Container& corpse)
 	if (!isEnabled() || !monster.isEchoWarden() || !monster.markEchoWardenLootGranted()) {
 		return;
 	}
-	const uint16_t scrollId = selectBasicScroll();
-	const uint16_t catalystId = selectCatalyst();
+	const ItemId scrollId = selectBasicScroll();
+	const ItemId catalystId = selectCatalyst();
 	auto scroll = Item::CreateItem(scrollId, 1);
 	auto catalyst = Item::CreateItem(catalystId, 1);
 	if (!scroll || !catalyst || !corpse.addItem(scroll) || !corpse.addItem(catalyst)) {

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "itemid.h"
+
 class Player;
 class Item;
 
@@ -19,7 +21,7 @@ struct MarketOfferRecord
 	uint32_t id = 0;
 	uint32_t playerId = 0;
 	uint8_t sale = 0;
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	uint32_t amount = 0;
 	uint32_t created = 0;
 	bool anonymous = false;
@@ -44,7 +46,7 @@ struct MarketDeliveryStatus
 {
 	uint64_t id = 0;
 	uint32_t depotId = 0;
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 	uint32_t amount = 0;
 	uint64_t bankCredit = 0;
 	bool applied = false;
@@ -80,25 +82,25 @@ public:
 	// A reservation lives only across one synchronous Lua Market handler.
 	[[nodiscard]] static bool reserveMoney(Player* player, uint64_t amount);
 	[[nodiscard]] static bool finishMoney(Player* player, bool restore);
-	[[nodiscard]] static bool validateDelivery(uint16_t itemId, uint32_t amount, const std::string& attributes);
+	[[nodiscard]] static bool validateDelivery(ItemId itemId, uint32_t amount, const std::string& attributes);
 	[[nodiscard]] static bool isExpired(uint32_t created, uint32_t duration, uint64_t now);
 	// Shared validation for enqueue and materialization, before touching the player.
-	[[nodiscard]] static bool buildDeliveryItems(uint16_t itemId, uint32_t amount,
+	[[nodiscard]] static bool buildDeliveryItems(ItemId itemId, uint32_t amount,
 	    const std::string& attributes, std::vector<std::shared_ptr<Item>>& items);
 
 	[[nodiscard]] static uint8_t normalizeTier(uint32_t tier);
 	[[nodiscard]] static uint32_t getOfferCount(uint32_t playerId);
 	[[nodiscard]] static std::optional<MarketOfferRecord> getOffer(uint32_t offerId);
 	[[nodiscard]] static std::vector<MarketOfferRecord> getOwnOffers(uint32_t playerId, uint32_t limit);
-	[[nodiscard]] static std::vector<MarketOfferRecord> getItemOffers(uint16_t itemId, uint8_t sale, uint32_t limit);
+	[[nodiscard]] static std::vector<MarketOfferRecord> getItemOffers(ItemId itemId, uint8_t sale, uint32_t limit);
 	[[nodiscard]] static std::vector<MarketOfferRecord> getExpiredOffers(uint32_t createdBefore, uint32_t limit);
 	[[nodiscard]] static std::vector<MarketOfferRecord> getHistory(uint32_t playerId, uint32_t limit);
-	[[nodiscard]] static std::vector<MarketStatisticRecord> getStatistics(uint16_t itemId, uint8_t sale,
+	[[nodiscard]] static std::vector<MarketStatisticRecord> getStatistics(ItemId itemId, uint8_t sale,
 	                                                                    uint32_t firstDay, uint32_t limit);
 
 	[[nodiscard]] static bool refreshStatistics(uint32_t firstDay, uint8_t acceptedState);
 	// Average price of the sales in the statistics, from memory. 0 when the item was not sold.
-	[[nodiscard]] static uint64_t getAveragePrice(uint16_t itemId);
+	[[nodiscard]] static uint64_t getAveragePrice(ItemId itemId);
 
 private:
 	static void loadAveragePrices();
@@ -106,7 +108,7 @@ private:
 	[[nodiscard]] static bool createOffer(const MarketOfferRecord& offer);
 	[[nodiscard]] static bool claimOffer(uint32_t offerId, uint32_t expectedAmount, uint32_t acceptedAmount,
 	                                     uint32_t ownerId = 0);
-	[[nodiscard]] static bool addHistory(uint32_t playerId, uint8_t sale, uint16_t itemId, uint32_t amount,
+	[[nodiscard]] static bool addHistory(uint32_t playerId, uint8_t sale, ItemId itemId, uint32_t amount,
 	                                     uint32_t price, uint8_t tier, uint32_t expiresAt, uint32_t inserted,
 	                                     uint8_t state);
 	[[nodiscard]] static std::vector<MarketOfferRecord> fetchOffers(const std::string& query, uint32_t limit);

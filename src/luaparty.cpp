@@ -215,8 +215,8 @@ int luaPartySetAnalyzerLeaderPrice(lua_State* L)
 	int validPrice = 0;
 	const int64_t itemId = lua_tointegerx(L, 2, &validItemId);
 	const int64_t price = lua_tointegerx(L, 3, &validPrice);
-	pushBoolean(L, party && validItemId && validPrice && itemId > 0 && itemId <= std::numeric_limits<uint16_t>::max() && price >= 0 &&
-	                   party->setAnalyzerLeaderPrice(static_cast<uint16_t>(itemId), static_cast<uint64_t>(price)));
+	pushBoolean(L, party && validItemId && validPrice && itemId > 0 && itemId <= std::numeric_limits<ItemId>::max() && price >= 0 &&
+	                   party->setAnalyzerLeaderPrice(static_cast<ItemId>(itemId), static_cast<uint64_t>(price)));
 	return 1;
 }
 

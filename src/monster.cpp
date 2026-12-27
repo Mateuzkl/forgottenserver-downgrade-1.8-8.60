@@ -116,7 +116,7 @@ double boss_difficulty::lootMultiplier(uint16_t difficulty)
 namespace {
 constexpr uint32_t BOSS_DIFFICULTY_BAD_LUCK_INCREMENT = 20; // per-mille (2%)
 
-bool isMoonsilverItem(uint16_t itemId)
+bool isMoonsilverItem(ItemId itemId)
 {
 	std::string name = Item::items[itemId].name;
 	std::ranges::transform(name, name.begin(), [](unsigned char character) {
@@ -3165,7 +3165,7 @@ void Monster::death(Creature*)
 			rewardContainer->setIntAttr(ITEM_ATTRIBUTE_REWARDID, getMonster()->getID());
 			bool hasLoot = false;
 			
-			std::unordered_map<uint16_t, uint32_t> stackableCounts;
+			std::unordered_map<ItemId, uint32_t> stackableCounts;
 			std::vector<std::shared_ptr<Item>> pendingItems;
 
 			for (const auto& lootBlock : creatureLoot) {

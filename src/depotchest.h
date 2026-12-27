@@ -9,7 +9,7 @@
 class DepotChest final : public Container
 {
 public:
-	explicit DepotChest(uint16_t type);
+	explicit DepotChest(ItemId type);
 
 	// serialization
 	void setMaxDepotItems(uint32_t maxitems) { maxDepotItems = maxitems; }
@@ -46,7 +46,7 @@ private:
 class DepotBox final : public Container
 {
 public:
-	explicit DepotBox(uint16_t type);
+	explicit DepotBox(ItemId type);
 };
 
 #endif

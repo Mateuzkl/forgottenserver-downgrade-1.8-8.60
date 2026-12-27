@@ -11,7 +11,7 @@ using RewardChest_ptr = std::shared_ptr<RewardChest>;
 class RewardChest final : public Container
 {
 public:
-	explicit RewardChest(uint16_t type, bool paginated = true);
+	explicit RewardChest(ItemId type, bool paginated = true);
 
 	RewardChest* getRewardChest() override {
 		return this;

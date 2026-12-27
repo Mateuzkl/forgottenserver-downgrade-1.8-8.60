@@ -646,7 +646,7 @@ std::string StoreService::deliverHouseItem(Player& player, const StoreOffer& off
 		return "Your store inbox is not available.";
 	}
 
-	std::vector<uint16_t> deliveryIds = offer.items;
+	std::vector<ItemId> deliveryIds = offer.items;
 	if (deliveryIds.empty() && offer.itemId > 0) {
 		deliveryIds.push_back(offer.itemId);
 	}
@@ -656,7 +656,7 @@ std::string StoreService::deliverHouseItem(Player& player, const StoreOffer& off
 
 	// Create all decoration kit items.
 	std::vector<std::shared_ptr<Item>> createdItems;
-	for (uint16_t itemId : deliveryIds) {
+	for (ItemId itemId : deliveryIds) {
 		const ItemType& it = Item::items[itemId];
 		if (it.id == 0) {
 			return "Invalid house item.";

@@ -355,7 +355,7 @@ int luaMonsterSpellSetOutfitItem(lua_State* L)
 	MonsterSpell* spell = getUserdata<MonsterSpell>(L, 1);
 	if (spell) {
 		spell->outfit = {};
-		spell->outfit.lookTypeEx = getInteger<uint16_t>(L, 2);
+		spell->outfit.lookTypeEx = getInteger<ItemId>(L, 2);
 		pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);

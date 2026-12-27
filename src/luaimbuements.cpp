@@ -448,7 +448,7 @@ int LuaScriptInterface::luaGameGetImbuementByScroll(lua_State* L)
 		return 1;
 	}
 
-	uint16_t scrollId = getNumber<uint16_t>(L, 1);
+	ItemId scrollId = getNumber<ItemId>(L, 1);
 	const ImbuementDefinition* def = Imbuements::getInstance().getDefinitionByScrollId(scrollId);
 	if (!def) {
 		lua_pushnil(L);

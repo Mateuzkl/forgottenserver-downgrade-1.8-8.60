@@ -31,7 +31,7 @@ extern Vocations g_vocations;
 extern LuaEnvironment g_luaEnvironment;
 
 namespace {
-uint64_t getRegistryDefaultLootUnitValue(uint16_t itemId)
+uint64_t getRegistryDefaultLootUnitValue(ItemId itemId)
 {
 	lua_State* L = g_luaEnvironment.getLuaState();
 	if (!L) {
@@ -186,7 +186,7 @@ namespace {
 	}
 } // namespace
 
-std::shared_ptr<Item> Item::CreateItem(const uint16_t type, uint16_t count /*= 0*/)
+std::shared_ptr<Item> Item::CreateItem(const ItemId type, uint16_t count /*= 0*/)
 {
 	const ItemType& it = Item::items[type];
 	if (it.group == ITEM_GROUP_DEPRECATED) {
@@ -245,7 +245,7 @@ std::shared_ptr<Item> Item::CreateItem(const uint16_t type, uint16_t count /*= 0
 	return assignUID(std::make_shared<Item>(type, count));
 }
 
-std::shared_ptr<Container> Item::CreateItemAsContainer(const uint16_t type, uint16_t size)
+std::shared_ptr<Container> Item::CreateItemAsContainer(const ItemId type, uint16_t size)
 {
 	const ItemType& it = Item::items[type];
 	if (it.id == 0 || it.group == ITEM_GROUP_DEPRECATED || it.stackable || it.useable || it.moveable || it.pickupable ||
@@ -262,8 +262,8 @@ std::shared_ptr<Container> Item::CreateItemAsContainer(const uint16_t type, uint
 
 std::shared_ptr<Item> Item::CreateItem(PropStream& propStream)
 {
-	uint16_t id;
-	if (!propStream.read<uint16_t>(id)) {
+	ItemId id;
+	if (!readItemId(propStream, id)) {
 		return nullptr;
 	}
 
@@ -304,7 +304,7 @@ std::shared_ptr<Item> Item::CreateItem(PropStream& propStream)
 }
 
 
-Item::Item(const uint16_t type, uint16_t count /*= 0*/) : id(type)
+Item::Item(const ItemId type, uint16_t count /*= 0*/) : id(type)
 {
 	getItemRegistry().insert(this);
 	const ItemType& it = items[id];
@@ -500,7 +500,7 @@ void Item::onRemoved()
 	}
 }
 
-void Item::setID(uint16_t newid)
+void Item::setID(ItemId newid)
 {
 	const ItemType& prevIt = Item::items[id];
 	id = newid;
@@ -853,8 +853,8 @@ Attr_ReadValue Item::readAttr(AttrTypes_t attr, PropStream& propStream)
 		}
 
 		case ATTR_WRAPID: {
-			uint16_t wrapId;
-			if (!propStream.read<uint16_t>(wrapId)) {
+			ItemId wrapId;
+			if (!readItemId(propStream, wrapId)) {
 				return ATTR_READ_ERROR;
 			}
 
@@ -1196,7 +1196,7 @@ void Item::serializeAttr(PropWriteStream& propWriteStream) const
 
 	if (hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
 		propWriteStream.write<uint8_t>(ATTR_WRAPID);
-		propWriteStream.write<uint16_t>(static_cast<uint16_t>(getIntAttr(ITEM_ATTRIBUTE_WRAPID)));
+		writeItemId(propWriteStream, static_cast<ItemId>(getIntAttr(ITEM_ATTRIBUTE_WRAPID)));
 	}
 
 	if (hasAttribute(ITEM_ATTRIBUTE_STOREITEM)) {

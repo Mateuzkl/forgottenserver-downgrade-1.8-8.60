@@ -62,9 +62,9 @@ bool isInsideRewardContainer(const Cylinder* cylinder)
 	return false;
 }
 
-Container::Container(uint16_t type) : Container(type, items[type].maxItems) {}
+Container::Container(ItemId type) : Container(type, items[type].maxItems) {}
 
-Container::Container(uint16_t type, uint16_t size) : Item(type), maxSize(size)
+Container::Container(ItemId type, uint16_t size) : Item(type), maxSize(size)
 {
 	if (getID() == ITEM_GOLD_POUCH || getID() == ITEM_BROWSEFIELD) {
 		pagination = true;
@@ -250,7 +250,7 @@ uint32_t Container::getWeight() const { return Item::getWeight() + totalWeight; 
 
 void Container::trackLoot()
 {
-	auto loot = std::make_unique<std::unordered_map<uint16_t, TrackedLoot>>();
+	auto loot = std::make_unique<std::unordered_map<ItemId, TrackedLoot>>();
 	for (ContainerIterator it = iterator(); it.hasNext(); it.advance()) {
 		const auto item = *it;
 		// Rewards are private and are taken from the reward chest.
@@ -263,7 +263,7 @@ void Container::trackLoot()
 	}
 }
 
-void Container::addToTrackedLoot(uint16_t itemId, uint32_t count)
+void Container::addToTrackedLoot(ItemId itemId, uint32_t count)
 {
 	if (!trackedLoot) {
 		return;
@@ -275,7 +275,7 @@ void Container::addToTrackedLoot(uint16_t itemId, uint32_t count)
 	}
 }
 
-uint32_t Container::takeTrackedLoot(uint16_t itemId, uint32_t count)
+uint32_t Container::takeTrackedLoot(ItemId itemId, uint32_t count)
 {
 	if (!trackedLoot) {
 		return 0;
@@ -813,7 +813,7 @@ void Container::addItemBack(Item* item)
 	}
 }
 
-void Container::updateThing(Thing* thing, uint16_t itemId, uint32_t count)
+void Container::updateThing(Thing* thing, ItemId itemId, uint32_t count)
 {
 	int32_t index = getThingIndex(thing);
 	if (index == -1) {
@@ -958,7 +958,7 @@ size_t Container::getFirstIndex() const { return 0; }
 
 size_t Container::getLastIndex() const { return size(); }
 
-uint32_t Container::getItemTypeCount(uint16_t itemId, int32_t subType /* = -1*/, bool /*ignoreEquipped = false*/) const
+uint32_t Container::getItemTypeCount(ItemId itemId, int32_t subType /* = -1*/, bool /*ignoreEquipped = false*/) const
 {
 	uint32_t count = 0;
 	for (const auto& item : itemlist) {

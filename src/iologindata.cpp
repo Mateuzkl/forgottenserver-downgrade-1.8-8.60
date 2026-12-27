@@ -1846,7 +1846,7 @@ bool IOLoginData::savePlayerDailyRewardStorages(Player* player)
 }
 
 IOLoginData::LunarOrbConsumeResult IOLoginData::consumeLunarAscensionOrbForProficiency(
-    uint32_t playerGuid, uint16_t itemId, uint32_t experience, std::string_view perks, std::string_view modifiers)
+    uint32_t playerGuid, ItemId itemId, uint32_t experience, std::string_view perks, std::string_view modifiers)
 {
 	LunarOrbConsumeResult outcome;
 	if (playerGuid == 0 || itemId == 0) {
@@ -1950,15 +1950,15 @@ bool IOLoginData::loadAutoLootConfig(Player* player)
 			return false;
 		}
 
-		uint16_t itemId;
-		uint16_t backpackId;
+		ItemId itemId;
+		ItemId backpackId;
 		uint8_t enabled;
 		for (int i = 0; i < itemListSize; i++) {
-			if (!propStream.read<uint16_t>(itemId)) {
+			if (!readItemId(propStream, itemId)) {
 				return false;
 			}
 
-			if (!propStream.read<uint16_t>(backpackId)) {
+			if (!readItemId(propStream, backpackId)) {
 				return false;
 			}
 
@@ -2017,8 +2017,8 @@ bool IOLoginData::saveAutoLootConfig(Player* player)
 	PropWriteStream propWriteStream;
 	propWriteStream.write<uint16_t>(player->autolootConfig.itemList.size());
 	for (const auto& it : player->autolootConfig.itemList) {
-		propWriteStream.write<uint16_t>(it.first);
-		propWriteStream.write<uint16_t>(it.second.first);
+		writeItemId(propWriteStream, it.first);
+		writeItemId(propWriteStream, it.second.first);
 		propWriteStream.write<uint8_t>(it.second.second);
 	}
 	propWriteStream.writeString(player->autolootConfig.text);
@@ -2102,7 +2102,7 @@ void IOLoginData::loadItems(ItemMap& itemMap, DBResult_ptr result)
 	do {
 		uint32_t sid = result->getNumber<uint32_t>("sid");
 		uint32_t pid = result->getNumber<uint32_t>("pid");
-		uint16_t type = result->getNumber<uint16_t>("itemtype");
+		ItemId type = result->getNumber<ItemId>("itemtype");
 		uint16_t count = result->getNumber<uint16_t>("count");
 
 		auto attr = result->getString("attributes");

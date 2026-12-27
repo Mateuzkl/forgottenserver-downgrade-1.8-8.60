@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../itemid.h"
+
 inline constexpr uint32_t STORAGE_PERMANENT_PREY_SLOT = 780200;
 
 /// All offer types discovered from data/store/gamestore.xml.
@@ -108,10 +110,10 @@ struct StoreOffer
 	std::string icon;
 	uint32_t price = 0;
 
-	uint16_t displayId = 0; ///< eid in XML (lookType or display item for client)
-	uint16_t itemId = 0;    ///< itemid for delivery
+	ItemId displayId = 0; ///< eid in XML (lookType or display item for client)
+	ItemId itemId = 0;    ///< itemid for delivery
 
-	std::vector<uint16_t> items; ///< multi-item house offers
+	std::vector<ItemId> items; ///< multi-item house offers
 	uint16_t count = 1;
 
 	std::string description;

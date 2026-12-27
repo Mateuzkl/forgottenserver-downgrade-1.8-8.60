@@ -795,7 +795,7 @@ local function sendBestiaryMonster(player, raceId)
 	out:addByte(math.min(#entry.loot, 0xFF))
 	for i = 1, math.min(#entry.loot, 0xFF) do
 		local loot = entry.loot[i]
-		out:addU16(loot.itemId)
+		out:addRawItemId(loot.itemId)
 		out:addByte(CustomBestiary.getLootTier(loot.chance))
 		out:addByte(0)
 		out:addString(loot.name)

@@ -66,7 +66,7 @@ public:
 	void onCreatureDisappear(Creature* creature) const;
 	void onCreatureMove(Creature* creature, const Position& oldPos, const Position& newPos) const;
 	void onCreatureSay(Creature* creature, SpeakClasses, std::string_view text) const;
-	void onPlayerTrade(Player* player, int32_t callback, uint16_t itemId, uint8_t count, uint16_t amount,
+	void onPlayerTrade(Player* player, int32_t callback, ItemId itemId, uint8_t count, uint16_t amount,
 	                   bool ignore = false, bool inBackpacks = false) const;
 	void onPlayerCloseChannel(Player* player) const;
 	void onPlayerEndTrade(Player* player) const;
@@ -136,7 +136,7 @@ public:
 	Skulls_t skull = SKULL_NONE;
 	GuildEmblems_t emblem = GUILDEMBLEM_NONE;
 
-	uint16_t moneyType = 0;
+	ItemId moneyType = 0;
 
 	std::map<std::string, std::string> parameters;
 
@@ -200,7 +200,7 @@ public:
 
 	CreatureType_t getType() const override { return CREATURETYPE_NPC; }
 
-	uint16_t getMoneyType() const { return moneyType; }
+	ItemId getMoneyType() const { return moneyType; }
 
 	void doSay(std::string_view text);
 	void doSayToPlayer(Player* player, std::string_view text);
@@ -219,7 +219,7 @@ public:
 	}
 
 	void onPlayerCloseChannel(Player* player);
-	void onPlayerTrade(Player* player, int32_t callback, uint16_t itemId, uint8_t count, uint16_t amount,
+	void onPlayerTrade(Player* player, int32_t callback, ItemId itemId, uint8_t count, uint16_t amount,
 	                   bool ignore = false, bool inBackpacks = false);
 	void onPlayerEndTrade(Player* player, int32_t buyCallback, int32_t sellCallback);
 
@@ -296,7 +296,7 @@ private:
 	bool isIdle;
 	bool pushable;
 
-	uint16_t moneyType;
+	ItemId moneyType;
 
 	friend class NpcType;
 	friend class NpcScriptInterface;

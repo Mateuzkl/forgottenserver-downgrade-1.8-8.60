@@ -554,7 +554,7 @@ end
 
 local function isMarketableItem(itemId)
 	itemId = tonumber(itemId) or 0
-	if itemId <= 0 or itemId > 0xFFFF or marketCatalogBlockedItems[itemId] then
+	if itemId <= 0 or itemId > 0xFFFFFFFF or marketCatalogBlockedItems[itemId] then
 		return false
 	end
 
@@ -1299,7 +1299,7 @@ end
 local function writeOffer(out, offer)
 	out:addU32(offer.id)
 	out:addU32(offer.created)
-	out:addU16(offer.itemId)
+	out:addRawItemId(offer.itemId)
 	out:addByte(math.max(0, math.min(10, tonumber(offer.tier) or 0)))
 	out:addU16(clamp(offer.amount, 0, 0xFFFF))
 	out:addU32(clamp(offer.price, 0, MARKET_MAX_PRICE))
@@ -1725,7 +1725,7 @@ local function sendMarketBrowse(player, browseId)
 	local out = NetworkMessage(player)
 	out:addByte(OPCODE_MARKET_SEND)
 	out:addByte(RESP_BROWSE)
-	out:addU16(browseId)
+	out:addRawItemId(browseId)
 	out:addU16(#buyOffers)
 	for _, offer in ipairs(buyOffers) do
 		writeOffer(out, offer)
@@ -1780,7 +1780,7 @@ local function sendMarketEnter(player, depotMap)
 
 		for i = offset, chunkEnd do
 			local entry = enterEntries[i]
-			out:addU16(entry.id)
+			out:addRawItemId(entry.id)
 			out:addByte(entry.category)
 			out:addString(entry.name)
 			out:addU16(math.min(entry.amount or 0, 0xFFFF))
@@ -1814,7 +1814,7 @@ sendMarketDetail = function(player, itemId)
 	local out = NetworkMessage(player)
 	out:addByte(OPCODE_MARKET_SEND)
 	out:addByte(RESP_DETAIL)
-	out:addU16(itemId)
+	out:addRawItemId(itemId)
 	out:addByte(math.min(#descriptions, 0xFF))
 	for i = 1, math.min(#descriptions, 0xFF) do
 		out:addByte(descriptions[i].type)
@@ -1917,7 +1917,7 @@ function browseHandler.onReceive(player, msg)
 	end
 
 	expireOffers()
-	sendMarketBrowse(player, msg:getU16())
+	sendMarketBrowse(player, msg:getItemId())
 end
 browseHandler:register()
 
@@ -1951,7 +1951,7 @@ function createHandler.onReceive(player, msg)
 	expireOffers()
 
 	local actionType = msg:getByte()
-	local itemId = msg:getU16()
+	local itemId = msg:getItemId()
 	local amount = msg:getU16()
 	local price = msg:getU32()
 	local anonymous = msg:getByte() ~= 0

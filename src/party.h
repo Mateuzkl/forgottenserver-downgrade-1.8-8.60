@@ -79,13 +79,13 @@ public:
 	// Seconds since the epoch, when the party was created or its analyzer last reset.
 	uint32_t getAnalyzerStartTime() const { return analyzerStartTime; }
 
-	void addCollectedLoot(uint32_t playerId, uint16_t itemId, uint32_t count);
+	void addCollectedLoot(uint32_t playerId, ItemId itemId, uint32_t count);
 	AnalyzerPrices getAnalyzerPriceType() const { return analyzerPriceType; }
 	void setAnalyzerPriceType(AnalyzerPrices type) { analyzerPriceType = type; }
 	// Only for this report. Forgotten when the leader changes. A price of 0 removes it.
-	bool setAnalyzerLeaderPrice(uint16_t itemId, uint64_t price);
+	bool setAnalyzerLeaderPrice(ItemId itemId, uint64_t price);
 	void clearAnalyzerLeaderPrices() { analyzerLeaderPrices.clear(); }
-	uint64_t getAnalyzerPrice(uint16_t itemId) const;
+	uint64_t getAnalyzerPrice(ItemId itemId) const;
 
 private:
 	bool canEnableSharedExperience();
@@ -97,8 +97,8 @@ private:
 	AnalyzerPrices analyzerPriceType = AnalyzerPrices::Market;
 	std::unordered_map<uint32_t, AnalyzerMemberStats> analyzerStats;
 	// Collected items by member and item id. Their value is worked out when asked, with the prices of that moment.
-	std::unordered_map<uint32_t, std::unordered_map<uint16_t, uint64_t>> collectedLoot;
-	std::unordered_map<uint16_t, uint64_t> analyzerLeaderPrices;
+	std::unordered_map<uint32_t, std::unordered_map<ItemId, uint64_t>> collectedLoot;
+	std::unordered_map<ItemId, uint64_t> analyzerLeaderPrices;
 
 	PlayerVector memberList;
 	PlayerVector inviteList;

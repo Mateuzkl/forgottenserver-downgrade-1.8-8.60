@@ -323,8 +323,8 @@ function TaskBoardProtocol.sendWeeklyTaskData(player, data)
 	local deliveryTasks = data.deliveryTasks or {}
 	out:addByte(clamp(#deliveryTasks, 0, 0xFF))
 	for _, dt in ipairs(deliveryTasks) do
-		out:addU16(clamp(dt.itemId or 0, 0, 0xFFFF))
-		out:addU16(clamp(dt.clientId or getClientItemId(dt.itemId), 0, 0xFFFF))
+		out:addRawItemId(clamp(dt.itemId or 0, 0, 0xFFFFFFFF))
+		out:addRawItemId(clamp(dt.clientId or getClientItemId(dt.itemId), 0, 0xFFFFFFFF))
 		out:addByte(clamp(dt.amount or 0, 0, 0xFF))
 		out:addByte(clamp(dt.required or 0, 0, 0xFF))
 		out:addU32(clamp(dt.available or 0, 0, 0xFFFFFFFF))
@@ -380,14 +380,14 @@ function TaskBoardProtocol.sendHuntingTaskShopData(player, offers, taskHuntingPo
 
 		-- type-specific fields
 		if offer.type == 0 then -- item
-			out:addU16(clamp(offer.clientId or getClientItemId(offer.itemId), 0, 0xFFFF))
+			out:addRawItemId(clamp(offer.clientId or getClientItemId(offer.itemId), 0, 0xFFFFFFFF))
 		elseif offer.type == 1 then -- mount
 			out:addU16(clamp(offer.mountClientId or offer.mountId or 0, 0, 0xFFFF))
 		elseif offer.type == 2 then -- outfit
 			out:addU16(clamp(offer.outfitId or 0, 0, 0xFFFF))
 			out:addU16(clamp(offer.addons or 0, 0, 0xFFFF))
 		elseif offer.type == 3 then -- item double
-			out:addU16(clamp(offer.clientId or getClientItemId(offer.itemId), 0, 0xFFFF))
+			out:addRawItemId(clamp(offer.clientId or getClientItemId(offer.itemId), 0, 0xFFFFFFFF))
 		elseif offer.type == 5 then -- weekly expansion
 			out:addByte(0) -- placeholder
 		end

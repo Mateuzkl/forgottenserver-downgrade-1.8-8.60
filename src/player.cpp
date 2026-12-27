@@ -541,7 +541,7 @@ bool Player::canMoveOwnItems(const Item* item) const
 		return true;
 	}
 
-	uint16_t itemId = item->getID();
+	ItemId itemId = item->getID();
 	const auto& exceptions = ConfigManager::getTokenProtectionExceptions();
 	
 	if (std::find(exceptions.begin(), exceptions.end(), itemId) != exceptions.end()) {
@@ -756,7 +756,7 @@ void Player::clearProficiencySpellAugments()
 	proficiencySpellAugments.clear();
 }
 
-void Player::addProficiencySpellAugment(uint16_t weaponId, uint16_t spellId, Augment_t augmentType, double value)
+void Player::addProficiencySpellAugment(ItemId weaponId, uint16_t spellId, Augment_t augmentType, double value)
 {
 	if (!ConfigManager::getBoolean(ConfigManager::AUGMENT_SYSTEM_ENABLED) || weaponId == 0 || spellId == 0 ||
 	    !std::isfinite(value)) {
@@ -774,11 +774,11 @@ ProficiencySpellAugmentBonus Player::getProficiencySpellAugmentBonus(uint16_t sp
 		return {};
 	}
 
-	uint16_t weaponId = weapon->getID();
+	ItemId weaponId = weapon->getID();
 	auto weaponIt = proficiencySpellAugments.find(weaponId);
 	if (weaponIt == proficiencySpellAugments.end()) {
 		// Lua groups catalog aliases by client id before caching the canonical server id.
-		const uint16_t clientId = Item::items[weaponId].id;
+		const ItemId clientId = Item::items[weaponId].id;
 		for (auto it = proficiencySpellAugments.begin(); it != proficiencySpellAugments.end(); ++it) {
 			if (Item::items[it->first].id == clientId) {
 				weaponIt = it;
@@ -1129,7 +1129,7 @@ void Player::updateImpactTracker(uint8_t analyzerType, uint32_t amount, CombatTy
 	}
 }
 
-void Player::recordPartySupply(uint16_t itemId, uint32_t count) const
+void Player::recordPartySupply(ItemId itemId, uint32_t count) const
 {
 	if (Party* party = getParty()) {
 		const ItemType& type = Item::items[itemId];
@@ -2262,7 +2262,7 @@ bool Player::canOpenCorpse(uint32_t ownerId) const
 	return p && p->canOpenCorpse(ownerId);
 }
 
-uint16_t Player::getLookCorpse() const
+ItemId Player::getLookCorpse() const
 {
 	if (sex == PLAYERSEX_FEMALE) {
 		return ITEM_FEMALE_CORPSE;
@@ -5484,7 +5484,7 @@ void Player::addThing(int32_t index, Thing* thing)
 	scheduleAstraPlayerInventorySnapshot();
 }
 
-void Player::updateThing(Thing* thing, uint16_t itemId, uint32_t count)
+void Player::updateThing(Thing* thing, ItemId itemId, uint32_t count)
 {
 	int32_t index = getThingIndex(thing);
 	if (index == -1) {
@@ -5623,7 +5623,7 @@ size_t Player::getFirstIndex() const { return CONST_SLOT_FIRST; }
 
 size_t Player::getLastIndex() const { return CONST_SLOT_LAST + 1; }
 
-uint32_t Player::getItemTypeCount(uint16_t itemId, int32_t subType /*= -1*/, bool ignoreEquipped /*= false*/) const
+uint32_t Player::getItemTypeCount(ItemId itemId, int32_t subType /*= -1*/, bool ignoreEquipped /*= false*/) const
 {
 	uint32_t count = 0;
 	for (int32_t i = CONST_SLOT_FIRST; i <= CONST_SLOT_LAST; i++) {
@@ -5648,7 +5648,7 @@ uint32_t Player::getItemTypeCount(uint16_t itemId, int32_t subType /*= -1*/, boo
 	return count;
 }
 
-bool Player::removeItemOfType(uint16_t itemId, uint32_t amount, int32_t subType, bool ignoreEquipped /* = false*/) const
+bool Player::removeItemOfType(ItemId itemId, uint32_t amount, int32_t subType, bool ignoreEquipped /* = false*/) const
 {
 	if (amount == 0) {
 		return true;
@@ -5879,7 +5879,7 @@ void Player::postRemoveNotification(Thing* thing, const Cylinder* newParent, int
 
 bool Player::updateSaleShopList(const Item* item)
 {
-	uint16_t itemId = item->getID();
+	ItemId itemId = item->getID();
 	bool isCurrency = false;
 	for (const auto& it : Item::items.currencyItems) {
 		if (it.second == itemId) {
@@ -7973,7 +7973,7 @@ void Player::parseAutoLootWindow(const std::string& text)
 		return;
 	}
 
-	std::set<uint16_t> oldItems;
+	std::set<ItemId> oldItems;
 	for (const auto& pair : autolootConfig.itemList) {
 		oldItems.insert(pair.first);
 	}
@@ -7981,11 +7981,11 @@ void Player::parseAutoLootWindow(const std::string& text)
 	size_t maxItems = isPremium() ? ConfigManager::getInteger(ConfigManager::AUTOLOOT_MAXITEMS_PREMIUM) : ConfigManager::getInteger(ConfigManager::AUTOLOOT_MAXITEMS_FREE);
 	std::string blockConfig = std::string(ConfigManager::getString(ConfigManager::AUTOLOOT_BLOCKIDS));
 	std::vector<std::string_view> blockIdStrings = explodeString(blockConfig, ";");
-	std::set<uint16_t> blockedIds;
+	std::set<ItemId> blockedIds;
 	for (const auto& str : blockIdStrings) {
 		if (str.empty()) continue;
 		try {
-			blockedIds.insert(static_cast<uint16_t>(std::stoi(std::string(str))));
+			blockedIds.insert(static_cast<ItemId>(std::stoul(std::string(str))));
 		} catch (...) {
 			continue;
 		}
@@ -7996,7 +7996,7 @@ void Player::parseAutoLootWindow(const std::string& text)
 	std::istringstream stream(text);
 	std::string line;
 	StringVector vec;
-	std::pair<std::map<uint16_t, std::pair<uint16_t, bool>>::iterator, bool> ret;
+	std::pair<std::map<ItemId, std::pair<ItemId, bool>>::iterator, bool> ret;
 	std::ostringstream addedItems;
 	bool firstAddedItem = true;
 	bool limitReached = false;
@@ -8028,7 +8028,7 @@ void Player::parseAutoLootWindow(const std::string& text)
 		}
 
 		std::string itemName(parts[0]);
-		uint16_t itemId = Item::items.getItemIdByName(itemName);
+		ItemId itemId = Item::items.getItemIdByName(itemName);
 		if (itemId == 0) {
 			continue;
 		}
@@ -8037,7 +8037,7 @@ void Player::parseAutoLootWindow(const std::string& text)
 			continue; 
 		}
 
-		uint16_t backpackId = 0;
+		ItemId backpackId = 0;
 		if (parts.size() > 1) {
 			std::string backpackName(parts[1]);
 			trimString(backpackName);
@@ -8059,7 +8059,7 @@ void Player::parseAutoLootWindow(const std::string& text)
 	
 	std::ostringstream removedItems;
 	bool firstRemovedItem = true;
-	for (uint16_t oldId : oldItems) {
+	for (ItemId oldId : oldItems) {
 		if (!autolootConfig.itemList.contains(oldId)) {
 			if (!firstRemovedItem) {
 				removedItems << ", ";
@@ -8086,7 +8086,7 @@ void Player::parseAutoLootWindow(const std::string& text)
 	}
 }
 
-Container* Player::findNonEmptyContainer(uint16_t itemId)
+Container* Player::findNonEmptyContainer(ItemId itemId)
 {
 	Container* mainBackpack = inventory[CONST_SLOT_BACKPACK] ? inventory[CONST_SLOT_BACKPACK]->getContainer() : nullptr;
 	if (!mainBackpack) {
@@ -8246,7 +8246,7 @@ void Player::lootCorpse(Container* container)
 		return false;
 	};
 
-	auto moveAutolootItem = [&](Item* item, uint16_t backpackId = 0) {
+	auto moveAutolootItem = [&](Item* item, ItemId backpackId = 0) {
 		if (!isPendingLoot(item)) {
 			return false;
 		}
@@ -8335,7 +8335,7 @@ void Player::lootCorpse(Container* container)
 		if (!isPendingLoot(item)) {
 			continue;
 		}
-		const uint16_t itemId = item->getID();
+		const ItemId itemId = item->getID();
 		const int64_t rawWorth = item->getWorth();
 		const uint64_t value = rawWorth > 0 ? static_cast<uint64_t>(rawWorth) : 0;
 		const bool isMoneyItem = moneyIds.contains(itemId) && value > 0;
@@ -8366,7 +8366,7 @@ void Player::lootCorpse(Container* container)
 		std::vector<std::shared_ptr<Item>> moneyItemsToMove;
 		for (ContainerIterator it = container->iterator(); it.hasNext(); it.advance()) {
 			auto goldItem = *it;
-			const uint16_t itemId = goldItem->getID();
+			const ItemId itemId = goldItem->getID();
 			const int64_t rawWorth = goldItem->getWorth();
 			const uint64_t worth = rawWorth > 0 ? static_cast<uint64_t>(rawWorth) : 0;
 			if (moneyIds.contains(itemId) && worth > 0 && !queuedMoneyItems.contains(goldItem.get())) {
@@ -8441,7 +8441,7 @@ uint64_t getKVContainerUid(const ValueWrapper& value, const std::string& key)
 	return static_cast<uint64_t>(number);
 }
 
-Container* findHeldContainerByIdentity(Container* parent, uint16_t itemId, uint64_t itemUid)
+Container* findHeldContainerByIdentity(Container* parent, ItemId itemId, uint64_t itemUid)
 {
 	if (!parent) {
 		return nullptr;
@@ -8524,13 +8524,13 @@ bool Player::isQuickLootListedItem(const Item* item) const
 	       (item->getClientID() != 0 && quickLootListItemIds.contains(item->getClientID()));
 }
 
-void Player::setQuickLootBlackWhitelist(QuickLootFilter_t filter, const std::vector<uint16_t>& itemIds)
+void Player::setQuickLootBlackWhitelist(QuickLootFilter_t filter, const std::vector<ItemId>& itemIds)
 {
 	ensureQuickLootStateLoaded();
 	quickLootFilter = filter == QUICKLOOTFILTER_ACCEPTEDLOOT ? QUICKLOOTFILTER_ACCEPTEDLOOT : QUICKLOOTFILTER_SKIPPEDLOOT;
 	quickLootListItemIds.clear();
 	quickLootListItemIds.reserve(itemIds.size());
-	for (uint16_t itemId : itemIds) {
+	for (ItemId itemId : itemIds) {
 		if (itemId != 0) {
 			quickLootListItemIds.insert(itemId);
 		}
@@ -8733,7 +8733,7 @@ bool Player::flushQuickLootPersistence(bool sync) const
 	return true;
 }
 
-void Player::setManagedLootContainer(ObjectCategory_t category, uint16_t containerId, uint64_t containerUid, bool isLootContainer)
+void Player::setManagedLootContainer(ObjectCategory_t category, ItemId containerId, uint64_t containerUid, bool isLootContainer)
 {
 	ensureQuickLootStateLoaded();
 	if (!isValidQuickLootCategory(category) || containerId == 0) {
@@ -8773,7 +8773,7 @@ void Player::clearManagedLootContainer(ObjectCategory_t category, bool isLootCon
 	saveQuickLootState();
 }
 
-uint16_t Player::getManagedLootContainerId(ObjectCategory_t category, bool isLootContainer) const
+ItemId Player::getManagedLootContainerId(ObjectCategory_t category, bool isLootContainer) const
 {
 	auto self = const_cast<Player*>(this);
 	self->ensureQuickLootStateLoaded();
@@ -8782,7 +8782,7 @@ uint16_t Player::getManagedLootContainerId(ObjectCategory_t category, bool isLoo
 	}
 
 	const auto it = managedLootContainers.find(category);
-	uint16_t containerId = 0;
+	ItemId containerId = 0;
 	if (it != managedLootContainers.end()) {
 		containerId = isLootContainer ? it->second.loot : it->second.obtain;
 	}
@@ -8803,7 +8803,7 @@ uint64_t Player::getManagedLootContainerUid(ObjectCategory_t category, bool isLo
 
 	const auto it = managedLootContainers.find(category);
 	uint64_t containerUid = 0;
-	uint16_t containerId = 0;
+	ItemId containerId = 0;
 	if (it != managedLootContainers.end()) {
 		containerId = isLootContainer ? it->second.loot : it->second.obtain;
 		containerUid = isLootContainer ? it->second.lootUid : it->second.obtainUid;
@@ -8817,7 +8817,7 @@ uint64_t Player::getManagedLootContainerUid(ObjectCategory_t category, bool isLo
 
 Container* Player::getManagedLootContainer(ObjectCategory_t category, bool isLootContainer) const
 {
-	const uint16_t containerId = getManagedLootContainerId(category, isLootContainer);
+	const ItemId containerId = getManagedLootContainerId(category, isLootContainer);
 	const uint64_t containerUid = getManagedLootContainerUid(category, isLootContainer);
 	if (containerId == 0) {
 		return nullptr;

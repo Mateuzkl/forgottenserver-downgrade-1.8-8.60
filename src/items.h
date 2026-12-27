@@ -397,7 +397,7 @@ public:
 	ItemTypes_t type = ITEM_TYPE_NONE;
 	// Quick Loot category metadata (loottype / primarytype); does not replace structural type.
 	ItemTypes_t lootType = ITEM_TYPE_NONE;
-	uint16_t id = 0;
+	ItemId id = 0;
 	bool stackable = false;
 
 	std::string name;
@@ -436,7 +436,7 @@ public:
 	int32_t armor = 0;
 	int32_t reduceSkillLoss = 0;
 	int32_t dropBonus = 0;
-	uint16_t rotateTo = 0;
+	ItemId rotateTo = 0;
 	int32_t runeMagLevel = 0;
 	int32_t runeLevel = 0;
 	uint64_t worth = 0;
@@ -445,23 +445,23 @@ public:
 
 	CombatType_t combatType = COMBAT_NONE;
 
-	uint16_t transformToOnUse[2] = {0, 0};
-	uint16_t transformToFree = 0;
-	uint16_t destroyTo = 0;
+	ItemId transformToOnUse[2] = {0, 0};
+	ItemId transformToFree = 0;
+	ItemId destroyTo = 0;
 	uint16_t maxTextLen = 0;
-	uint16_t writeOnceItemId = 0;
-	uint16_t transformEquipTo = 0;
-	uint16_t transformDeEquipTo = 0;
+	ItemId writeOnceItemId = 0;
+	ItemId transformEquipTo = 0;
+	ItemId transformDeEquipTo = 0;
 	uint16_t maxItems = 8;
 	uint16_t slotPosition = SLOTP_HAND;
 	uint16_t speed = 0;
 	uint16_t wareId = 0;
 
 	uint16_t imbuementSlot = 0;
-	uint16_t wrapableTo = 0;
+	ItemId wrapableTo = 0;
 	// Runtime metadata used to reconcile persisted static fixtures with their
 	// configured transform variants (for example, an open/closed door pair).
-	uint16_t persistentTransformFamily = 0;
+	ItemId persistentTransformFamily = 0;
 	std::unordered_map<std::string, uint8_t> imbuementAllowedTypes;
 	std::vector<std::shared_ptr<AugmentInfo>> augments;
 	int16_t mantra = 0;
@@ -524,10 +524,10 @@ private:
 class Items
 {
 public:
-	using NameMap = std::unordered_map<std::string, uint16_t>;
-	using InventoryVector = std::vector<uint16_t>;
+	using NameMap = std::unordered_map<std::string, ItemId>;
+	using InventoryVector = std::vector<ItemId>;
 
-	using CurrencyMap = std::map<uint64_t, uint16_t, std::greater<uint64_t>>;
+	using CurrencyMap = std::map<uint64_t, ItemId, std::greater<uint64_t>>;
 
 	Items();
 	~Items();
@@ -545,7 +545,7 @@ public:
 	const ItemType& getItemType(size_t id) const;
 	ItemType& getItemType(size_t id);
 
-	uint16_t getItemIdByName(const std::string& name);
+	ItemId getItemIdByName(const std::string& name);
 
 	uint32_t majorVersion = 0;
 	uint32_t minorVersion = 0;
@@ -554,13 +554,14 @@ public:
 	bool loadFromXml();
 	ItemTypes_t getLootType(const std::string& strValue) const;
 	void applyQuickLootTypeFromMetadata(ItemType& itemType);
-	void parseItemNode(const pugi::xml_node& itemNode, uint16_t id);
+	void parseItemNode(const pugi::xml_node& itemNode, ItemId id);
 	void parseScriptAttribute(ItemType& it, const pugi::xml_node& attributeNode, const pugi::xml_attribute& valueAttribute);
 
 	void buildInventoryList();
 	const InventoryVector& getInventory() const { return inventory; }
 
 	size_t size() const { return items.size(); }
+	[[nodiscard]] bool hasWideIds() const { return wideIds; }
 
 	static std::string getAugmentNameByType(Augment_t augmentType);
 	static bool isAugmentWithoutValueDescription(Augment_t augmentType);
@@ -570,6 +571,7 @@ public:
 
 private:
 	std::vector<ItemType> items;
+	bool wideIds = false;
 	InventoryVector inventory;
 };
 #endif

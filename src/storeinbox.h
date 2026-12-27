@@ -9,7 +9,7 @@
 class StoreInbox final : public Container
 {
 public:
-	explicit StoreInbox(uint16_t type);
+	explicit StoreInbox(ItemId type);
 
 	StoreInbox* getStoreInbox() override { return this; }
 	const StoreInbox* getStoreInbox() const override { return this; }

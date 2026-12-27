@@ -862,7 +862,7 @@ void Combat::combatTileEffects(const SpectatorVec& spectators, Creature* caster,
                                AreaCombatMetricsSample* metrics)
 {
 	if (params.itemId != 0) {
-		uint16_t itemId = params.itemId;
+		ItemId itemId = params.itemId;
 		switch (itemId) {
 			case ITEM_FIREFIELD_PERSISTENT_FULL:
 				itemId = ITEM_FIREFIELD_PVP_FULL;

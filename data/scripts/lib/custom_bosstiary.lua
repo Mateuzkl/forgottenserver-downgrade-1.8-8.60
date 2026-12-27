@@ -65,7 +65,7 @@ local function normalizeOutfit(outfit)
 
 	return {
 		type = clamp(outfit.lookType or outfit.type or 0, 0, 0xFFFF),
-		typeEx = clamp(outfit.lookTypeEx or outfit.typeEx or 0, 0, 0xFFFF),
+		typeEx = clamp(outfit.lookTypeEx or outfit.typeEx or 0, 0, 0xFFFFFFFF),
 		head = clamp(outfit.lookHead or outfit.head or 0, 0, 0xFF),
 		body = clamp(outfit.lookBody or outfit.body or 0, 0, 0xFF),
 		legs = clamp(outfit.lookLegs or outfit.legs or 0, 0, 0xFF),

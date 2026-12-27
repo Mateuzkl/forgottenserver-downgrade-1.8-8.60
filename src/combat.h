@@ -84,7 +84,7 @@ struct CombatParams
 	std::unique_ptr<ChainCallback> chainCallback;
 	std::unique_ptr<ChainPickerCallback> chainPickerCallback;
 
-	uint16_t itemId = 0;
+	ItemId itemId = 0;
 
 	ConditionType_t dispelType = CONDITION_NONE;
 	CombatType_t combatType = COMBAT_NONE;
@@ -211,7 +211,7 @@ private:
 class MagicField final : public Item
 {
 public:
-	explicit MagicField(uint16_t type) : Item(type), createTime(OTSYS_TIME()) {}
+	explicit MagicField(ItemId type) : Item(type), createTime(OTSYS_TIME()) {}
 
 	MagicField* getMagicField() override { return this; }
 	const MagicField* getMagicField() const override { return this; }

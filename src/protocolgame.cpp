@@ -135,7 +135,8 @@ constexpr uint8_t HELPER_OPCODE_SMART_FOLLOW = 212;
 constexpr uint32_t STORAGE_ASTRA_HELPER_CAVEBOT = 99997;
 constexpr uint32_t STORAGE_ASTRA_HELPER_SMART_FOLLOW = 99998;
 constexpr uint8_t ITEM_VALUES_OPCODE = 0xC6;
-constexpr size_t ITEM_VALUE_WIRE_SIZE = sizeof(uint16_t) + sizeof(uint32_t);
+// The largest form: escape, 32-bit id and value.
+constexpr size_t ITEM_VALUE_WIRE_SIZE = sizeof(uint16_t) + sizeof(uint32_t) + sizeof(uint32_t);
 constexpr size_t ITEM_VALUES_PACKET_HEADER_SIZE = sizeof(uint8_t) + sizeof(uint16_t);
 constexpr size_t MAX_ITEM_VALUES_PER_PACKET =
     (NetworkMessage::MAX_PROTOCOL_BODY_LENGTH - ITEM_VALUES_PACKET_HEADER_SIZE) / ITEM_VALUE_WIRE_SIZE;
@@ -178,7 +179,7 @@ void logPlayerSession(const Player& player, uint32_t ip, bool login)
 	}
 }
 
-using PlayerInventoryKey = std::pair<uint16_t, uint8_t>;
+using PlayerInventoryKey = std::pair<ItemId, uint8_t>;
 using PlayerInventoryCounts = std::map<PlayerInventoryKey, uint32_t>;
 
 uint32_t getPlayerInventoryItemAmount(const Item* item)
@@ -201,7 +202,7 @@ void addPlayerInventoryItem(PlayerInventoryCounts& counts, const Item* item)
 		return;
 	}
 
-	const uint16_t clientId = item->getClientID();
+	const ItemId clientId = item->getClientID();
 	if (clientId == 0) {
 		return;
 	}
@@ -601,7 +602,7 @@ void ProtocolGame::appendItem(NetworkMessage& msg, const Item* item) const
 	            shouldSendContainerTypes(), player.get());
 }
 
-void ProtocolGame::appendItem(NetworkMessage& msg, uint16_t itemId, uint8_t count) const
+void ProtocolGame::appendItem(NetworkMessage& msg, ItemId itemId, uint8_t count) const
 {
 	msg.addItem(itemId, count, shouldSendItemTierData(), shouldSendItemTierByte(), shouldSendQuickLootFlags(),
 	            canSendAstraItemState(), shouldSendAstraQuiverCountU16(), canSendAstraItemMetadata(),
@@ -1248,6 +1249,8 @@ void ProtocolGame::onRecvFirstMessage(NetworkMessage& msg)
 					    (capabilities & AstraClient::ExtendedSpellIds) != 0;
 					supportsAstraShopBuyAmountU16 =
 					    (capabilities & AstraClient::ShopBuyAmountU16) != 0;
+				} else if (marker == AstraClient::WIDE_ITEM_IDS_MARKER) {
+					supportsWideItemIds = isAstraClient;
 				} else if (marker == AstraClient::STORE_HIGHLIGHTS_MARKER) {
 					supportsGameStoreHighlights = isAstraClient;
 				} else if (marker == AstraClient::SINGLE_CREATURE_MARKS_MARKER) {
@@ -1296,6 +1299,12 @@ void ProtocolGame::onRecvFirstMessage(NetworkMessage& msg)
 			disconnectClient(FonticakClient::REQUIRED_MESSAGE);
 			return;
 		}
+	}
+
+	// A client without the wide format would lose its place in the packet at the first such item.
+	if (Item::items.hasWideIds() && !supportsWideItemIds) {
+		disconnectClient("This server has items that your client cannot show. Please update your client.");
+		return;
 	}
 
 	if (isAstraClient) {
@@ -2661,7 +2670,7 @@ void ProtocolGame::parseInspectionObject(NetworkMessage& msg)
 		return;
 	}
 
-	const uint16_t itemId = msg.get<uint16_t>();
+	const ItemId itemId = msg.getItemId();
 	const uint8_t itemCount = msg.getByte();
 	g_game.playerInspectItem(player->getID(), itemId, itemCount, inspectionType);
 }
@@ -2674,7 +2683,7 @@ void ProtocolGame::parseSetMonsterPodium(NetworkMessage& msg)
 
 	const uint32_t raceId = msg.get<uint32_t>();
 	const Position position = msg.getPosition();
-	const uint16_t itemId = msg.get<uint16_t>();
+	const ItemId itemId = msg.getItemId();
 	const uint8_t stackPos = msg.getByte();
 	const uint8_t direction = msg.getByte();
 	const bool podiumVisible = msg.getByte() != 0;
@@ -2692,7 +2701,7 @@ void ProtocolGame::parseUseItem(NetworkMessage& msg)
 	}
 
 	Position pos = msg.getPosition();
-	uint16_t spriteId = msg.get<uint16_t>();
+	ItemId spriteId = msg.getItemId();
 	uint8_t stackpos = msg.getByte();
 	uint8_t index = msg.getByte();
 	g_game.playerUseItem(player->getID(), pos, stackpos, index, spriteId);
@@ -2732,7 +2741,7 @@ void ProtocolGame::parseHotkeyEquip(NetworkMessage& msg)
 		return;
 	}
 
-	uint16_t itemId = msg.get<uint16_t>();
+	ItemId itemId = msg.getItemId();
 	if (itemId == 0 || itemId >= Item::items.size() || Item::items[itemId].id == 0) {
 		skipUnreadBytes(msg);
 		return;
@@ -2762,10 +2771,10 @@ void ProtocolGame::parseUseItemEx(NetworkMessage& msg)
 	}
 
 	Position fromPos = msg.getPosition();
-	uint16_t fromSpriteId = msg.get<uint16_t>();
+	ItemId fromSpriteId = msg.getItemId();
 	uint8_t fromStackPos = msg.getByte();
 	Position toPos = msg.getPosition();
-	uint16_t toSpriteId = msg.get<uint16_t>();
+	ItemId toSpriteId = msg.getItemId();
 	uint8_t toStackPos = msg.getByte();
 	g_game.playerUseItemEx(player->getID(), fromPos, fromStackPos, fromSpriteId, toPos, toStackPos, toSpriteId);
 }
@@ -2778,7 +2787,7 @@ void ProtocolGame::parseUseWithCreature(NetworkMessage& msg)
 	}
 
 	Position fromPos = msg.getPosition();
-	uint16_t spriteId = msg.get<uint16_t>();
+	ItemId spriteId = msg.getItemId();
 	uint8_t fromStackPos = msg.getByte();
 	uint32_t creatureId = msg.get<uint32_t>();
 	g_game.playerUseWithCreature(player->getID(), fromPos, fromStackPos, creatureId, spriteId);
@@ -2826,7 +2835,7 @@ void ProtocolGame::parseQuickLoot(NetworkMessage& msg)
 		return;
 	}
 
-	uint16_t itemId = msg.get<uint16_t>();
+	ItemId itemId = msg.getItemId();
 	uint8_t stackpos = msg.getByte();
 	const bool lootAllCorpses = variant == 1;
 	g_game.playerQuickLoot(player->getID(), pos, itemId, stackpos, lootAllCorpses);
@@ -2853,7 +2862,7 @@ void ProtocolGame::parseLootContainer(NetworkMessage& msg)
 
 			auto category = static_cast<ObjectCategory_t>(msg.getByte());
 			Position pos = msg.getPosition();
-			uint16_t itemId = msg.get<uint16_t>();
+			ItemId itemId = msg.getItemId();
 			uint8_t stackpos = msg.getByte();
 			const bool isLootContainer = action == 0;
 			g_game.playerSetManagedLootContainer(player->getID(), category, pos, itemId, stackpos, isLootContainer);
@@ -2920,11 +2929,11 @@ void ProtocolGame::parseQuickLootBlackWhitelist(NetworkMessage& msg)
 		return;
 	}
 
-	std::vector<uint16_t> listedItems;
+	std::vector<ItemId> listedItems;
 	listedItems.reserve(size);
 
 	for (uint16_t i = 0; i < size; ++i) {
-		listedItems.push_back(msg.get<uint16_t>());
+		listedItems.push_back(msg.getItemId());
 	}
 
 	g_game.playerQuickLootBlackWhitelist(player->getID(), filter, std::move(listedItems));
@@ -2938,7 +2947,7 @@ void ProtocolGame::parseThrow(NetworkMessage& msg)
 	}
 
 	Position fromPos = msg.getPosition();
-	uint16_t spriteId = msg.get<uint16_t>();
+	ItemId spriteId = msg.getItemId();
 	uint8_t fromStackpos = msg.getByte();
 	Position toPos = msg.getPosition();
 	uint8_t count = msg.getByte();
@@ -3105,14 +3114,14 @@ void ProtocolGame::parseHouseWindow(NetworkMessage& msg)
 
 void ProtocolGame::parseLookInShop(NetworkMessage& msg)
 {
-	uint16_t id = msg.get<uint16_t>();
+	ItemId id = msg.getItemId();
 	uint8_t count = msg.getByte();
 	g_game.playerLookInShop(player->getID(), id, count);
 }
 
 void ProtocolGame::parsePlayerPurchase(NetworkMessage& msg)
 {
-	uint16_t id = msg.get<uint16_t>();
+	ItemId id = msg.getItemId();
 	uint8_t count = msg.getByte();
 	const uint16_t amount = (isFonticakClient || supportsAstraShopBuyAmountU16)
 	                            ? msg.get<uint16_t>()
@@ -3124,7 +3133,7 @@ void ProtocolGame::parsePlayerPurchase(NetworkMessage& msg)
 
 void ProtocolGame::parsePlayerSale(NetworkMessage& msg)
 {
-	uint16_t id = msg.get<uint16_t>();
+	ItemId id = msg.getItemId();
 	uint8_t count = msg.getByte();
 	uint16_t amount = (isAstraClient || isFonticakClient) ? msg.get<uint16_t>() : msg.getByte();
 	bool ignoreEquipped = msg.getByte() != 0;
@@ -3139,7 +3148,7 @@ void ProtocolGame::parseRequestTrade(NetworkMessage& msg)
 	}
 
 	Position pos = msg.getPosition();
-	uint16_t spriteId = msg.get<uint16_t>();
+	ItemId spriteId = msg.getItemId();
 	uint8_t stackpos = msg.getByte();
 	uint32_t playerId = msg.get<uint32_t>();
 	g_game.playerRequestTrade(player->getID(), pos, stackpos, playerId, spriteId);
@@ -3167,7 +3176,7 @@ void ProtocolGame::parseRemoveVip(NetworkMessage& msg)
 void ProtocolGame::parseRotateItem(NetworkMessage& msg)
 {
 	Position pos = msg.getPosition();
-	uint16_t spriteId = msg.get<uint16_t>();
+	ItemId spriteId = msg.getItemId();
 	uint8_t stackpos = msg.getByte();
 	g_game.playerRotateItem(player->getID(), pos, stackpos, spriteId);
 }
@@ -3180,7 +3189,7 @@ void ProtocolGame::parseWrapableItem(NetworkMessage& msg)
 	}
 
 	Position pos = msg.getPosition();
-	uint16_t spriteId = msg.get<uint16_t>();
+	ItemId spriteId = msg.getItemId();
 	uint8_t stackpos = msg.getByte();
 	g_game.playerWrapableItem(player->getID(), pos, stackpos, spriteId);
 }
@@ -3404,7 +3413,7 @@ void ProtocolGame::sendKillTrackerUpdate(const std::shared_ptr<Container>& corps
 			}
 
 			const ItemType& itemType = Item::items[item->getID()];
-			msg.add<uint16_t>(item->getClientID());
+			msg.addItemId(item->getClientID());
 
 			if (auto childContainer = std::dynamic_pointer_cast<Container>(item)) {
 				self(self, childContainer, static_cast<uint8_t>(depth + 1));
@@ -3450,7 +3459,7 @@ void ProtocolGame::rebuildItemValuesCache()
 {
 	std::lock_guard<std::mutex> lock(itemValuesCacheMutex);
 
-	std::vector<std::pair<uint16_t, uint32_t>> entries;
+	std::vector<std::pair<ItemId, uint32_t>> entries;
 	entries.reserve(Item::items.size());
 	for (size_t id = 0, size = Item::items.size(); id < size; ++id) {
 		const ItemType& itemType = Item::items.getItemType(id);
@@ -3471,7 +3480,7 @@ void ProtocolGame::rebuildItemValuesCache()
 		msg.addByte(ITEM_VALUES_OPCODE);
 		msg.add<uint16_t>(static_cast<uint16_t>(chunkSize));
 		for (size_t index = offset; index < offset + chunkSize; ++index) {
-			msg.add<uint16_t>(entries[index].first);
+			msg.addRawItemId(entries[index].first);
 			msg.add<uint32_t>(entries[index].second);
 		}
 	}
@@ -4055,7 +4064,7 @@ void ProtocolGame::sendLootContainers()
 		}
 
 		msg.addByte(static_cast<uint8_t>(category));
-		msg.add<uint16_t>(managedContainer.loot);
+		msg.addRawItemId(managedContainer.loot);
 	}
 
 	// OTC-Fonticak (< 13.32) reads obtain as a second list when extra bytes are present; Astra uses the same layout.
@@ -4067,7 +4076,7 @@ void ProtocolGame::sendLootContainers()
 			}
 
 			msg.addByte(static_cast<uint8_t>(category));
-			msg.add<uint16_t>(managedContainer.obtain);
+			msg.addRawItemId(managedContainer.obtain);
 		}
 	}
 	writeToOutputBuffer(msg);
@@ -4155,7 +4164,7 @@ void ProtocolGame::sendSaleItemList(const std::list<ShopInfo>& shop)
 	msg.addByte(0x7B);
 
 	auto shopOwnerPtr = player->shopOwner.lock();
-	uint16_t moneyType = shopOwnerPtr ? shopOwnerPtr->getMoneyType() : 0;
+	ItemId moneyType = shopOwnerPtr ? shopOwnerPtr->getMoneyType() : 0;
 	uint64_t money = 0;
 
 	if (moneyType == 0) {
@@ -4173,7 +4182,7 @@ void ProtocolGame::sendSaleItemList(const std::list<ShopInfo>& shop)
 		msg.add<uint32_t>(money);
 	}
 
-	std::unordered_map<uint16_t, uint32_t> saleMap;
+	std::unordered_map<ItemId, uint32_t> saleMap;
 
 	if (shop.size() <= 5) {
 		// For very small shops it's not worth it to create the complete map
@@ -4738,7 +4747,7 @@ void ProtocolGame::sendStoreCatalog()
 
 	struct FilteredOffer {
 		const StoreOffer* offer;
-		uint16_t displayId;
+		ItemId displayId;
 		uint32_t price;
 		uint32_t basePrice;
 		StoreHighlightState state;
@@ -4807,7 +4816,7 @@ void ProtocolGame::sendStoreCatalog()
 			}
 
 			if (visible) {
-				uint16_t displayId = offer.displayId;
+				ItemId displayId = offer.displayId;
 				if (offer.type == StoreOfferType::Outfit && player->getSex() == PLAYERSEX_FEMALE && offer.femaleValue > 0) {
 					displayId = static_cast<uint16_t>(offer.femaleValue);
 				}
@@ -4951,7 +4960,7 @@ void ProtocolGame::sendStoreCatalog()
 			// The negotiated Astra layout carries both values so the client
 			// never has to reconstruct the original price from a percentage.
 			StoreProtocol::addOfferPrices(msg, supportsAstraStoreBasePrice, fo.price, fo.basePrice);
-			msg.add<uint16_t>(fo.displayId);
+			msg.addRawItemId(fo.displayId);
 			msg.add<uint16_t>(fo.offer->count);
 			msg.addString(fo.offer->description);
 			msg.addString(storeOfferTypeToString(fo.offer->type));
@@ -5645,7 +5654,7 @@ void ProtocolGame::sendPlayerInventory()
 			break;
 		}
 
-		msg.add<uint16_t>(key.first);
+		msg.addRawItemId(key.first);
 		msg.addByte(key.second);
 		addPackedPlayerInventoryCount(msg, amount);
 		++written;
@@ -5773,7 +5782,7 @@ void ProtocolGame::sendTextWindow(uint32_t windowTextId, Item* item, uint16_t ma
 	writeToOutputBuffer(msg);
 }
 
-void ProtocolGame::sendTextWindow(uint32_t windowTextId, uint16_t itemId, std::string_view text)
+void ProtocolGame::sendTextWindow(uint32_t windowTextId, ItemId itemId, std::string_view text)
 {
 	NetworkMessage msg;
 	msg.addByte(0x96);
@@ -6144,7 +6153,7 @@ void ProtocolGame::sendCyclopediaItemSummary()
 		return;
 	}
 
-	using ItemKey = std::pair<uint16_t, uint8_t>;
+	using ItemKey = std::pair<ItemId, uint8_t>;
 	using ItemCounts = std::map<ItemKey, uint64_t>;
 	std::array<ItemCounts, 5> categories;
 
@@ -6232,7 +6241,7 @@ void ProtocolGame::sendCyclopediaItemSummary()
 				break;
 			}
 			const auto [itemId, tier] = key;
-			msg.add<uint16_t>(itemId);
+			msg.addItemId(itemId);
 			// The client consumes a fixed-width tier field for each summary item.
 			msg.addByte(tier);
 			msg.add<uint32_t>(static_cast<uint32_t>(std::min<uint64_t>(amount, std::numeric_limits<uint32_t>::max())));
@@ -6374,8 +6383,8 @@ void ProtocolGame::sendCyclopediaStoreSummary()
 	msg.addByte(0); // Hireling ownership is managed outside the player record.
 	msg.addByte(0); // Hireling skills
 	msg.addByte(0); // Hireling outfits
-	std::map<uint16_t, uint32_t> purchasedHouseItems;
-	const auto addPurchasedItem = [&purchasedHouseItems](uint16_t itemId, uint32_t count) {
+	std::map<ItemId, uint32_t> purchasedHouseItems;
+	const auto addPurchasedItem = [&purchasedHouseItems](ItemId itemId, uint32_t count) {
 		if (itemId > 0 && itemId < Item::items.size() && !Item::items[itemId].name.empty() && count > 0) {
 			purchasedHouseItems[itemId] += count;
 		}
@@ -6385,7 +6394,7 @@ void ProtocolGame::sendCyclopediaStoreSummary()
 			if (!item || !item->hasAttribute(ITEM_ATTRIBUTE_WRAPID)) {
 				continue;
 			}
-			const auto wrappedId = static_cast<uint16_t>(item->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
+			const auto wrappedId = static_cast<ItemId>(item->getIntAttr(ITEM_ATTRIBUTE_WRAPID));
 			if (item->getID() == ITEM_DECORATION_KIT) {
 				addPurchasedItem(wrappedId, item->getItemCount());
 			} else if (wrappedId == ITEM_DECORATION_KIT) {
@@ -6427,14 +6436,14 @@ void ProtocolGame::sendCyclopediaStoreSummary()
 	}
 	msg.add<uint16_t>(static_cast<uint16_t>(std::min<size_t>(purchasedHouseItems.size(), std::numeric_limits<uint16_t>::max())));
 	for (const auto& [itemId, count] : purchasedHouseItems) {
-		msg.add<uint16_t>(itemId);
+		msg.addItemId(itemId);
 		msg.addString(Item::items[itemId].name);
 		msg.addByte(static_cast<uint8_t>(std::min<uint32_t>(count, std::numeric_limits<uint8_t>::max())));
 	}
 	writeToOutputBuffer(msg);
 }
 
-void ProtocolGame::sendItemInspection(std::shared_ptr<Item> item, uint16_t itemId, uint8_t itemCount, uint8_t inspectionType)
+void ProtocolGame::sendItemInspection(std::shared_ptr<Item> item, ItemId itemId, uint8_t itemCount, uint8_t inspectionType)
 {
 	if (!isAstraClient && !isFonticakClient) {
 		return;
@@ -6765,7 +6774,7 @@ void ProtocolGame::sendItemInspection(std::shared_ptr<Item> item, uint16_t itemI
 	writeToOutputBuffer(msg);
 }
 
-void ProtocolGame::sendMonsterPodiumWindow(const Item* podium, const Position& position, uint16_t itemId,
+void ProtocolGame::sendMonsterPodiumWindow(const Item* podium, const Position& position, ItemId itemId,
                                             uint8_t stackPos)
 {
 	if (!isAstraClient || !podium) {
@@ -6788,7 +6797,7 @@ void ProtocolGame::sendMonsterPodiumWindow(const Item* podium, const Position& p
 
 	Outfit_t currentOutfit;
 	currentOutfit.lookType = static_cast<uint16_t>(getAttribute("LookType"));
-	currentOutfit.lookTypeEx = static_cast<uint16_t>(getAttribute("LookTypeEx"));
+	currentOutfit.lookTypeEx = static_cast<ItemId>(getAttribute("LookTypeEx"));
 	currentOutfit.lookHead = static_cast<uint8_t>(getAttribute("LookHead"));
 	currentOutfit.lookBody = static_cast<uint8_t>(getAttribute("LookBody"));
 	currentOutfit.lookLegs = static_cast<uint8_t>(getAttribute("LookLegs"));
@@ -6815,7 +6824,7 @@ void ProtocolGame::sendMonsterPodiumWindow(const Item* podium, const Position& p
 		msg.addByte(currentOutfit.lookFeet);
 		msg.addByte(currentOutfit.lookAddons);
 	} else {
-		msg.add<uint16_t>(currentOutfit.lookTypeEx);
+		msg.addRawItemId(currentOutfit.lookTypeEx);
 	}
 	msg.add<uint16_t>(0);
 	msg.addByte(bossPodium);
@@ -6838,12 +6847,12 @@ void ProtocolGame::sendMonsterPodiumWindow(const Item* podium, const Position& p
 				msg.addByte(outfit.lookFeet);
 				msg.addByte(outfit.lookAddons);
 			} else {
-				msg.add<uint16_t>(outfit.lookTypeEx);
+				msg.addRawItemId(outfit.lookTypeEx);
 			}
 		}
 	}
 	msg.addPosition(position);
-	msg.add<uint16_t>(itemId);
+	msg.addItemId(itemId);
 	msg.addByte(stackPos);
 	// Trailing podium flags layout contract (matches AstraClient protocol.lua and parseSetMonsterPodium):
 	// U8 direction, U8 podiumVisible, U8 monsterVisible
@@ -7470,7 +7479,7 @@ void ProtocolGame::MoveDownCreature(NetworkMessage& msg, const Creature* creatur
 void ProtocolGame::AddShopItem(NetworkMessage& msg, const ShopInfo& item)
 {
 	const ItemType& it = Item::items[item.itemId];
-	msg.add<uint16_t>(it.id);
+	msg.addItemId(it.id);
 
 	if (it.isSplash() || it.isFluidContainer()) {
 		msg.addByte(serverFluidToClient(static_cast<uint8_t>(item.subType)));

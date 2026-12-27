@@ -276,10 +276,10 @@ private:
 	void sendCloseTrade();
 
 	void sendTextWindow(uint32_t windowTextId, Item* item, uint16_t maxlen, bool canWrite);
-	void sendTextWindow(uint32_t windowTextId, uint16_t itemId, std::string_view text);
+	void sendTextWindow(uint32_t windowTextId, ItemId itemId, std::string_view text);
 	void sendHouseWindow(uint32_t windowTextId, std::string_view text);
 	void sendOutfitWindow();
-	void sendItemInspection(std::shared_ptr<Item> item = nullptr, uint16_t itemId = 0, uint8_t itemCount = 1,
+	void sendItemInspection(std::shared_ptr<Item> item = nullptr, ItemId itemId = 0, uint8_t itemCount = 1,
 	                        uint8_t inspectionType = INSPECT_NORMALOBJECT);
 	void sendCyclopediaItemSummary();
 	void sendCyclopediaCharacterAppearances();
@@ -287,7 +287,7 @@ private:
 	void sendCyclopediaCharacterStats(uint8_t type);
 	void sendCyclopediaRecentDeaths(uint16_t entriesPerPage, uint16_t page);
 	void sendCyclopediaRecentPvPKills(uint16_t entriesPerPage, uint16_t page);
-	void sendMonsterPodiumWindow(const Item* podium, const Position& position, uint16_t itemId, uint8_t stackPos);
+	void sendMonsterPodiumWindow(const Item* podium, const Position& position, ItemId itemId, uint8_t stackPos);
 
 	void sendUpdatedVIPStatus(uint32_t guid, VipStatus_t newStatus);
 	void sendVIP(uint32_t guid, std::string_view name, VipStatus_t status);
@@ -410,7 +410,7 @@ private:
 	bool shouldSendContainerTypes() const;
 	bool shouldSendContainerPagination() const;
 	void appendItem(NetworkMessage& msg, const Item* item) const;
-	void appendItem(NetworkMessage& msg, uint16_t itemId, uint8_t count) const;
+	void appendItem(NetworkMessage& msg, ItemId itemId, uint8_t count) const;
 	bool shouldPaginateContainer(const Container* container) const;
 	bool shouldSendItemTierByte() const;
 	bool shouldSendThingUpgradeClassification() const;
@@ -524,6 +524,7 @@ private:
 	bool supportsAstraBestiaryBannerCreatureData = false;
 	bool supportsAstraExtendedSpellIds = false;
 	bool supportsAstraShopBuyAmountU16 = false;
+	bool supportsWideItemIds = false;
 	bool supportsZoneWeather = false;
 	bool supportsDllZoneWeather = false;
 	bool zoneWeatherFeatureEnabled = false;

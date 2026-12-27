@@ -102,7 +102,7 @@ public:
 		LunarOrbConsumeStatus status = LunarOrbConsumeStatus::DatabaseError;
 		int64_t balance = 0;
 	};
-	static LunarOrbConsumeResult consumeLunarAscensionOrbForProficiency(uint32_t playerGuid, uint16_t itemId,
+	static LunarOrbConsumeResult consumeLunarAscensionOrbForProficiency(uint32_t playerGuid, ItemId itemId,
 	                                                                    uint32_t experience, std::string_view perks,
 	                                                                    std::string_view modifiers);
 	static bool loadAutoLootConfig(Player* player);

@@ -2116,7 +2116,15 @@ void ConditionOutfit::setOutfit(const Outfit_t& outfit) { this->outfit = outfit;
 bool ConditionOutfit::unserializeProp(ConditionAttr_t attr, PropStream& propStream)
 {
 	if (attr == CONDITIONATTR_OUTFIT) {
-		return propStream.read<Outfit_t>(outfit);
+		uint16_t lookTypeExLow = 0;
+		uint16_t lookTypeExHigh = 0; // zero in what was saved before the 32-bit ids
+		if (!propStream.read(outfit.lookType) || !propStream.read(lookTypeExLow) || !propStream.read(outfit.lookMount) ||
+		    !propStream.read(outfit.lookHead) || !propStream.read(outfit.lookBody) || !propStream.read(outfit.lookLegs) ||
+		    !propStream.read(outfit.lookFeet) || !propStream.read(outfit.lookAddons) || !propStream.read(lookTypeExHigh)) {
+			return false;
+		}
+		outfit.lookTypeEx = (static_cast<ItemId>(lookTypeExHigh) << 16) | lookTypeExLow;
+		return propStream.skip(1);
 	}
 	return Condition::unserializeProp(attr, propStream);
 }
@@ -2127,7 +2135,7 @@ void ConditionOutfit::serialize(PropWriteStream& propWriteStream)
 
 	propWriteStream.write<uint8_t>(CONDITIONATTR_OUTFIT);
 	propWriteStream.write<uint16_t>(outfit.lookType);
-	propWriteStream.write<uint16_t>(outfit.lookTypeEx);
+	propWriteStream.write<uint16_t>(static_cast<uint16_t>(outfit.lookTypeEx & 0xFFFF));
 	propWriteStream.write<uint16_t>(outfit.lookMount);
 	propWriteStream.write<uint8_t>(outfit.lookHead);
 	propWriteStream.write<uint8_t>(outfit.lookBody);
@@ -2135,11 +2143,9 @@ void ConditionOutfit::serialize(PropWriteStream& propWriteStream)
 	propWriteStream.write<uint8_t>(outfit.lookFeet);
 	propWriteStream.write<uint8_t>(outfit.lookAddons);
 
-	constexpr size_t serializedFieldsSize = (sizeof(uint16_t) * 3) + (sizeof(uint8_t) * 5);
-	static_assert(sizeof(Outfit_t) >= serializedFieldsSize);
-	for (size_t i = serializedFieldsSize; i < sizeof(Outfit_t); ++i) {
-		propWriteStream.write<uint8_t>(0);
-	}
+	// Always 14 bytes: conditions saved by older versions have the same length and zeros here.
+	propWriteStream.write<uint16_t>(static_cast<uint16_t>(outfit.lookTypeEx >> 16));
+	propWriteStream.write<uint8_t>(0);
 }
 
 bool ConditionOutfit::startCondition(Creature* creature)

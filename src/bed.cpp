@@ -22,7 +22,7 @@ static constexpr uint32_t REGEN_INTERVAL_SECONDS = 30;
 static constexpr uint32_t REGEN_TICKS_PER_INTERVAL = 30000;
 static constexpr uint32_t SOUL_REGEN_INTERVAL_SECONDS = 60 * 15;
 
-BedItem::BedItem(uint16_t id) : Item(id) { internalRemoveSleeper(); }
+BedItem::BedItem(ItemId id) : Item(id) { internalRemoveSleeper(); }
 
 void BedItem::setHouse(const std::shared_ptr<House>& h) noexcept
 {

@@ -259,10 +259,10 @@ int luaMoveEventItemId(lua_State* L)
 		int parameters = lua_gettop(L) - 1; // - 1 because self is a parameter aswell, which we want to skip ofc
 		if (parameters > 1) {
 			for (int i = 0; i < parameters; ++i) {
-				moveevent->addItemId(getInteger<uint16_t>(L, 2 + i));
+				moveevent->addItemId(getInteger<ItemId>(L, 2 + i));
 			}
 		} else {
-			moveevent->addItemId(getInteger<uint16_t>(L, 2));
+			moveevent->addItemId(getInteger<ItemId>(L, 2));
 		}
 		pushBoolean(L, true);
 	} else {

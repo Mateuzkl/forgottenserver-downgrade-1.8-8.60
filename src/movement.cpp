@@ -156,7 +156,7 @@ bool MoveEvents::registerLuaEvent(MoveEvent* event)
 	return true;
 }
 
-void MoveEvents::addEvent(MoveEvent moveEvent, uint16_t id, MoveListMap& map)
+void MoveEvents::addEvent(MoveEvent moveEvent, ItemId id, MoveListMap& map)
 {
 	auto it = map.find(id);
 	if (it == map.end()) {
