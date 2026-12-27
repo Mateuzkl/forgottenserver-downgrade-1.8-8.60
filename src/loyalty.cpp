@@ -258,7 +258,7 @@ void refreshBalances(int64_t day)
 }
 
 // Dispatcher thread only.
-bool retryCheck = false;
+bool retryCheck = true; // the first check also covers a pause that the start could not write
 bool checking = false;
 bool checkAgain = false;
 
@@ -514,6 +514,7 @@ void onConfigReload()
 void refreshOnlinePlayers()
 {
 	for (const auto& player : g_game.getPlayers()) {
+		player->sendLoyaltyOffer(); // the system may have been switched on after the login
 		player->refreshLoyalty();
 	}
 }

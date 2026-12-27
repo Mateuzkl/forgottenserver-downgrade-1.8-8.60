@@ -427,6 +427,11 @@ class ProtocolSpectator {
         }
 
         // Only the player's own client: viewers do not get the account's points.
+        void sendLoyaltyOffer() {
+            if (auto o = owner.lock())
+                o->sendLoyaltyOffer();
+        }
+
         void sendLoyalty() {
             if (auto o = owner.lock())
                 o->sendLoyalty();
