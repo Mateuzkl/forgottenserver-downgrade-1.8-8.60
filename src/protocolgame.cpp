@@ -4478,11 +4478,7 @@ void ProtocolGame::sendLoyaltyOffer()
 
 void ProtocolGame::sendLoyalty()
 {
-	if (!player) {
-		return;
-	}
-	if (!supportsLoyalty) {
-		sendLoyaltyOffer(); // the system may have been switched on after this login
+	if (!supportsLoyalty || !player) {
 		return;
 	}
 

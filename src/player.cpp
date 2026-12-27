@@ -2670,6 +2670,13 @@ RewardChest& Player::getRewardChest()
 
 void Player::sendCancelMessage(ReturnValue message) const { sendCancelMessage(getReturnMessage(message)); }
 
+void Player::sendLoyaltyOffer()
+{
+	if (client) {
+		client->sendLoyaltyOffer();
+	}
+}
+
 void Player::sendLoyalty()
 {
 	if (client) {

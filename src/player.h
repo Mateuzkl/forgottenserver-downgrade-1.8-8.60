@@ -643,6 +643,7 @@ public:
 	// After a change of level or progress. True when the bonus changed; the caller sends it.
 	bool updateLoyaltySkill(uint8_t skill);
 	bool updateLoyaltyMagic();
+	void sendLoyaltyOffer();
 	void sendLoyalty();
 
 	uint8_t getMagicLevelPercent() const { return magLevelPercent; }

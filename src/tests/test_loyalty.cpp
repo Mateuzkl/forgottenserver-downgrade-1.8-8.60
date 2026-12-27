@@ -327,6 +327,7 @@ TEST_CASE(loyalty_packets)
 	ProtocolGameAuditTestAccess::effectSource(protocol, true, false, false);
 	CHECK(offer().empty() && details().empty());
 	ProtocolGameAuditTestAccess::effectSource(protocol, false, true, false);
+	CHECK(details().empty()); // loading the character asks for the details before the login ends
 	const std::string offered = text(offer());
 	CHECK(offered == std::string("\x32\x9A\x14\x00", 4) + R"({"v":1,"offer":true})");
 	CHECK(details().empty());
