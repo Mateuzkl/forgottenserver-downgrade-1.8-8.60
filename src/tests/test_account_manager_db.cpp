@@ -71,6 +71,13 @@ TEST_CASE(account_manager_mariadb_dialogues_and_ownership)
 	CHECK(ownerId > 1);
 	CHECK(IOLoginData::loginserverAuthentication("OWNER@example.test", "fixture-password", account) == Auth::Success);
 	CHECK(account.id == ownerId);
+	CHECK(IOLoginData::loginserverAuthentication("FIXTUREOWNER", "fixture-password", account) == Auth::Success);
+	CHECK(account.id == ownerId);
+	CHECK(IOLoginData::accountNameExists("fixtureOWNER") && IOLoginData::accountEmailExists("OWNER@example.TEST"));
+	CHECK(IOLoginData::accountLimiterKey("OWNER@example.test") == IOLoginData::accountLimiterKey("FixtureOwner"));
+	// An account without email must never match an empty or blank identifier.
+	CHECK(!IOLoginData::accountEmailExists("") && !IOLoginData::accountEmailExists(" "));
+	CHECK(!IOLoginData::resolveAccountNameByIdentifier(" "));
 	auto managed = IOLoginData::gameworldAuthentication("FixtureOwner", "fixture-password", "Account Manager");
 	CHECK(managed.accountId == ownerId && managed.characterId == 1);
 	for (const auto* line : {"character", "Fixture Hero", "yes", "male", "yes"}) {

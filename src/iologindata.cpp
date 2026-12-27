@@ -96,11 +96,13 @@ IOLoginData::AuthenticationResult failedQueryAuthenticationResult(const Database
 	                              : IOLoginData::AuthenticationResult::DatabaseError;
 }
 
+// The columns use a case-insensitive collation. Wrapping them in LOWER() would keep
+// the server from using their indexes and scan every account on each login.
 std::string accountIdentifierMatches(const Database& db, std::string_view identifier)
 {
 	const std::string escaped = db.escapeString(identifier);
 	return fmt::format(
-	    "(LOWER(`name`) = LOWER({:s}) OR (`email` != '' AND LOWER(`email`) = LOWER({:s})))", escaped, escaped);
+	    "(`name` = {:s} OR (`email` != '' AND `email` = {:s}))", escaped, escaped);
 }
 
 struct UniqueAccountIdentifierLookup
@@ -2247,7 +2249,7 @@ bool IOLoginData::accountEmailExists(std::string_view email)
 {
 	Database& db = Database::getInstance();
 	DBResult_ptr result = db.storeQuery(fmt::format(
-	    "SELECT `id` FROM `accounts` WHERE `email` != '' AND LOWER(`email`) = LOWER({:s})", db.escapeString(email)));
+	    "SELECT `id` FROM `accounts` WHERE `email` != '' AND `email` = {:s}", db.escapeString(email)));
 	return result != nullptr;
 }
 
@@ -2623,7 +2625,7 @@ std::vector<std::pair<uint32_t, uint16_t>> IOLoginData::getAccountCharactersByNa
 bool IOLoginData::accountNameExists(const std::string& name)
 {
 	Database& db = Database::getInstance();
-	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `id` FROM `accounts` WHERE LOWER(`name`) = LOWER({:s})", db.escapeString(name)));
+	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `id` FROM `accounts` WHERE `name` = {:s}", db.escapeString(name)));
 	return result != nullptr;
 }
 
