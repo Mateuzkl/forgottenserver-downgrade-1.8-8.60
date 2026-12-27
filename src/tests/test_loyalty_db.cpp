@@ -329,7 +329,17 @@ TEST_CASE(payment_and_marker_together_or_not_at_all)
 	    "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test'; END IF; END");
 	const auto failed = Loyalty::settle(on(), (D + 1) * DAY);
 	const int64_t after = points(900001);
+	// The same inside a transaction that goes on and is committed by its owner.
+	CHECK(DBTransaction::executeWithinTransactionRollbackOnFailure([] {
+		CHECK(Loyalty::settle(on(), (D + 1) * DAY).result == Result::Failed);
+		return Database::getInstance().executeQuery("UPDATE `accounts` SET `creation` = 1234 WHERE `id` = 900001");
+	}));
+	CHECK(marker() == D && points(900001) == 0);
+	CHECK(number("SELECT `creation` AS `value` FROM `accounts` WHERE `id` = 900001") == 1234);
 	sql("DROP TRIGGER `loyalty_test_fail`");
+	CHECK(DBTransaction::executeWithinTransactionRollbackOnFailure([] {
+		return Loyalty::settle(on(), D * DAY).result == Result::Settled;
+	}));
 	CHECK(failed.result == Result::Failed && after == 0 && marker() == D);
 	CHECK(Loyalty::settle(on(), (D + 1) * DAY).days == 1 && points(900001) == 1);
 }

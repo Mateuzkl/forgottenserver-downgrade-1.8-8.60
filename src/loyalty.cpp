@@ -434,7 +434,19 @@ Settlement settle(const Policy& policy, std::optional<int64_t> now)
 	// Inside a transaction of the caller the payment belongs to it and may still be undone.
 	const bool nested = Database::getInstance().isInTransaction();
 	const auto run = [&] { return settleLocked(policy, now, settlement); };
-	if (!(nested ? run() : DBTransaction::executeWithinTransactionRollbackOnFailure(run))) {
+	const auto runNested = [&] {
+		// A failure halfway must not leave points without the day marker for the caller to commit.
+		Database& db = Database::getInstance();
+		if (!db.executeQuery("SAVEPOINT `loyalty`")) {
+			return false;
+		}
+		if (!run()) {
+			db.executeQuery("ROLLBACK TO SAVEPOINT `loyalty`");
+			return false;
+		}
+		return db.executeQuery("RELEASE SAVEPOINT `loyalty`");
+	};
+	if (!(nested ? runNested() : DBTransaction::executeWithinTransactionRollbackOnFailure(run))) {
 		LOG_ERROR("[Loyalty] The pending days could not be paid. Nothing was changed; they are tried again later.");
 		return {};
 	}

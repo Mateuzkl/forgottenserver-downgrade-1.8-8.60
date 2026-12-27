@@ -429,7 +429,7 @@ function Player.addMagicLevel(self, value)
 end
 
 function Player.addSkillLevel(self, skillId, value)
-	local currentSkillLevel = self:getSkillLevel(skillId)
+	local currentSkillLevel = self:getSkillLevel(skillId) - self:getLoyaltySkillBonus(skillId)
 	local sum = 0
 
 	if value > 0 then
