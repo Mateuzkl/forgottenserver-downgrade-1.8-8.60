@@ -150,6 +150,22 @@ TEST_CASE(repeated_local_hour_does_not_reactivate_events)
 	CHECK(calendar.ratesAt(first + 1h).skill == 2);
 	CHECK(calendar.ratesAt(first + 2h).skill == 1);
 	CHECK(toInstant(parseDate("2026-03-08", "02:30").value(), eastern) == parseDate("2026-03-08", "07:00"));
+
+	// Both distinct boundaries collapse to 03:00. Keep the previous snapshot.
+	CHECK(doc.load_string(R"(<schedule showBoosted="false">
+	    <event name="Double Loot" start="2026-03-08" end="2026-03-08" startTime="02:10" endTime="02:40"/>
+	</schedule>)"));
+	CHECK(!calendar.load(doc.child("schedule"), eastern));
+	CHECK(calendar.showBoosted);
+	CHECK(calendar.entries.size() == 2);
+	CHECK(calendar.ratesAt(first).xp == 2);
+
+	// An event extending past the gap still has a usable interval.
+	doc.child("schedule").child("event").attribute("endTime").set_value("03:10");
+	CHECK(calendar.load(doc.child("schedule"), eastern));
+	const auto spring = parseDate("2026-03-08", "07:00").value();
+	CHECK(calendar.ratesAt(spring).loot == 2);
+	CHECK(calendar.ratesAt(spring + 10min).loot == 1);
 }
 
 TFS_TEST_MAIN()

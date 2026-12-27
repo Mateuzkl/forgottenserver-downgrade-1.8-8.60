@@ -518,6 +518,15 @@ local function sendBalances(player)
 	return true
 end
 
+local function sendExactReward(player, slotData)
+	local entry = CustomBestiary and CustomBestiary.getMonster(slotData.selectedRaceId)
+	local option = entry and getRewardOption(entry, slotData.rarity)
+	if option then
+		TaskBoard.sendRewardAboveWindow(player, "[Task Hunting] " .. (entry.name or "Task"),
+			TaskBoard.eventPoints(slotData.upgraded and option.secondReward or option.firstReward), "Task Hunting Points")
+	end
+end
+
 function TaskHunting.sendBasicData(player)
 	if not supportsAstra(player) or not CustomBestiary or not CustomBestiary.monstersByRaceId then
 		return false
@@ -556,7 +565,19 @@ function TaskHunting.sendBasicData(player)
 	debug("send basic data opcode=0xBA player=%s monsters=%d", player:getName(), #raceIds)
 	local sent = out:sendToPlayer(player)
 	if sent then
-		sentRewardRates[player:getId()] = TaskBoard.eventMultiplier()
+		local id, rate = player:getId(), TaskBoard.eventMultiplier()
+		local changed = sentRewardRates[id] ~= rate
+		sentRewardRates[id] = rate
+		-- Both periodic and early slot refreshes publish this same capped table.
+		local data = changed and taskCache[id]
+		if data then
+			for slot = 0, SLOT_COUNT - 1 do
+				local selected = data.slots[slot]
+				if selected and (selected.state == STATE_ACTIVE or selected.state == STATE_REDEEM) then
+					sendExactReward(player, selected)
+				end
+			end
+		end
 	end
 	return sent
 end
@@ -718,15 +739,6 @@ local function rerollReward(slotData)
 	end
 end
 
-local function sendExactReward(player, slotData)
-	local entry = CustomBestiary and CustomBestiary.getMonster(slotData.selectedRaceId)
-	local option = getRewardOption(entry, slotData.rarity)
-	if option then
-		TaskBoard.sendRewardAboveWindow(player, "[Task Hunting] " .. (entry.name or "Task"),
-			TaskBoard.eventPoints(slotData.upgraded and option.secondReward or option.firstReward), "Task Hunting Points")
-	end
-end
-
 local function sendFailure(player, message)
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "[Task Hunting] " .. message)
 	return false
@@ -779,7 +791,6 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 			return sendFailure(player, "You do not have enough Prey Wildcards.")
 		end
 		rerollReward(slotData)
-		sendExactReward(player, slotData)
 
 	elseif action == ACTION_SELECT_WILDCARD then
 		if slotData.state ~= STATE_SELECT then
@@ -816,7 +827,6 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		slotData.rarity = 1
 		slotData.wildcard = false
 		slotData.raceList = {}
-		sendExactReward(player, slotData)
 
 	elseif action == ACTION_REMOVE then
 		if slotData.state ~= STATE_ACTIVE then
@@ -845,6 +855,11 @@ local function handleAction(player, slot, action, wantsUpgrade, raceId)
 		return sendFailure(player, "Unknown Task Hunting action.")
 	end
 
+	-- A pending rate change will announce all selected rewards in sendBasicData.
+	if (action == ACTION_SELECT or action == ACTION_REWARD_REROLL)
+		and sentRewardRates[player:getId()] == TaskBoard.eventMultiplier() then
+		sendExactReward(player, slotData)
+	end
 	saveSlot(player, slot)
 	TaskHunting.sendSlotData(player, slot)
 	sendBalances(player)

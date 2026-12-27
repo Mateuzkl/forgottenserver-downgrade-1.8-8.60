@@ -305,7 +305,7 @@ local function getUpvalue(fn, name)
 end
 local onReceive
 PacketHandler = function() return setmetatable({ register = function() end }, { __newindex = function(_, _, fn) onReceive = fn end }) end
-local function hunt(rate, upgraded, eventRate)
+local function hunt(rate, upgraded, eventRate, onSelected, onCompleted)
 	newPlayer() setMonsters(10)
 	start({ RATE_HUNTING_TASK_POINTS = rate })
 	Game = { getBestiaryKills = function() return { upgraded and 1 or 0 } end }
@@ -318,7 +318,9 @@ local function hunt(rate, upgraded, eventRate)
 		onReceive(player, { len = function() return 5 end, tell = function() return 0 end, getByte = read, getU16 = function() return 1 end })
 	end
 	act(3)
+	if onSelected then onSelected() end
 	for _ = 1, 100 do hunting.onKill(player, 1) end
+	if onCompleted then onCompleted() end
 	Game.getEventMultiplier = function(key)
 		assert(key == "double_task_points")
 		return eventRate or 1
@@ -432,4 +434,20 @@ assert(bounty.claimReward(player))
 equal(player.balance.BountyPoints, bountyBase, "claim after event")
 weekly.saveOnLogout(player)
 equal(rows.player_weekly_tasks.reward_hunting_points, weeklyBase, "base weekly reward persisted")
+-- A 40,000-point selection fits until a calendar bonus starts.
+local function changeRate(multiplier, early)
+	messages, sent = {}, {}
+	Game.getEventMultiplier = function() return multiplier end
+	Game.getPlayers = function() return { player } end
+	if early then assert(hunting.sendSlotData(player, 0)) end
+	assert(refresh.onThink())
+	equal(sent[1][1][2], 0xBA, "rate refresh")
+	equal(sent[1][first + 3][2], 65535, "U16 preview stays capped")
+	assert(hasMessage("the reward is " .. 40000 * multiplier .. " Task Hunting Points"))
+	assert(hunting.sendSlotData(player, 0))
+	assert(refresh.onThink())
+	equal(#messages, 1, "only one exact reward notice per rate change")
+end
+equal(hunt(4000, false, 3, function() changeRate(2, false) end, function() changeRate(3, true) end),
+	120000, "exact claim after periodic and early refreshes")
 print("PASS: task reward rates")

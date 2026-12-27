@@ -212,7 +212,8 @@ struct Schedule {
 			}
 			const auto first = toInstant(*begin, wallAt);
 			const auto latest = toInstant(*end == *begin ? *end + std::chrono::days{1} : *end, wallAt);
-			if (!first || !latest || *latest < *first) return false;
+			// Distinct civil times can resolve to the same instant in a DST gap.
+			if (!first || !latest || *latest <= *first) return false;
 			e.begin = *first;
 			e.finish = *latest;
 			next.push_back(std::move(e));
