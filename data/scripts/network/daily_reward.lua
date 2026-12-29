@@ -146,7 +146,8 @@ end
 local function getDailyState(player)
 	local today = currentDailyDay()
 	local lastDay = getStorageNumber(player, STORAGES.lastDay, 0)
-	if lastDay == today then
+	-- Preserve the streak without awarding a second claim if the clock moves back.
+	if lastDay >= today then
 		return DAILY_STATE_ALREADY_CLAIMED
 	end
 

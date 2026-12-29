@@ -3089,7 +3089,8 @@ void Player::updateRestingArea(uint32_t interval, bool force)
 		const auto lastDay = getStorageValue(STORAGE_DAILY_REWARD_LAST_DAY).value_or(0);
 		const auto today = time(nullptr) / 86400;
 		// Mirror daily_reward.lua at UTC rollover without spending jokers twice.
-		if (lastDay > 0 && lastDay <= today &&
+		// A clock rollback must not revoke an already earned streak.
+		if (lastDay > 0 &&
 		    (lastDay >= today - 1 || getStorageValue(STORAGE_DAILY_REWARD_JOKER_TOKENS).value_or(0) >= today - lastDay - 1)) {
 			level = static_cast<uint8_t>(std::clamp<int64_t>(getStorageValue(STORAGE_DAILY_REWARD_STREAK).value_or(1),
 			                                                1, isPremium() ? 7 : 3));
@@ -3100,10 +3101,14 @@ void Player::updateRestingArea(uint32_t interval, bool force)
 	if (level < 7 || soul >= vocation->getSoulMax()) {
 		restingSoulTicks = 0;
 	} else if (const uint32_t delay = vocation->getSoulGainTicks() * 1000u) {
-		restingSoulTicks += interval;
-		if (restingSoulTicks >= delay) {
-			restingSoulTicks -= delay;
-			changeSoul(1);
+		const uint64_t elapsed = static_cast<uint64_t>(restingSoulTicks) + interval;
+		const auto periods = elapsed / delay;
+		restingSoulTicks = static_cast<uint32_t>(elapsed % delay);
+		if (periods > 0) {
+			changeSoul(static_cast<int32_t>(std::min<uint64_t>(periods, vocation->getSoulMax() - soul)));
+			if (soul >= vocation->getSoulMax()) {
+				restingSoulTicks = 0;
+			}
 		}
 	}
 	if (!force && level == restingAreaLevel && staminaBonus == restingStaminaBonus) {

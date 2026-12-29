@@ -15,8 +15,27 @@ extern Vocations g_vocations;
 
 namespace {
 
+struct RestingConfigGuard
+{
+	const bool premium = ConfigManager::getBoolean(ConfigManager::FREE_PREMIUM);
+	const bool pz = ConfigManager::getBoolean(ConfigManager::STAMINA_PZ);
+	const int64_t gain = ConfigManager::getInteger(ConfigManager::STAMINA_PZ_GAIN);
+	const int64_t orange = ConfigManager::getInteger(ConfigManager::STAMINA_ORANGE_DELAY);
+	const int64_t green = ConfigManager::getInteger(ConfigManager::STAMINA_GREEN_DELAY);
+
+	~RestingConfigGuard()
+	{
+		ConfigManager::setBoolean(ConfigManager::FREE_PREMIUM, premium);
+		ConfigManager::setBoolean(ConfigManager::STAMINA_PZ, pz);
+		ConfigManager::setInteger(ConfigManager::STAMINA_PZ_GAIN, gain);
+		ConfigManager::setInteger(ConfigManager::STAMINA_ORANGE_DELAY, orange);
+		ConfigManager::setInteger(ConfigManager::STAMINA_GREEN_DELAY, green);
+	}
+};
+
 struct RestingArea
 {
+	RestingConfigGuard config;
 	std::shared_ptr<Player> player = std::make_shared<Player>(nullptr);
 	std::shared_ptr<StaticTile> tile = std::make_shared<StaticTile>(100, 100, 7);
 	const int64_t today = time(nullptr) / 86400;
@@ -86,6 +105,50 @@ TEST_CASE(resting_regeneration)
 	area.tile->resetFlag(TILESTATE_PROTECTIONZONE);
 	player.updateRestingArea();
 	CHECK(player.getRestingAreaLevel() == 0);
+}
+
+TEST_CASE(resting_unlock_timers)
+{
+	RestingArea area;
+	auto& player = *area.player;
+	player.setMaxHealth(100);
+	player.setHealth(10);
+	player.setMaxMana(100);
+	player.setMana(10);
+	ConditionRegeneration regen(CONDITIONID_DEFAULT, CONDITION_REGENERATION, 30000);
+	regen.setParam(CONDITION_PARAM_HEALTHTICKS, 2000);
+	regen.setParam(CONDITION_PARAM_MANATICKS, 2000);
+	regen.setParam(CONDITION_PARAM_HEALTHGAIN, 3);
+	regen.setParam(CONDITION_PARAM_MANAGAIN, 4);
+	area.streak(1);
+	regen.executeCondition(&player, 5000);
+	area.streak(2);
+	regen.executeCondition(&player, 1000);
+	CHECK(player.getHealth() == 10);
+	regen.executeCondition(&player, 1000);
+	CHECK(player.getHealth() == 13);
+	area.streak(3);
+	regen.executeCondition(&player, 1000);
+	CHECK(player.getMana() == 10);
+	regen.executeCondition(&player, 1000);
+	CHECK(player.getMana() == 14);
+}
+
+TEST_CASE(resting_rollback_and_delayed_soul)
+{
+	RestingArea area;
+	auto& player = *area.player;
+	player.loadStorageValue(STORAGE_DAILY_REWARD_LAST_DAY, area.today + 1);
+	area.streak(7);
+	CHECK(player.getRestingAreaLevel() == 7);
+	const uint32_t delay = player.getVocation()->getSoulGainTicks() * 1000u;
+	const auto initial = player.getSoul();
+	player.updateRestingArea(4 * delay - 1);
+	CHECK(player.getSoul() == initial + 3);
+	player.updateRestingArea(1);
+	CHECK(player.getSoul() == initial + 4);
+	player.updateRestingArea(UINT32_MAX);
+	CHECK(player.getSoul() == player.getVocation()->getSoulMax());
 }
 
 TEST_CASE(resting_stamina)
