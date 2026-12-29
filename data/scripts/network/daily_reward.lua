@@ -148,7 +148,7 @@ local function getDailyState(player)
 	local lastDay = getStorageNumber(player, STORAGES.lastDay, 0)
 	-- Preserve the streak without awarding a second claim if the clock moves back.
 	if lastDay >= today then
-		return DAILY_STATE_ALREADY_CLAIMED
+		return DAILY_STATE_ALREADY_CLAIMED, (lastDay + 1) * 86400
 	end
 
 	if lastDay > 0 and lastDay < today - 1 then
@@ -279,18 +279,18 @@ local function sendOpenRewardWall(player, fromShrine)
 		return false
 	end
 
-	local dailyState = getDailyState(player)
+	local dailyState, nextClaim = getDailyState(player)
 	local taken = dailyState == DAILY_STATE_ALREADY_CLAIMED
 	local jokerTokens = getStorageNumber(player, STORAGES.jokerTokens, 0)
 
 	local out = NetworkMessage(player)
 	out:addByte(SERVER_PACKET_OPEN_REWARD_WALL)
 	out:addByte(fromShrine and 1 or 0)
-	out:addU32(taken and nextDailyReset() or 0)
+	out:addU32(nextClaim or 0)
 	out:addByte(getCurrentRewardIndex(player))
 	out:addByte(taken and 1 or 0)
 	if taken then
-		out:addString("You already claimed your daily reward. Come back after the next server save.")
+		out:addString("You already claimed your daily reward. Next claim: " .. os.date("!%Y-%m-%d %H:%M UTC", nextClaim) .. ".")
 		if jokerTokens > 0 then
 			out:addByte(1)
 			out:addU16(math.min(jokerTokens, 0xFFFF))
