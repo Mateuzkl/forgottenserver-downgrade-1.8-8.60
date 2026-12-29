@@ -164,6 +164,17 @@ TEST_CASE(loyalty_formula)
 	Fixture fixture;
 	// Levels 1 and 2 cost 100 and 200, the next ones 300 and 400; 5% of 575 is 28.
 	Loyalty::Curve curve(0, [](uint32_t level) { return uint64_t{level} * 100; });
+	Loyalty::Progress bars;
+	CHECK(curve.getExtraLevels(2, 150, 5, &bars) == 0);
+	CHECK(bars.trained == 5000 && bars.effective == 5733);
+	CHECK(curve.getExtraLevels(2, 272, 5, &bars) == 1);
+	CHECK(bars.trained == 9066 && bars.effective == 0);
+	CHECK(curve.getExtraLevels(2, 275, 5, &bars) == 1);
+	CHECK(bars.trained == 9166 && bars.effective == 75);
+	CHECK(curve.getExtraLevels(4, 499, 50, &bars) == 2);
+	CHECK(bars.trained == 9980 && bars.effective == 2114);
+	CHECK(curve.getExtraLevels(2, 150, 0, &bars) == 0);
+	CHECK(bars.trained == 0 && bars.effective == 0);
 	CHECK(curve.getExtraLevels(2, 275, 5) == 1); // 303 of 300
 	CHECK(curve.getExtraLevels(2, 270, 5) == 0); // 298 of 300
 	CHECK(curve.getExtraLevels(2, 271, 5) == 0); // 299
@@ -323,10 +334,8 @@ TEST_CASE(loyalty_packets)
 	CHECK(bytes[1] + bytes[2] * 256 == player->getBaseSkill(SKILL_FIST) + player->getLoyaltySkillBonus(SKILL_FIST));
 	CHECK(bytes[3] + bytes[4] * 256 == player->getBaseSkill(SKILL_FIST) && player->getLoyaltySkillBonus(SKILL_FIST) > 0);
 
-	// Fonticak and an Astra that never answers get no details.
+	// Fonticak receives the same offer. Neither client receives details until it answers.
 	ProtocolGameAuditTestAccess::effectSource(protocol, true, false, false);
-	CHECK(offer().empty() && details().empty());
-	ProtocolGameAuditTestAccess::effectSource(protocol, false, true, false);
 	CHECK(details().empty()); // loading the character asks for the details before the login ends
 	const std::string offered = text(offer());
 	CHECK(offered == std::string("\x32\x9A\x14\x00", 4) + R"({"v":1,"offer":true})");
@@ -348,6 +357,9 @@ TEST_CASE(loyalty_packets)
 	                    R"("nextPercent":0,"nextPercentPoints":0)") != std::string::npos);
 	CHECK(answered.find(fmt::format(R"("skills":[{:d},)", player->getLoyaltySkillBonus(SKILL_FIST))) != std::string::npos);
 	CHECK(static_cast<uint8_t>(answered[2]) + static_cast<uint8_t>(answered[3]) * 256 + 4u == answered.size());
+	CHECK(answered.find(R"("progress":[[)") != std::string::npos);
+	ProtocolGameAuditTestAccess::effectSource(protocol, false, true, false);
+	CHECK(text(details()).find(R"("progress":)") == std::string::npos);
 	CHECK(answer("1").empty()); // answered once per connection
 
 	configure(false);

@@ -394,8 +394,11 @@ bool Curve::extend(uint32_t level)
 	return first + totals.size() > level;
 }
 
-uint32_t Curve::getExtraLevels(uint32_t level, uint64_t progress, uint8_t percent)
+uint32_t Curve::getExtraLevels(uint32_t level, uint64_t progress, uint8_t percent, Progress* bars)
 {
+	if (bars) {
+		*bars = {};
+	}
 	if (percent == 0 || percent > 100 || level < first || !extend(level)) {
 		return 0;
 	}
@@ -405,7 +408,13 @@ uint32_t Curve::getExtraLevels(uint32_t level, uint64_t progress, uint8_t percen
 	uint32_t reached = level;
 	while (extend(reached + 1)) {
 		const uint64_t nextCost = totals[reached + 1 - first] - totals[reached - first];
+		if (bars && reached == level) {
+			bars->trained = static_cast<uint16_t>(std::min(progress, nextCost) * 10000.0 / nextCost);
+		}
 		if (available < nextCost) {
+			if (bars) {
+				bars->effective = static_cast<uint16_t>(available * 10000.0 / nextCost);
+			}
 			break;
 		}
 		available -= nextCost;
@@ -414,9 +423,13 @@ uint32_t Curve::getExtraLevels(uint32_t level, uint64_t progress, uint8_t percen
 	return reached - level;
 }
 
-uint32_t getExtraLevels(const Vocation& vocation, skills_t skill, uint32_t level, uint64_t progress, uint8_t percent)
+uint32_t getExtraLevels(const Vocation& vocation, skills_t skill, uint32_t level, uint64_t progress, uint8_t percent,
+                        Progress* bars)
 {
 	if (percent == 0) {
+		if (bars) {
+			*bars = {};
+		}
 		return 0;
 	}
 
@@ -431,7 +444,7 @@ uint32_t getExtraLevels(const Vocation& vocation, skills_t skill, uint32_t level
 		                   });
 		it = curves.emplace(std::pair{source, skill}, std::move(curve)).first;
 	}
-	return it->second.getExtraLevels(level, progress, percent);
+	return it->second.getExtraLevels(level, progress, percent, bars);
 }
 
 Policy getPolicy()

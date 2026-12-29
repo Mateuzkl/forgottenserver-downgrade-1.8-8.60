@@ -4,6 +4,7 @@
 #include "otpch.h"
 
 #include "items.h"
+#include "game.h"
 #include "protocolgame.h"
 
 #include "movement.h"

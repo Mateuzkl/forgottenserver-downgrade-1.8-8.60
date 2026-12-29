@@ -512,19 +512,22 @@ void Player::refreshLoyalty(bool notify /* = true*/)
 
 bool Player::updateLoyaltySkill(uint8_t skill)
 {
-	const auto bonus = static_cast<uint16_t>(
-	    loyaltyPercent == 0 ? 0
-	                        : Loyalty::getExtraLevels(*vocation, static_cast<skills_t>(skill), skills[skill].level,
-	                                                  skills[skill].tries, loyaltyPercent));
-	return std::exchange(loyaltySkillBonus[skill], bonus) != bonus;
+	auto& bars = loyaltyProgress[skill];
+	const auto old = bars;
+	const auto bonus = static_cast<uint16_t>(Loyalty::getExtraLevels(
+	    *vocation, static_cast<skills_t>(skill), skills[skill].level, skills[skill].tries, loyaltyPercent, &bars));
+	return std::exchange(loyaltySkillBonus[skill], bonus) != bonus ||
+	       (isFonticakClient() && (old.trained / 100 != bars.trained / 100 || old.effective / 100 != bars.effective / 100));
 }
 
 bool Player::updateLoyaltyMagic()
 {
+	auto& bars = loyaltyProgress[SKILL_MAGLEVEL];
+	const auto old = bars;
 	const auto bonus = static_cast<uint16_t>(
-	    loyaltyPercent == 0 ? 0
-	                        : Loyalty::getExtraLevels(*vocation, SKILL_MAGLEVEL, magLevel, manaSpent, loyaltyPercent));
-	return std::exchange(loyaltyMagicBonus, bonus) != bonus;
+	    Loyalty::getExtraLevels(*vocation, SKILL_MAGLEVEL, magLevel, manaSpent, loyaltyPercent, &bars));
+	return std::exchange(loyaltyMagicBonus, bonus) != bonus ||
+	       (isFonticakClient() && (old.trained / 100 != bars.trained / 100 || old.effective / 100 != bars.effective / 100));
 }
 
 bool Player::canMoveOwnItems(const Item* item) const
