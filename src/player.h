@@ -13,6 +13,7 @@
 #include "enums.h"
 #include "groups.h"
 #include "guild.h"
+#include "loyalty.h"
 #include "outfit.h"
 #include "party.h"
 #include "protocolgame.h"
@@ -638,6 +639,7 @@ public:
 	uint8_t getLoyaltyPercent() const { return loyaltyPercent; }
 	uint16_t getLoyaltySkillBonus(uint8_t skill) const { return loyaltySkillBonus[skill]; }
 	uint16_t getLoyaltyMagicBonus() const { return loyaltyMagicBonus; }
+	Loyalty::Progress getLoyaltyProgress(uint8_t skill) const { return loyaltyProgress[skill]; }
 	// After a change of points, settings, vocation or load.
 	void refreshLoyalty(bool notify = true);
 	// After a change of level or progress. True when the bonus changed; the caller sends it.
@@ -1801,6 +1803,8 @@ public:
 	int32_t totalDropBonus = 0;
 
 private:
+	void notifyLoyaltyProgress(skills_t skill, Loyalty::Progress previous, bool bonusChanged);
+
 	mutable std::shared_ptr<KV> cachedPlayerSettings_;
 
 	struct PreyCombatBonus {
@@ -1986,6 +1990,7 @@ private:
 	int64_t loyaltyDay = 0; // last paid day included in loyaltyPoints, 0 after loading
 	uint16_t loyaltySkillBonus[SKILL_LAST + 1] = {};
 	uint16_t loyaltyMagicBonus = 0;
+	Loyalty::Progress loyaltyProgress[SKILL_MAGLEVEL + 1] = {};
 	uint8_t loyaltyPercent = 0;
 	uint32_t actionTaskEvent = 0;
 	uint32_t nextStepEvent = 0;

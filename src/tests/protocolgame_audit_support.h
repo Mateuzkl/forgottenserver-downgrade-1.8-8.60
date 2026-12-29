@@ -15,6 +15,7 @@ struct ProtocolGameAuditTestAccess
 		return protocol.canSee(position);
 	}
 	static void otc(ProtocolGame& protocol, bool enabled) { protocol.isOTC = enabled; }
+	static void bindPlayerClient(ProtocolGame& protocol) { protocol.bindPlayerClient(); }
 	static void skills(ProtocolGame& protocol) { protocol.sendSkills(); }
 	static void loyalty(ProtocolGame& protocol) { protocol.sendLoyalty(); }
 	static void loyaltyOffer(ProtocolGame& protocol) { protocol.sendLoyaltyOffer(); }

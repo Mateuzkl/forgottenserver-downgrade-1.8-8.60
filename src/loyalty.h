@@ -44,6 +44,14 @@ Status getStatus(uint32_t points);
 // "a Scout of Forgotten", or empty without a title.
 std::string getTitleOfRealm(uint32_t points);
 
+// Hundredths of a percent, each relative to its own level's next cost.
+struct Progress
+{
+	uint16_t trained = 0;
+	uint16_t effective = 0;
+	bool operator==(const Progress&) const = default;
+};
+
 // Accumulated cost of the levels after `first`, computed once and only as far as needed.
 class Curve
 {
@@ -52,7 +60,7 @@ public:
 
 	Curve(uint32_t first, Cost cost) : cost{std::move(cost)}, first{first}, lastCost{this->cost(first)} {}
 
-	uint32_t getExtraLevels(uint32_t level, uint64_t progress, uint8_t percent);
+	uint32_t getExtraLevels(uint32_t level, uint64_t progress, uint8_t percent, Progress* bars = nullptr);
 
 private:
 	bool extend(uint32_t level);
@@ -66,7 +74,8 @@ private:
 
 // Whole levels that `percent` of the accumulated progress adds to the trained level.
 // `skill` is a normal skill or SKILL_MAGLEVEL; `progress` are the tries or mana of the next level.
-uint32_t getExtraLevels(const Vocation& vocation, skills_t skill, uint32_t level, uint64_t progress, uint8_t percent);
+uint32_t getExtraLevels(const Vocation& vocation, skills_t skill, uint32_t level, uint64_t progress, uint8_t percent,
+                        Progress* bars = nullptr);
 
 // What a process wants the shared database to do. Every world must use the same policy.
 struct Policy

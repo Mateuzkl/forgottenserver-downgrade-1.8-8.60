@@ -928,13 +928,8 @@ void ProtocolGame::finishLogin(uint32_t reservedGuid, uint32_t accountId, bool l
 	}
 	IOLoginData::loadPlayerWorldData(player.get());
 
-	player->client->setOwner(getThis());
+	bindPlayerClient();
 	player->setOperatingSystem(operatingSystem);
-	player->client->isOTCv8 = isOTCv8;
-	player->client->isMehah = isMehah;
-	player->client->isOTC = isOTC;
-	player->client->isAstraClient = isAstraClient;
-	player->client->isFonticakClient = isFonticakClient;
 	if (!g_game.placeCreature(player.get(), player->getLoginPosition())) {
 		if (!g_game.placeCreature(player.get(), player->getTemplePosition(), false, true)) {
 			g_game.releaseLogin(reservedGuid);
@@ -1073,16 +1068,7 @@ void ProtocolGame::connect(uint32_t playerId, OperatingSystem_t operatingSystem)
 	player->setOperatingSystem(operatingSystem);
 	player->isConnecting = false;
 
-	if (!player->client) {
-		player->client = std::make_shared<ProtocolSpectator>(getThis());
-	} else {
-		player->client->setOwner(getThis());
-	}
-	player->client->isOTCv8 = isOTCv8;
-	player->client->isMehah = isMehah;
-	player->client->isOTC = isOTC;
-	player->client->isAstraClient = isAstraClient;
-	player->client->isFonticakClient = isFonticakClient;
+	bindPlayerClient();
 	sendAddCreature(player.get(), player->getPosition(), 0);
 	sendLootContainers();
 	sendLoyaltyOffer();
@@ -4474,10 +4460,24 @@ void ProtocolGame::sendSkills()
 	writeToOutputBuffer(msg);
 }
 
+void ProtocolGame::bindPlayerClient()
+{
+	if (!player->client) {
+		player->client = std::make_shared<ProtocolSpectator>(getThis());
+	} else {
+		player->client->setOwner(getThis());
+	}
+	player->client->isOTCv8 = isOTCv8;
+	player->client->isMehah = isMehah;
+	player->client->isOTC = isOTC;
+	player->client->isAstraClient = isAstraClient;
+	player->client->isFonticakClient = isFonticakClient;
+}
+
 void ProtocolGame::sendLoyaltyOffer()
 {
 	// Clients that do not know the channel ignore it and never answer, so they get nothing else.
-	if (isAstraClient && !offeredLoyalty && ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED)) {
+	if ((isAstraClient || isFonticakClient) && !offeredLoyalty && ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED)) {
 		offeredLoyalty = true;
 		sendExtendedOpcode(LOYALTY_OPCODE, fmt::format("{{\"v\":{:d},\"offer\":true}}", LOYALTY_PROTOCOL_VERSION));
 	}
@@ -4492,6 +4492,16 @@ void ProtocolGame::sendLoyalty()
 	const bool enabled = ConfigManager::getBoolean(ConfigManager::LOYALTY_SYSTEM_ENABLED);
 	const uint32_t points = enabled ? player->getLoyaltyPoints() : 0;
 	const auto status = Loyalty::getStatus(points);
+	std::string progress;
+	if (isFonticakClient && enabled && player->getLoyaltyPercent() > 0) {
+		// Optional v1 extension: seven combat skills followed by Magic Level.
+		progress = ",\"progress\":[";
+		for (uint8_t i = SKILL_FIRST; i <= SKILL_MAGLEVEL; ++i) {
+			const auto bar = player->getLoyaltyProgress(i);
+			progress += fmt::format("{}[{},{}]", i == SKILL_FIRST ? "" : ",", bar.trained, bar.effective);
+		}
+		progress += ']';
+	}
 	std::string skills;
 	for (uint8_t i = SKILL_FIRST; i <= SKILL_LAST; ++i) {
 		skills += fmt::format("{:s}{:d}", i == SKILL_FIRST ? "" : ",", player->getLoyaltySkillBonus(i));
@@ -4501,10 +4511,10 @@ void ProtocolGame::sendLoyalty()
 	    LOYALTY_OPCODE,
 	    fmt::format("{{\"v\":{:d},\"on\":{},\"points\":{:d},\"percent\":{:d},\"title\":\"{:s}\","
 	                "\"nextTitle\":\"{:s}\",\"nextTitlePoints\":{:d},\"nextPercent\":{:d},\"nextPercentPoints\":{:d},"
-	                "\"magic\":{:d},\"skills\":[{:s}]}}",
+	                "\"magic\":{:d},\"skills\":[{:s}]{:s}}}",
 	                LOYALTY_PROTOCOL_VERSION, enabled, points, status.percent, status.title, status.nextTitle.name,
 	                status.nextTitle.points, status.nextBonus.percent, status.nextBonus.points,
-	                player->getLoyaltyMagicBonus(), skills));
+	                player->getLoyaltyMagicBonus(), skills, progress));
 }
 
 void ProtocolGame::sendPing()
@@ -7512,7 +7522,7 @@ void ProtocolGame::parseExtendedOpcode(NetworkMessage& msg)
 	}
 
 	if (opcode == LOYALTY_OPCODE) {
-		if (!isSpectator && isAstraClient && player && buffer == "1" && !supportsLoyalty) {
+		if (!isSpectator && (isAstraClient || isFonticakClient) && player && buffer == "1" && !supportsLoyalty) {
 			supportsLoyalty = true;
 			sendLoyalty();
 		}

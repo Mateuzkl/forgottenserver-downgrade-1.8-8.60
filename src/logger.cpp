@@ -739,3 +739,9 @@ void setupLoggerSignalHandlers()
 	sigaction(SIGABRT, &action, nullptr);
 #endif
 }
+
+// Keep the Windows aliases local when compiling multiple sources in a unity build.
+#ifdef _WIN32
+#undef write
+#undef STDERR_FILENO
+#endif
