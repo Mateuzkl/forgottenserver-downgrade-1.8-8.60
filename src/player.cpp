@@ -2118,9 +2118,9 @@ void Player::removeSkillTries(skills_t skill, uint64_t count, bool notify /* = f
 		skills[skill].level--;
 	}
 
-	skills[skill].tries = std::max<int32_t>(0, skills[skill].tries - count);
+	skills[skill].tries -= count; // The loop above guarantees count <= tries.
 	skills[skill].percent =
-	   Player::getBasisPointLevel(skills[skill].tries, vocation->getReqSkillTries(skill, skills[skill].level)) / 100;
+	    Player::getBasisPointLevel(skills[skill].tries, vocation->getReqSkillTries(skill, skills[skill].level + 1)) / 100;
 
 	const auto previous = loyaltyProgress[skill];
 	const bool loyaltyChanged = updateLoyaltySkill(skill);
@@ -10464,7 +10464,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 	bool loyaltyChanged = false;
 	const auto previous = loyaltyProgress[skill];
 	uint32_t oldSkillValue, newSkillValue;
-	long double oldPercentToNextLevel, newPercentToNextLevel;
+	long double oldPercentToNextLevel, newPercentToNextLevel = 0;
 
 	if (skill == SKILL_MAGLEVEL) {
 		uint64_t currReqMana = vocation->getReqMana(magLevel);
@@ -10475,7 +10475,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 		}
 
 		oldSkillValue = magLevel;
-		oldPercentToNextLevel = static_cast<long double>(manaSpent * 100) / nextReqMana;
+		oldPercentToNextLevel = static_cast<long double>(manaSpent) * 100 / nextReqMana;
 
 		g_events->eventPlayerOnGainSkillTries(this, SKILL_MAGLEVEL, tries, true);
 		uint32_t currMagLevel = magLevel;
@@ -10508,10 +10508,10 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 
 		uint8_t newPercent;
 		if (nextReqMana > currReqMana) {
+			newPercentToNextLevel = static_cast<long double>(manaSpent) * 100 / nextReqMana;
 			newPercent = Player::getBasisPointLevel(manaSpent, nextReqMana) / 100;
 		} else {
 			newPercent = 0;
-			newPercentToNextLevel = 0;
 		}
 
 		if (newPercent != magLevelPercent) {
@@ -10528,7 +10528,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 		}
 
 		oldSkillValue = skills[skill].level;
-		oldPercentToNextLevel = static_cast<long double>(skills[skill].tries * 100) / nextReqTries;
+		oldPercentToNextLevel = static_cast<long double>(skills[skill].tries) * 100 / nextReqTries;
 
 		g_events->eventPlayerOnGainSkillTries(this, skill, tries, true);
 		uint32_t currSkillLevel = skills[skill].level;
@@ -10563,10 +10563,10 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 
 		uint8_t newPercent;
 		if (nextReqTries > currReqTries) {
-			newPercent = Player::getBasisPointLevel(skills[skill].tries, nextReqTries);
+			newPercentToNextLevel = static_cast<long double>(skills[skill].tries) * 100 / nextReqTries;
+			newPercent = Player::getBasisPointLevel(skills[skill].tries, nextReqTries) / 100;
 		} else {
 			newPercent = 0;
-			newPercentToNextLevel = 0;
 		}
 
 		if (skills[skill].percent != newPercent) {
@@ -10579,15 +10579,13 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries)
 
 	loyaltyChanged |= skill == SKILL_MAGLEVEL ? updateLoyaltyMagic() : updateLoyaltySkill(skill);
 	notifyLoyaltyProgress(skill, previous, loyaltyChanged);
-	if (loyaltyChanged) {
-		sendUpdate = true;
+	sendUpdate |= loyaltyChanged;
+	if (sendUpdate) {
 		if (skill == SKILL_MAGLEVEL) {
 			sendStats();
+		} else {
+			sendSkills();
 		}
-	}
-
-	if (sendUpdate) {
-		sendSkills();
 	}
 
 	sendTextMessage(

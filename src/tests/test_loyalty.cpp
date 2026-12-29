@@ -376,21 +376,38 @@ TEST_CASE(loyalty_packets)
 	};
 	checkBars(answered, "[800,1200]", "[0,4545]", "[100,150]");
 	// Exercise the player's outgoing protocol, without explicitly asking for another snapshot.
-	const auto train = [&](auto action, bool fractionalOnly = false) {
+	const auto train = [&](auto action, uint8_t trailingOpcode) {
 		const auto data = packet(action);
 		CHECK(data.size() >= 4 && data[0] == 0x32 && data[1] == 154);
 		const size_t length = data[2] + data[3] * 256u;
 		CHECK(data.size() >= length + 4);
-		if (fractionalOnly) {
+		if (trailingOpcode != 0) {
+			CHECK(data.size() > length + 4 && data[length + 4] == trailingOpcode);
+		} else {
 			CHECK(data.size() == length + 4); // No redundant skills or stats packet.
 		}
 		return std::string(data.begin() + 4, data.begin() + 4 + length);
 	};
-	checkBars(train([&] { player->addSkillAdvance(SKILL_SWORD, 2); }), "[1200,1800]", "[0,4545]", "[100,150]");
-	checkBars(train([&] { player->addManaSpent(16); }), "[1200,1800]", "[0,4545]", "[200,300]");
+	constexpr uint8_t skillsOpcode = 0xA1, statsOpcode = 0xA0;
+	checkBars(train([&] { player->addSkillAdvance(SKILL_SWORD, 2); }, skillsOpcode), "[1200,1800]", "[0,4545]", "[100,150]");
+	checkBars(train([&] { player->addManaSpent(16); }, statsOpcode), "[1200,1800]", "[0,4545]", "[200,300]");
 	// Both values stay within their current whole percent.
-	checkBars(train([&] { player->addSkillAdvance(SKILL_SHIELD, 1); }, true), "[1200,1800]", "[90,4636]", "[200,300]");
-	checkBars(train([&] { player->addManaSpent(1); }, true), "[1200,1800]", "[90,4636]", "[206,306]");
+	checkBars(train([&] { player->addSkillAdvance(SKILL_SHIELD, 1); }, 0), "[1200,1800]", "[90,4636]", "[200,300]");
+	checkBars(train([&] { player->addManaSpent(1); }, 0), "[1200,1800]", "[90,4636]", "[206,306]");
+
+	// Offline training can be invoked on a connected player, even without a bonus level change.
+	checkBars(train([&] { player->addOfflineTrainingTries(SKILL_SWORD, 2); }, skillsOpcode),
+	          "[1600,2400]", "[90,4636]", "[206,306]");
+	CHECK(player->getSkillPercent(SKILL_SWORD) == 16);
+	checkBars(train([&] { player->addOfflineTrainingTries(SKILL_MAGLEVEL, 16); }, statsOpcode),
+	          "[1600,2400]", "[90,4636]", "[306,456]");
+	CHECK(player->getMagicLevelPercent() == 3);
+	checkBars(train([&] { player->removeSkillTries(SKILL_SWORD, 2, true); }, skillsOpcode),
+	          "[1200,1800]", "[90,4636]", "[306,456]");
+	CHECK(player->getSkillPercent(SKILL_SWORD) == 12);
+	checkBars(train([&] { player->removeManaSpent(16, true); }, statsOpcode),
+	          "[1200,1800]", "[90,4636]", "[206,306]");
+	CHECK(player->getMagicLevelPercent() == 2);
 	CHECK(player->getLoyaltySkillBonus(SKILL_SWORD) == 0 && player->getLoyaltySkillBonus(SKILL_SHIELD) == 0);
 	CHECK(player->getLoyaltyMagicBonus() == 0);
 
