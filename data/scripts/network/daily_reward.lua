@@ -44,12 +44,12 @@ local DAILY_REWARDS = {
 }
 
 local STREAK_DESCRIPTIONS = {
-	"Reward streak 2: resting area bonuses are kept active.",
-	"Reward streak 3: daily reward progress is protected for regular play.",
-	"Reward streak 4: resting area regeneration bonuses are improved.",
-	"Reward streak 5: daily reward streak bonuses become stronger.",
-	"Reward streak 6: resting area bonuses are extended.",
-	"Reward streak 7: maximum daily reward streak bonus is active.",
+	"Hit Points Regeneration",
+	"Mana Regeneration",
+	"Double Stamina Regeneration",
+	"Double Hit Points Regeneration",
+	"Double Mana Regeneration",
+	"Soul Points Regeneration",
 }
 
 local schemaChecked = false
@@ -255,7 +255,7 @@ local function sendDailyReward(player)
 		out:addString(description)
 		out:addByte(i + 1)
 	end
-	out:addByte(1)
+	out:addByte(2) -- Free accounts unlock the first two bonuses.
 	return out:sendToPlayer(player)
 end
 

@@ -1747,6 +1747,8 @@ public:
 	void setStaminaMinutes(uint16_t newStamina) { staminaMinutes = std::min<uint16_t>(2520, newStamina); }
 
 	void updateStaminaRegen(int64_t timePassed);
+	uint8_t getRestingAreaLevel() const { return restingAreaLevel; }
+	void updateRestingArea(uint32_t interval = 0, bool force = false);
 	void stopStaminaPzRegen() { staminaPzActive = false; }
 	void stopStaminaTrainerRegen() { staminaTrainerActive = false; }
 	bool isTrainerTarget(Creature* creature) const;
@@ -2052,6 +2054,10 @@ private:
 	int16_t lastDepotId = -1;
 
 	int64_t staminaPzTicks = 0;
+	uint16_t getStaminaPzGain() const;
+	uint8_t restingAreaLevel = 0;
+	bool restingStaminaBonus = false;
+	uint32_t restingSoulTicks = 0;
 	int64_t staminaTrainerTicks = 0;
 
 	uint32_t staminaPzOrangeDelayMs = 0;

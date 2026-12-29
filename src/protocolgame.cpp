@@ -1071,6 +1071,7 @@ void ProtocolGame::connect(uint32_t playerId, OperatingSystem_t operatingSystem)
 	bindPlayerClient();
 	sendAddCreature(player.get(), player->getPosition(), 0);
 	sendLootContainers();
+	player->updateRestingArea(0, true);
 	sendLoyaltyOffer();
 	player->lastIP = player->getIP();
 	player->lastLoginSaved = std::max<time_t>(time(nullptr), player->lastLoginSaved + 1);

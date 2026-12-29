@@ -1101,8 +1101,14 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 	internalHealthTicks += interval;
 	internalManaTicks += interval;
 
-	if (creature->getZone() == ZONE_PROTECTION) {
-		return ConditionGeneric::executeCondition(creature, interval);
+	const bool resting = creature->getZone() == ZONE_PROTECTION;
+	uint8_t level = 0;
+	if (resting) {
+		const auto* owner = creature->getPlayer();
+		level = owner ? owner->getRestingAreaLevel() : 0;
+		if (level < 2) {
+			return ConditionGeneric::executeCondition(creature, interval);
+		}
 	}
 
 	if (internalHealthTicks >= healthTicks) {
@@ -1116,7 +1122,7 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 			}
 
 			int32_t realHealthGain = creature->getHealth();
-			creature->changeHealth(healAmount);
+			creature->changeHealth(level >= 5 ? 2 * healAmount : healAmount);
 			realHealthGain = creature->getHealth() - realHealthGain;
 
 			if (isBuff && realHealthGain > 0) {
@@ -1146,7 +1152,7 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 		}
 	}
 
-	if (internalManaTicks >= manaTicks) {
+	if ((!resting || level >= 3) && internalManaTicks >= manaTicks) {
 		internalManaTicks = 0;
 
 		if (auto player = creature->getPlayer()) {
@@ -1158,7 +1164,7 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 				}
 
 				int32_t realManaGain = player->getMana();
-				player->changeMana(manaAmount);
+				player->changeMana(level >= 6 ? 2 * manaAmount : manaAmount);
 				realManaGain = player->getMana() - realManaGain;
 
 				if (isBuff && realManaGain > 0) {

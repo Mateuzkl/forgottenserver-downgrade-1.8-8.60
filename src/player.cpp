@@ -3074,8 +3074,75 @@ void Player::onFollowCreatureDisappear(bool isLogout)
 	}
 }
 
+uint16_t Player::getStaminaPzGain() const
+{
+	const auto base = std::clamp<int64_t>(ConfigManager::getInteger(ConfigManager::STAMINA_PZ_GAIN), 0, 2520);
+	return static_cast<uint16_t>(base * (restingStaminaBonus ? 2 : 1));
+}
+
+void Player::updateRestingArea(uint32_t interval, bool force)
+{
+	// The 8.60 map uses protection zones for resting. Level 1 means no bonus yet.
+	uint8_t level = 0;
+	if (getZone() == ZONE_PROTECTION) {
+		level = 1;
+		const auto lastDay = getStorageValue(STORAGE_DAILY_REWARD_LAST_DAY).value_or(0);
+		const auto today = time(nullptr) / 86400;
+		// Mirror daily_reward.lua at UTC rollover without spending jokers twice.
+		if (lastDay > 0 && lastDay <= today &&
+		    (lastDay >= today - 1 || getStorageValue(STORAGE_DAILY_REWARD_JOKER_TOKENS).value_or(0) >= today - lastDay - 1)) {
+			level = static_cast<uint8_t>(std::clamp<int64_t>(getStorageValue(STORAGE_DAILY_REWARD_STREAK).value_or(1),
+			                                                1, isPremium() ? 7 : 3));
+		}
+	}
+	const bool staminaBonus = level >= 4 && ConfigManager::getBoolean(ConfigManager::STAMINA_PZ) &&
+	                          ConfigManager::getInteger(ConfigManager::STAMINA_PZ_GAIN) > 0;
+	if (level < 7 || soul >= vocation->getSoulMax()) {
+		restingSoulTicks = 0;
+	} else if (const uint32_t delay = vocation->getSoulGainTicks() * 1000u) {
+		restingSoulTicks += interval;
+		if (restingSoulTicks >= delay) {
+			restingSoulTicks -= delay;
+			changeSoul(1);
+		}
+	}
+	if (!force && level == restingAreaLevel && staminaBonus == restingStaminaBonus) {
+		return;
+	}
+	restingAreaLevel = level;
+	restingStaminaBonus = staminaBonus;
+	if (!isFonticakClient()) {
+		return;
+	}
+
+	std::string text;
+	if (level == 1) {
+		text = "Resting Area. Claim your daily reward 2 days in a row to unlock bonuses.";
+	} else if (level >= 2) {
+		text = "Active Resting Area Bonuses: ";
+		text += level >= 5 ? "Double Hit Points Regeneration" : "Hit Points Regeneration";
+		if (level >= 3) {
+			text += level >= 6 ? ",\nDouble Mana Regeneration" : ",\nMana Regeneration";
+		}
+		if (staminaBonus) {
+			text += ", Double Stamina Regeneration";
+		}
+		if (level >= 7) {
+			text += ",\nSoul Points Regeneration";
+		}
+		text += ".";
+	}
+	NetworkMessage msg;
+	msg.addByte(0xA9); // GameServerSendRestingAreaState
+	msg.addByte(level > 0 ? 1 : 0);
+	msg.addByte(level);
+	msg.addString(text);
+	sendNetworkMessage(msg);
+}
+
 void Player::onChangeZone(ZoneType_t zone)
 {
+	updateRestingArea();
 	if (zone == ZONE_PROTECTION) {
 		if (!attackedCreature.expired() && !hasFlag(PlayerFlag_IgnoreProtectionZone)) {
 			setAttackedCreature(nullptr);
@@ -3091,7 +3158,7 @@ void Player::onChangeZone(ZoneType_t zone)
 			if (staminaMinutes < 2520) {
 				staminaPzActive = true;
 				uint32_t delay = (staminaMinutes > 2400) ? staminaPzGreenDelayMs / (60 * 1000) : staminaPzOrangeDelayMs / (60 * 1000);
-				uint32_t gain = ConfigManager::getInteger(ConfigManager::STAMINA_PZ_GAIN);
+				const auto gain = getStaminaPzGain();
 				sendTextMessage(MESSAGE_STATUS_SMALL, fmt::format("You're in the protection zone. Every {} minutes, gain {} stamina.", delay, gain));
 			} else {
 				staminaPzActive = false;
@@ -3104,7 +3171,9 @@ void Player::onChangeZone(ZoneType_t zone)
 		}
 	} else {
 		// Stop stamina regeneration when leaving protection zone
-		sendTextMessage(MESSAGE_STATUS_SMALL, "You are no longer refilling stamina, since you left a regeneration zone.");
+		if (staminaPzActive) {
+			sendTextMessage(MESSAGE_STATUS_SMALL, "You are no longer refilling stamina, since you left a regeneration zone.");
+		}
 		staminaPzActive = false;
 
 		if (wasMounted) {
@@ -3157,7 +3226,7 @@ void Player::updateStaminaRegen(int64_t timePassed)
 		
 		if (staminaPzTicks >= delayMs) {
 			staminaPzTicks -= delayMs;
-			uint16_t gain = ConfigManager::getInteger(ConfigManager::STAMINA_PZ_GAIN);
+			const auto gain = std::min<uint16_t>(2520 - staminaMinutes, getStaminaPzGain());
 			setStaminaMinutes(staminaMinutes + gain);
 			sendStats();
 			sendTextMessage(MESSAGE_STATUS_SMALL, fmt::format("It has been regenerated {} of stamina due to being in the protection zone.", gain));
@@ -3783,7 +3852,10 @@ void Player::onThink(uint32_t interval)
 		sendStats();
 	}
 
-	// Update stamina regeneration
+	// Refresh streaks on claims, premium changes and day rollover, even while idle.
+	if (getZone() == ZONE_PROTECTION || restingAreaLevel != 0) {
+		updateRestingArea(interval);
+	}
 	updateStaminaRegen(interval);
 }
 
