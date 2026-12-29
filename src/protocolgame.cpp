@@ -928,13 +928,8 @@ void ProtocolGame::finishLogin(uint32_t reservedGuid, uint32_t accountId, bool l
 	}
 	IOLoginData::loadPlayerWorldData(player.get());
 
-	player->client->setOwner(getThis());
+	bindPlayerClient();
 	player->setOperatingSystem(operatingSystem);
-	player->client->isOTCv8 = isOTCv8;
-	player->client->isMehah = isMehah;
-	player->client->isOTC = isOTC;
-	player->client->isAstraClient = isAstraClient;
-	player->client->isFonticakClient = isFonticakClient;
 	if (!g_game.placeCreature(player.get(), player->getLoginPosition())) {
 		if (!g_game.placeCreature(player.get(), player->getTemplePosition(), false, true)) {
 			g_game.releaseLogin(reservedGuid);
@@ -1073,16 +1068,7 @@ void ProtocolGame::connect(uint32_t playerId, OperatingSystem_t operatingSystem)
 	player->setOperatingSystem(operatingSystem);
 	player->isConnecting = false;
 
-	if (!player->client) {
-		player->client = std::make_shared<ProtocolSpectator>(getThis());
-	} else {
-		player->client->setOwner(getThis());
-	}
-	player->client->isOTCv8 = isOTCv8;
-	player->client->isMehah = isMehah;
-	player->client->isOTC = isOTC;
-	player->client->isAstraClient = isAstraClient;
-	player->client->isFonticakClient = isFonticakClient;
+	bindPlayerClient();
 	sendAddCreature(player.get(), player->getPosition(), 0);
 	sendLootContainers();
 	sendLoyaltyOffer();
@@ -4472,6 +4458,20 @@ void ProtocolGame::sendSkills()
 	NetworkMessage msg;
 	AddPlayerSkills(msg);
 	writeToOutputBuffer(msg);
+}
+
+void ProtocolGame::bindPlayerClient()
+{
+	if (!player->client) {
+		player->client = std::make_shared<ProtocolSpectator>(getThis());
+	} else {
+		player->client->setOwner(getThis());
+	}
+	player->client->isOTCv8 = isOTCv8;
+	player->client->isMehah = isMehah;
+	player->client->isOTC = isOTC;
+	player->client->isAstraClient = isAstraClient;
+	player->client->isFonticakClient = isFonticakClient;
 }
 
 void ProtocolGame::sendLoyaltyOffer()

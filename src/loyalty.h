@@ -49,6 +49,7 @@ struct Progress
 {
 	uint16_t trained = 0;
 	uint16_t effective = 0;
+	bool operator==(const Progress&) const = default;
 };
 
 // Accumulated cost of the levels after `first`, computed once and only as far as needed.

@@ -1803,6 +1803,8 @@ public:
 	int32_t totalDropBonus = 0;
 
 private:
+	void notifyLoyaltyProgress(skills_t skill, Loyalty::Progress previous, bool bonusChanged);
+
 	mutable std::shared_ptr<KV> cachedPlayerSettings_;
 
 	struct PreyCombatBonus {

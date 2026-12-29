@@ -328,6 +328,14 @@ TEST_CASE(loyalty_packets)
 	ProtocolGameAuditTestAccess::otc(protocol, true);
 	const size_t otcSize = skills().size();
 	player->addSkillAdvance(SKILL_FIST, 3'000'000);
+	// Distinct progress for every slot, including Shielding at level 11 (110 tries to advance).
+	player->addSkillAdvance(SKILL_CLUB, 2);
+	player->addSkillAdvance(SKILL_SWORD, 4);
+	player->addSkillAdvance(SKILL_AXE, 6);
+	player->addSkillAdvance(SKILL_DISTANCE, 8);
+	player->addSkillAdvance(SKILL_SHIELD, 100);
+	player->addSkillAdvance(SKILL_FISHING, 10);
+	player->addManaSpent(16);
 	player->setLoyaltyPoints(3600);
 	const auto bytes = skills();
 	CHECK(bytes.size() == otcSize);
@@ -336,6 +344,7 @@ TEST_CASE(loyalty_packets)
 
 	// Fonticak receives the same offer. Neither client receives details until it answers.
 	ProtocolGameAuditTestAccess::effectSource(protocol, true, false, false);
+	ProtocolGameAuditTestAccess::bindPlayerClient(protocol);
 	CHECK(details().empty()); // loading the character asks for the details before the login ends
 	const std::string offered = text(offer());
 	CHECK(offered == std::string("\x32\x9A\x14\x00", 4) + R"({"v":1,"offer":true})");
@@ -357,9 +366,40 @@ TEST_CASE(loyalty_packets)
 	                    R"("nextPercent":0,"nextPercentPoints":0)") != std::string::npos);
 	CHECK(answered.find(fmt::format(R"("skills":[{:d},)", player->getLoyaltySkillBonus(SKILL_FIST))) != std::string::npos);
 	CHECK(static_cast<uint8_t>(answered[2]) + static_cast<uint8_t>(answered[3]) * 256 + 4u == answered.size());
-	CHECK(answered.find(R"("progress":[[)") != std::string::npos);
+	const auto fist = player->getLoyaltyProgress(SKILL_FIST);
+	const auto checkBars = [&](const std::string& message, std::string_view sword, std::string_view shield,
+	                           std::string_view magic) {
+		const auto expected = fmt::format(
+		    R"("progress":[[{},{}],[400,600],{},[1200,1800],[2666,4000],{},[5000,7500],{}])",
+		    fist.trained, fist.effective, sword, shield, magic);
+		CHECK(message.find(expected) != std::string::npos);
+	};
+	checkBars(answered, "[800,1200]", "[0,4545]", "[100,150]");
+	// Exercise the player's outgoing protocol, without explicitly asking for another snapshot.
+	const auto train = [&](auto action, bool fractionalOnly = false) {
+		const auto data = packet(action);
+		CHECK(data.size() >= 4 && data[0] == 0x32 && data[1] == 154);
+		const size_t length = data[2] + data[3] * 256u;
+		CHECK(data.size() >= length + 4);
+		if (fractionalOnly) {
+			CHECK(data.size() == length + 4); // No redundant skills or stats packet.
+		}
+		return std::string(data.begin() + 4, data.begin() + 4 + length);
+	};
+	checkBars(train([&] { player->addSkillAdvance(SKILL_SWORD, 2); }), "[1200,1800]", "[0,4545]", "[100,150]");
+	checkBars(train([&] { player->addManaSpent(16); }), "[1200,1800]", "[0,4545]", "[200,300]");
+	// Both values stay within their current whole percent.
+	checkBars(train([&] { player->addSkillAdvance(SKILL_SHIELD, 1); }, true), "[1200,1800]", "[90,4636]", "[200,300]");
+	checkBars(train([&] { player->addManaSpent(1); }, true), "[1200,1800]", "[90,4636]", "[206,306]");
+	CHECK(player->getLoyaltySkillBonus(SKILL_SWORD) == 0 && player->getLoyaltySkillBonus(SKILL_SHIELD) == 0);
+	CHECK(player->getLoyaltyMagicBonus() == 0);
+
 	ProtocolGameAuditTestAccess::effectSource(protocol, false, true, false);
-	CHECK(text(details()).find(R"("progress":)") == std::string::npos);
+	ProtocolGameAuditTestAccess::bindPlayerClient(protocol);
+	const auto astra = text(details());
+	CHECK(astra.find(R"("on":true,"points":3600)") != std::string::npos);
+	CHECK(astra.find(R"("skills":[)") != std::string::npos);
+	CHECK(astra.find(R"("progress":)") == std::string::npos);
 	CHECK(answer("1").empty()); // answered once per connection
 
 	configure(false);

@@ -84,9 +84,9 @@ dessa escolha. Precisa de MySQL 8 ou MariaDB 10.2 em diante.
 Os pacotes `0xA0` e `0xA1` não mudaram de formato e já levam o nível com o bônus. O detalhamento usa o
 extended opcode **154**, em JSON:
 
-1. servidor para Astra, após o login: `{"v":1,"offer":true}`. Só com o sistema ligado.
-2. Astra novo para servidor: `1`. Um Astra antigo ignora a oferta e não recebe mais nada.
-3. servidor para Astra: os campos abaixo, de novo a cada mudança.
+1. O servidor envia `{"v":1,"offer":true}` ao AstraClient ou Fonticak após o login, com o sistema ligado.
+2. O cliente responde com `1` quando aceita o canal. Clientes que ignoram a oferta não recebem os detalhes.
+3. O servidor envia os campos abaixo na resposta e nas atualizações.
 
 | Campo | Tipo e limite | Sentido |
 |---|---|---|
@@ -99,8 +99,19 @@ extended opcode **154**, em JSON:
 | `nextPercent`, `nextPercentPoints` | % e pontos | Próximo bônus, 0 no último |
 | `magic` | 0 a 65535, em níveis | Parte da fidelidade no Magic Level |
 | `skills` | 7 números, em níveis | Fist, Club, Sword, Axe, Distance, Shielding, Fishing |
+| `progress` | 8 pares de inteiros de 0 a 10000, opcional | Progresso do Fonticak em centésimos de ponto percentual |
 
-Um Astra novo em servidor antigo nunca recebe a oferta e não envia nada.
+A ordem de `progress` é Fist, Club, Sword, Axe, Distance, Shielding, Fishing e Magic Level.
+Cada par `[trained, effective]` indica o progresso no nível treinado e no nível atingido com
+fidelidade, respectivamente. O valor 10000 corresponde a 100%. Cada nível tem seu próprio custo.
+Por exemplo, `[5803,297]` com um nível extra indica 58,03% no nível treinado e 2,97% no seguinte.
+Nesse caso, a parte roxa completa a barra do nível treinado e a dica mostra o progresso no nível seguinte.
+Sem nível extra, a parte roxa vai de `trained` até `effective`.
+
+O servidor omite `progress` para o AstraClient, com o sistema desligado ou quando o percentual
+de fidelidade do personagem é zero. O Fonticak recebe uma atualização quando muda qualquer
+centésimo de um dos dois valores, mesmo sem ganhar um nível extra. Se o servidor não oferecer
+o canal, o cliente não envia nada.
 
 ## Migrações
 
@@ -141,6 +152,7 @@ Voltar atrás: desligue a opção, e os pontos ficam guardados. Para voltar o bi
 - [ ] Iniciar no Windows e no Linux com o sistema desligado: nada muda.
 - [ ] Ligar, entrar com uma conta com pontos: mensagem de login, Look, `!loyalty`, skills e Magic Level.
 - [ ] Astra: janela de skills, barra do topo e Cyclopedia mostram o mesmo número.
-- [ ] Astra antigo, cliente clássico ou DLL, e Fonticak: entram e mostram as skills.
+- [ ] Fonticak: conferir os oito pares e a atualização durante o treino de skills e Magic Level.
+- [ ] Astra antigo, cliente clássico ou DLL: entram e mostram as skills.
 - [ ] Ranking: categoria, páginas, filtro de vocação e My Rank.
 - [ ] Dois mundos ligados na virada das 00:00 UTC: um só paga e os dois atualizam.
