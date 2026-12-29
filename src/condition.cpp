@@ -1098,11 +1098,21 @@ void ConditionRegeneration::serialize(PropWriteStream& propWriteStream)
 
 bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interval)
 {
-	internalHealthTicks += interval;
-	internalManaTicks += interval;
+	const bool resting = creature->getZone() == ZONE_PROTECTION;
+	uint8_t level = 0;
+	if (resting) {
+		const auto* owner = creature->getPlayer();
+		level = owner ? owner->getRestingAreaLevel() : 0;
+		if (level < 2) {
+			return ConditionGeneric::executeCondition(creature, interval);
+		}
+	}
 
-	if (creature->getZone() == ZONE_PROTECTION) {
-		return ConditionGeneric::executeCondition(creature, interval);
+	// Only count time during which each regeneration bonus is unlocked.
+	internalHealthTicks += interval;
+	const bool canRegenMana = !resting || level >= 3;
+	if (canRegenMana) {
+		internalManaTicks += interval;
 	}
 
 	if (internalHealthTicks >= healthTicks) {
@@ -1116,7 +1126,7 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 			}
 
 			int32_t realHealthGain = creature->getHealth();
-			creature->changeHealth(healAmount);
+			creature->changeHealth(level >= 5 ? 2 * healAmount : healAmount);
 			realHealthGain = creature->getHealth() - realHealthGain;
 
 			if (isBuff && realHealthGain > 0) {
@@ -1146,7 +1156,7 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 		}
 	}
 
-	if (internalManaTicks >= manaTicks) {
+	if (canRegenMana && internalManaTicks >= manaTicks) {
 		internalManaTicks = 0;
 
 		if (auto player = creature->getPlayer()) {
@@ -1158,7 +1168,7 @@ bool ConditionRegeneration::executeCondition(Creature* creature, int32_t interva
 				}
 
 				int32_t realManaGain = player->getMana();
-				player->changeMana(manaAmount);
+				player->changeMana(level >= 6 ? 2 * manaAmount : manaAmount);
 				realManaGain = player->getMana() - realManaGain;
 
 				if (isBuff && realManaGain > 0) {

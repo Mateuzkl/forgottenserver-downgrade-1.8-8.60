@@ -44,12 +44,12 @@ local DAILY_REWARDS = {
 }
 
 local STREAK_DESCRIPTIONS = {
-	"Reward streak 2: resting area bonuses are kept active.",
-	"Reward streak 3: daily reward progress is protected for regular play.",
-	"Reward streak 4: resting area regeneration bonuses are improved.",
-	"Reward streak 5: daily reward streak bonuses become stronger.",
-	"Reward streak 6: resting area bonuses are extended.",
-	"Reward streak 7: maximum daily reward streak bonus is active.",
+	"Hit Points Regeneration",
+	"Mana Regeneration",
+	"Double Stamina Regeneration",
+	"Double Hit Points Regeneration",
+	"Double Mana Regeneration",
+	"Soul Points Regeneration",
 }
 
 local schemaChecked = false
@@ -146,8 +146,9 @@ end
 local function getDailyState(player)
 	local today = currentDailyDay()
 	local lastDay = getStorageNumber(player, STORAGES.lastDay, 0)
-	if lastDay == today then
-		return DAILY_STATE_ALREADY_CLAIMED
+	-- Preserve the streak without awarding a second claim if the clock moves back.
+	if lastDay >= today then
+		return DAILY_STATE_ALREADY_CLAIMED, (lastDay + 1) * 86400
 	end
 
 	if lastDay > 0 and lastDay < today - 1 then
@@ -255,7 +256,7 @@ local function sendDailyReward(player)
 		out:addString(description)
 		out:addByte(i + 1)
 	end
-	out:addByte(1)
+	out:addByte(2) -- Free accounts unlock the first two bonuses.
 	return out:sendToPlayer(player)
 end
 
@@ -278,18 +279,18 @@ local function sendOpenRewardWall(player, fromShrine)
 		return false
 	end
 
-	local dailyState = getDailyState(player)
+	local dailyState, nextClaim = getDailyState(player)
 	local taken = dailyState == DAILY_STATE_ALREADY_CLAIMED
 	local jokerTokens = getStorageNumber(player, STORAGES.jokerTokens, 0)
 
 	local out = NetworkMessage(player)
 	out:addByte(SERVER_PACKET_OPEN_REWARD_WALL)
 	out:addByte(fromShrine and 1 or 0)
-	out:addU32(taken and nextDailyReset() or 0)
+	out:addU32(nextClaim or 0)
 	out:addByte(getCurrentRewardIndex(player))
 	out:addByte(taken and 1 or 0)
 	if taken then
-		out:addString("You already claimed your daily reward. Come back after the next server save.")
+		out:addString("You already claimed your daily reward. Next claim: " .. os.date("!%Y-%m-%d %H:%M UTC", nextClaim) .. ".")
 		if jokerTokens > 0 then
 			out:addByte(1)
 			out:addU16(math.min(jokerTokens, 0xFFFF))
