@@ -222,3 +222,5 @@ TEST_CASE(lua_teleport_magic_effects_are_opt_in_and_instance_scoped)
 		std::rethrow_exception(failure);
 	}
 }
+
+TFS_TEST_MAIN()
