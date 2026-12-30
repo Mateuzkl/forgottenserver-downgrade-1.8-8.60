@@ -87,7 +87,12 @@ bool ScriptingManager::loadScriptSystems()
 	}
 
 	if (g_luaEnvironment.loadFile("data/lib/lib.lua") == -1) {
-		LOG_WARN("[Warning - ScriptingManager::loadScriptSystems] Can not load " "data/lib/lib.lua");
+		const auto error = g_luaEnvironment.getLastLuaError();
+		if (!error.empty()) {
+			LOG_ERROR(error);
+		}
+		LOG_ERROR("[ScriptingManager::loadScriptSystems] Failed to load data/lib/lib.lua; startup aborted.");
+		return false;
 	}
 
 #if defined(LUAJIT_VERSION)

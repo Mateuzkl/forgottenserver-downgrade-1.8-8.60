@@ -109,9 +109,9 @@ function serverstartup.onStartup()
 	if configManager.getBoolean(configKeys.CHECK_DUPLICATE_STORAGE_KEYS) then
 		local variableNames = {"AccountStorageKeys", "PlayerStorageKeys", "GlobalStorageKeys", "actionIds", "uniqueIds"}
 		for _, variableName in ipairs(variableNames) do
-			local duplicates = Game.checkDuplicateStorageKeys(variableName)
+			local duplicates, details = Game.checkDuplicateStorageKeys(variableName)
 			if duplicates then
-				local message = "Duplicate keys found: " .. table.concat(duplicates, ", ")
+				local message = "Duplicate keys found:\n  " .. table.concat(details, "\n  ")
 				print(">> Checking " .. variableName .. ": " .. message)
 			else
 				print(">> Checking " .. variableName .. ": No duplicate keys found.")

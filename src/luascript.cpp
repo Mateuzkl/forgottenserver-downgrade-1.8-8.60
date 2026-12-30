@@ -624,6 +624,7 @@ int32_t LuaScriptInterface::loadFile(std::string_view file, Npc* npc /* = nullpt
 
 int32_t LuaScriptInterface::loadFile(std::string_view file, const std::shared_ptr<Npc>& npc)
 {
+	lastLuaError.clear();
 	// loads file as a chunk at stack top
 	int ret = luaL_loadfile(luaState, file.data());
 	if (ret != 0) {

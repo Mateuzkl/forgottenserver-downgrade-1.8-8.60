@@ -400,7 +400,8 @@ loyaltyMaxBonusPercent = 50
 -- NOTE: forceMonsterTypesOnLoad loads all monster types on startup to validate them.
 -- You can disable it to save some memory if you don't see any errors at startup.
 -- bedOfflineTraining to true enables offline training while in bed. If set to false, the player can only sleep in bed without training.
--- checkDuplicateStorageKeys checks the values stored in the variables for duplicates.
+-- Core player, global and account storage IDs are always validated during loading.
+-- checkDuplicateStorageKeys enables an additional report for storage, action and unique IDs on startup.
 allowChangeOutfit = true
 freePremium = false
 kickIdlePlayerAfterMinutes = 15
