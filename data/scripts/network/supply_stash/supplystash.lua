@@ -39,6 +39,7 @@ local CATEGORY_CREATURE_PRODUCTS = 24
 local CATEGORY_FISTS = 25
 
 local supplyStashDepotSessions = {}
+local lastStowRequest = {}
 
 local blockedItems = {}
 for _, itemId in ipairs({
@@ -418,7 +419,7 @@ end
 -- If the player does not support the custom network protocol, no message is sent.
 -- @param player The player to receive the stash payload.
 -- @return `true` if the stash message was sent to the player, `false` otherwise.
-local function sendStash(player)
+local function sendStash(player, refreshOnly)
 	if not supportsCustomNetwork(player) then
 		return false
 	end
@@ -435,7 +436,8 @@ local function sendStash(player)
 		msg:addU32(rows[i].amount)
 		msg:addByte(rows[i].tier or 0)
 	end
-	msg:addU16(math.min(freeSlots, 0xFFFF))
+	-- Stow replies refresh an existing window, never reopen one that was closed.
+	msg:addU16(math.min(freeSlots, 0x7FFF) + (refreshOnly and 0x8000 or 0))
 	msg:addU16(SUPPLY_STASH_DETAILS_MARKER)
 	msg:addU16(rowCount)
 	for i = 1, rowCount do
@@ -532,7 +534,7 @@ local function stowAll(player)
 	collectDepotItems(player, items)
 	collectPlayerInventory(player, items)
 	stowBatch(player, items, "Put stashable items in your backpack or Depot Locker boxes 1 to 15.")
-	sendStash(player)
+	sendStash(player, true)
 end
 
 -- Checks whether the player has enough free capacity to carry the specified amount of an item type.
@@ -597,11 +599,21 @@ local function stowFromPosition(player, msg, action)
 	end
 	local source = NetworkGuard.readByte(msg)
 	local slot = NetworkGuard.readByte(msg)
-	local id = NetworkGuard.readU16(msg)
+	local id = NetworkGuard.readItemId(msg)
+	if not id or not NetworkGuard.canRead(msg, 4) then return end
 	local tier = NetworkGuard.readByte(msg)
 	local count = NetworkGuard.readU16(msg)
 	local refresh = NetworkGuard.readByte(msg)
-	if not refresh then return end
+	local requestId = NetworkGuard.readU32(msg)
+	if not requestId then
+		player:sendCancelMessage("Update your client to stow items safely.")
+		return
+	end
+	-- A successful removal can shift an identical stack into the same slot.
+	-- Consume each sequence number once, before looking up the current occupant.
+	local playerId = player:getId()
+	if requestId <= (lastStowRequest[playerId] or 0) then return end
+	lastStowRequest[playerId] = requestId
 
 	local item
 	if action == ACTION_STOW_CONTAINER and source == 0 then
@@ -615,10 +627,17 @@ local function stowFromPosition(player, msg, action)
 		end
 	elseif source >= CONST_SLOT_HEAD and source <= CONST_SLOT_AMMO then
 		item = player:getSlotItem(source)
+		if item and action == ACTION_STOW_ITEM and not ItemType(item:getId()):isStackable() then
+			player:sendCancelMessage("Move equipped gear into a backpack before stowing it.")
+			return
+		end
 	end
-	if not item or item:getId() ~= id or getItemTier(item) ~= tier
-			or (ItemType(id):isStackable() and item:getCount() ~= count) then
+	if not item or item:getId() ~= id or getItemTier(item) ~= tier then
 		player:sendCancelMessage("The item changed. Please try again.")
+		return
+	end
+	if ItemType(id):isStackable() and item:getCount() ~= count then
+		player:sendCancelMessage("Only whole stacks can be stowed. Check the stack and try again.")
 		return
 	end
 	if action == ACTION_STOW_CONTAINER then
@@ -630,7 +649,7 @@ local function stowFromPosition(player, msg, action)
 		local items = {}
 		collectSupplyItems(item, items)
 		stowBatch(player, items, "This container has no stashable items.")
-		if refresh == 1 then sendStash(player) end
+		if refresh == 1 then sendStash(player, true) end
 		return
 	end
 	if not isPristineSupplyItem(item) then
@@ -647,7 +666,7 @@ local function stowFromPosition(player, msg, action)
 		return
 	end
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Item stowed.")
-	if refresh == 1 then sendStash(player) end
+	if refresh == 1 then sendStash(player, true) end
 end
 
 local handler = PacketHandler(OPCODE_SUPPLY_STASH_REQUEST)
@@ -724,12 +743,14 @@ handler:register()
 local supplyStashSessionCleanup = CreatureEvent("CustomSupplyStashSessionCleanup")
 function supplyStashSessionCleanup.onLogout(player)
 	supplyStashDepotSessions[player:getId()] = nil
+	lastStowRequest[player:getId()] = nil
 	return true
 end
 supplyStashSessionCleanup:register()
 
 local supplyStashSessionInit = CreatureEvent("CustomSupplyStashSessionInit")
 function supplyStashSessionInit.onLogin(player)
+	lastStowRequest[player:getId()] = nil
 	player:registerEvent("CustomSupplyStashSessionCleanup")
 	return true
 end
