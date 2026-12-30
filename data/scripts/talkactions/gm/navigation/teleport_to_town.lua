@@ -12,7 +12,7 @@ function talkaction.onSay(player, words, param)
 	if player:getInstanceId() ~= 0 then
 		player:setInstanceIdRaw(0)
 	end
-	player:teleportTo(town:getTemplePosition())
+	player:teleportTo(town:getTemplePosition(), false, CONST_ME_TELEPORT)
 	return false
 end
 

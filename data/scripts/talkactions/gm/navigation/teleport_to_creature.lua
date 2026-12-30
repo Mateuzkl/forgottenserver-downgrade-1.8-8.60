@@ -11,7 +11,7 @@ function talkaction.onSay(player, words, param)
 	if player:getInstanceId() ~= targetInstanceId then
 		player:setInstanceIdRaw(targetInstanceId)
 	end
-	player:teleportTo(target:getPosition())
+	player:teleportTo(target:getPosition(), false, CONST_ME_TELEPORT)
 	return false
 end
 

@@ -14,7 +14,7 @@ function talk.onSay(player, words, param)
 		end
 
 		if x and y and z then
-			player:teleportTo(Position(x, y, z))
+			player:teleportTo(Position(x, y, z), false, CONST_ME_TELEPORT)
 		else
 			player:sendCancelMessage("Invalid coordinates. Usage: /pos x,y,z or /pos {x=x, y=y, z=z}")
 		end

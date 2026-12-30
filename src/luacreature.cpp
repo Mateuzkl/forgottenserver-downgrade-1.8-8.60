@@ -967,15 +967,15 @@ int luaCreatureRemove(lua_State* L)
 
 int luaCreatureTeleportTo(lua_State* L)
 {
-	// creature:teleportTo(position[, pushMovement = false[, magicEffect = CONST_ME_TELEPORT]])
+	// creature:teleportTo(position[, pushMovement = false[, magicEffect = CONST_ME_NONE]])
 	// Also accepts creature:teleportTo(position, magicEffect) for compatibility with doTeleportThing(uid, pos, effect).
 	bool pushMovement = false;
-	MagicEffectClasses magicEffect = CONST_ME_TELEPORT;
+	MagicEffectClasses magicEffect = CONST_ME_NONE;
 	if (isBoolean(L, 3)) {
 		pushMovement = getBoolean(L, 3, false);
-		magicEffect = getInteger<MagicEffectClasses>(L, 4, CONST_ME_TELEPORT);
+		magicEffect = getInteger<MagicEffectClasses>(L, 4, CONST_ME_NONE);
 	} else if (isInteger(L, 3)) {
-		magicEffect = getInteger<MagicEffectClasses>(L, 3, CONST_ME_TELEPORT);
+		magicEffect = getInteger<MagicEffectClasses>(L, 3, CONST_ME_NONE);
 	}
 
 	const Position& position = getPosition(L, 2);

@@ -13,7 +13,7 @@ function talkaction.onSay(player, words, param)
 		return false
 	end
 
-	player:teleportTo(position)
+	player:teleportTo(position, false, CONST_ME_TELEPORT)
 	return false
 end
 
