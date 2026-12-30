@@ -3,7 +3,7 @@ local talkaction = TalkAction("/down")
 function talkaction.onSay(player, words, param)
 	local position = player:getPosition()
 	position.z = position.z + 1
-	player:teleportTo(position)
+	player:teleportTo(position, false, CONST_ME_TELEPORT)
 	return false
 end
 

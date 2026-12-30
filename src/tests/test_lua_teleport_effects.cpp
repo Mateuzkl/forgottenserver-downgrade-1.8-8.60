@@ -81,7 +81,7 @@ struct Viewer
 void runLua(lua_State* L, const std::string& code)
 {
 	if (luaL_dostring(L, code.c_str()) != LUA_OK) {
-		throw std::runtime_error(lua_tostring(L, -1));
+		throw std::runtime_error(code + ": " + lua_tostring(L, -1));
 	}
 }
 
@@ -131,16 +131,10 @@ void exerciseTeleports()
 	type->nameDescription = "a test monster";
 	auto subject = std::make_shared<Monster>(type);
 	subject->setInstanceID(testInstance);
-	subject->setID();
-	subject->addList();
-	attach(*subject, first);
+	CHECK(g_game.internalPlaceCreature(subject.get(), first, false, true));
 	struct MonsterCleanup {
 		Monster& subject;
-		~MonsterCleanup()
-		{
-			detach(subject);
-			subject.removeList();
-		}
+		~MonsterCleanup() { g_game.removeCreature(&subject); }
 	} monsterCleanup{*subject};
 	Lua::pushUserdata<Monster>(L, subject.get());
 	Lua::setMetatable(L, -1, "Monster");
