@@ -1,5 +1,6 @@
 #include "../otpch.h"
 
+#include "../events.h"
 #include "../game.h"
 #include "../luascript.h"
 #include "../monster.h"
@@ -10,6 +11,7 @@
 #include "test_support.h"
 
 extern LuaEnvironment g_luaEnvironment;
+extern Events* g_events;
 
 namespace {
 const Position first{41201, 41201, 7};
@@ -93,6 +95,20 @@ void exerciseTeleports()
 	CHECK(script.initState());
 	CHECK(script.loadFile("data/lib/compat/compat.lua") == 0);
 	lua_State* L = script.getLuaState();
+
+	// The legacy Monster metatable resolves methods through getId(), which
+	// consults the event dispatcher and the current script environment.
+	Events events;
+	struct EventCleanup {
+		Events* previous = g_events;
+		~EventCleanup() { g_events = previous; }
+	} eventCleanup;
+	g_events = &events;
+	CHECK(script.reserveScriptEnv());
+	struct ScriptCleanup {
+		~ScriptCleanup() { LuaScriptInterface::resetScriptEnv(); }
+	} scriptCleanup;
+	script.getScriptEnv()->setScriptId(EVENT_ID_USER, &script);
 
 	for (const Position& pos : {first, second, viewpoint}) {
 		auto tile = std::make_unique<StaticTile>(pos.x, pos.y, pos.z);
