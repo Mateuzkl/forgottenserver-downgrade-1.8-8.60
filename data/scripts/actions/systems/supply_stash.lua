@@ -15,6 +15,18 @@ function action.onUse(player, item, fromPosition, target, toPosition, isHotkey)
         return true
     end
 
+    -- Older clients could put items inside the physical icon, outside the stash ledger.
+    -- Let the owner take those items back without copying or converting them.
+    local legacy = item:getContainer()
+    if legacy and legacy:getSize() > 0 then
+        if player:openContainer(legacy) then
+            player:sendTextMessage(MESSAGE_STATUS_SMALL, "Move the items back to your backpack, then reopen the stash.")
+        else
+            player:sendCancelMessage("Close another container and reopen the stash to recover your items.")
+        end
+        return true
+    end
+
     local depotId = 0
     if player.getLastDepotId then
         local ok, value = pcall(function()

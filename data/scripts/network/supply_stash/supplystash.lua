@@ -6,6 +6,7 @@ local OPCODE_SUPPLY_STASH_SEND = 0x29
 local ACTION_OPEN = 1
 local ACTION_STOW_ALL = 2
 local ACTION_WITHDRAW = 3
+local ACTION_STOW_ITEM = 4
 
 local SUPPLY_STASH_MAX_UNIQUE_ITEMS = 1000
 local SUPPLY_STASH_MAX_WITHDRAW = 100000
@@ -593,6 +594,51 @@ local function withdraw(player, itemId, amount, tier)
 	return true
 end
 
+-- Resolve the actual source on the server. Never credit a client-supplied amount.
+local function stowDraggedItem(player, msg)
+	if not ensureSupplyStashAccess(player) or not NetworkGuard.canRead(msg, 8) then
+		return
+	end
+	local source = NetworkGuard.readByte(msg)
+	local slot = NetworkGuard.readByte(msg)
+	local id = NetworkGuard.readU16(msg)
+	local tier = NetworkGuard.readByte(msg)
+	local count = NetworkGuard.readU16(msg)
+	local refresh = NetworkGuard.readByte(msg)
+	if not refresh then return end
+
+	local item
+	if source >= 64 and source < 80 then
+		local cid = source - 64
+		local container = player:getContainerById(cid)
+		if container then
+			item = container:getItem(player:getContainerIndex(cid) + slot)
+		end
+	elseif source >= CONST_SLOT_HEAD and source <= CONST_SLOT_AMMO then
+		item = player:getSlotItem(source)
+	end
+	if not item or item:getId() ~= id or getItemTier(item) ~= tier
+			or (ItemType(id):isStackable() and item:getCount() ~= count) then
+		player:sendCancelMessage("The item changed. Please drag it again.")
+		return
+	end
+	if not isPristineSupplyItem(item) then
+		player:sendCancelMessage("This item cannot be stored in the supply stash.")
+		return
+	end
+	if not canAddUniqueTypes(player, {[id .. ":" .. tier] = true}) then
+		player:sendCancelMessage("Your supply stash does not have enough free slots.")
+		return
+	end
+	-- Stash::stow checks ownership and saves the source removal and stash together.
+	if Game.stowSupplyStash(player:getGuid(), {item}) ~= RETURNVALUE_NOERROR then
+		player:sendCancelMessage("Could not stow this item. Check your backpack or depot.")
+		return
+	end
+	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Item stowed.")
+	if refresh == 1 then sendStash(player) end
+end
+
 local handler = PacketHandler(OPCODE_SUPPLY_STASH_REQUEST)
 
 -- Handles incoming supply stash request packets and dispatches open, stow-all, and withdraw actions.
@@ -618,6 +664,9 @@ function handler.onReceive(player, msg)
 		cooldown = 500
 	end
 	if not NetworkGuard.cooldown(player, "supply-stash:" .. action, cooldown) then
+		if action == ACTION_STOW_ITEM then
+			player:sendCancelMessage("Please wait before stowing another item.")
+		end
 		return true
 	end
 
@@ -628,6 +677,8 @@ function handler.onReceive(player, msg)
 		end
 		setSupplyStashDepotId(player, getPlayerLastDepotId(player))
 		sendStash(player)
+	elseif action == ACTION_STOW_ITEM then
+		stowDraggedItem(player, msg)
 	elseif action == ACTION_STOW_ALL then
 		if ensureSupplyStashAccess(player) then
 			stowAll(player)

@@ -63,11 +63,24 @@ local function isSupplyStashCylinder(cylinder)
 	return false
 end
 
+-- onMoveItem runs before queryDestination resolves a locker slot to its child.
+local function targetsSupplyStash(cylinder, position)
+	if isSupplyStashCylinder(cylinder) then
+		return true
+	end
+	if position.x ~= 0xFFFF or position.y < 64 or position.z >= 254
+			or not cylinder or not cylinder.getItem then
+		return false
+	end
+	local target = cylinder:getItem(position.z)
+	return target and target:getId() == SUPPLY_STASH_ITEM_ID
+end
+
 local event = Event()
 event.onMoveItem = function(self, item, count, fromPosition, toPosition,
                             fromCylinder, toCylinder)
-	if isSupplyStashCylinder(toCylinder) then
-		self:sendCancelMessage("Put items inside Depot Locker boxes 1 to 15, then use Stow All.")
+	if targetsSupplyStash(toCylinder, toPosition) then
+		self:sendCancelMessage("Use the updated client to drop items on the stash, or use Stow All.")
 		return RETURNVALUE_NOTPOSSIBLE
 	end
 
