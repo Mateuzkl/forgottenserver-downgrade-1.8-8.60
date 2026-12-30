@@ -1707,7 +1707,7 @@ function doTeleportThing(uid, dest, pushMovement, magicEffect)
 		pushMovement = false
 	end
 	if magicEffect == nil then
-		magicEffect = CONST_ME_TELEPORT
+		magicEffect = CONST_ME_NONE
 	end
 
 	if type(uid) == "userdata" then

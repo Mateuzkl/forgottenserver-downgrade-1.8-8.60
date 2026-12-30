@@ -19,7 +19,8 @@ function talkaction.onSay(player, words, param)
 	if creature:getInstanceId() ~= gmInstanceId then
 		creature:setInstanceIdRaw(gmInstanceId)
 	end
-	if creature:teleportTo(newPosition) then
+	-- Keep the effects below separate so the arrival animation is sent once.
+	if creature:teleportTo(newPosition, false, CONST_ME_NONE) then
 		if not creature:isInGhostMode() then
 			oldPosition:sendMagicEffect(CONST_ME_POFF)
 			newPosition:sendMagicEffect(CONST_ME_TELEPORT)
