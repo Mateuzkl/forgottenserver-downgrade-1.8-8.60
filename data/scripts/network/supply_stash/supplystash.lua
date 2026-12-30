@@ -604,7 +604,10 @@ local function stowFromPosition(player, msg, action)
 	if not refresh then return end
 
 	local item
-	if source >= 64 and source < 80 then
+	if action == ACTION_STOW_CONTAINER and source == 0 then
+		-- The header identifies the open container by its window id.
+		item = player:getContainerById(slot)
+	elseif source >= 64 and source < 80 then
 		local cid = source - 64
 		local container = player:getContainerById(cid)
 		if container then
