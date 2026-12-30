@@ -7,6 +7,7 @@ local ACTION_OPEN = 1
 local ACTION_STOW_ALL = 2
 local ACTION_WITHDRAW = 3
 local ACTION_STOW_ITEM = 4
+local ACTION_STOW_CONTAINER = 5
 
 local SUPPLY_STASH_MAX_UNIQUE_ITEMS = 1000
 local SUPPLY_STASH_MAX_WITHDRAW = 100000
@@ -499,19 +500,10 @@ local function canAddUniqueTypes(player, amounts)
 	return #rows + newTypes <= SUPPLY_STASH_MAX_UNIQUE_ITEMS
 end
 
--- Stores all eligible supply items found in the player's depot boxes (1–15) and worn/backpack inventory into the player's supply stash.
--- Validates capacity, then records the stash change and source removals in the same player save.
--- @param player The player whose items will be collected and stowed.
--- @return `true` on completion (operation succeeds or is cancelled and the stash UI is refreshed).
-local function stowAll(player)
-	local items = {}
-	collectDepotItems(player, items)
-	collectPlayerInventory(player, items)
-
+local function stowBatch(player, items, emptyMessage)
 	if #items == 0 then
-		player:sendCancelMessage("Put stashable items in your backpack or Depot Locker boxes 1 to 15.")
-		sendStash(player)
-		return true
+		player:sendCancelMessage(emptyMessage)
+		return
 	end
 
 	local amounts = {}
@@ -524,19 +516,23 @@ local function stowAll(player)
 
 	if not canAddUniqueTypes(player, amounts) then
 		player:sendCancelMessage("Your supply stash does not have enough free slots.")
-		sendStash(player)
-		return true
+		return
 	end
 
 	if Game.stowSupplyStash(player:getGuid(), items) ~= RETURNVALUE_NOERROR then
 		player:sendCancelMessage("Could not store these items in your supply stash.")
-		sendStash(player)
-		return true
+		return
 	end
 
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Supplies stowed.")
+end
+
+local function stowAll(player)
+	local items = {}
+	collectDepotItems(player, items)
+	collectPlayerInventory(player, items)
+	stowBatch(player, items, "Put stashable items in your backpack or Depot Locker boxes 1 to 15.")
 	sendStash(player)
-	return true
 end
 
 -- Checks whether the player has enough free capacity to carry the specified amount of an item type.
@@ -595,7 +591,7 @@ local function withdraw(player, itemId, amount, tier)
 end
 
 -- Resolve the actual source on the server. Never credit a client-supplied amount.
-local function stowDraggedItem(player, msg)
+local function stowFromPosition(player, msg, action)
 	if not ensureSupplyStashAccess(player) or not NetworkGuard.canRead(msg, 8) then
 		return
 	end
@@ -619,7 +615,19 @@ local function stowDraggedItem(player, msg)
 	end
 	if not item or item:getId() ~= id or getItemTier(item) ~= tier
 			or (ItemType(id):isStackable() and item:getCount() ~= count) then
-		player:sendCancelMessage("The item changed. Please drag it again.")
+		player:sendCancelMessage("The item changed. Please try again.")
+		return
+	end
+	if action == ACTION_STOW_CONTAINER then
+		local itemType = getItemType(id)
+		if not item:isContainer() or not itemType or not itemType:isMovable() or not itemType:isPickupable() then
+			player:sendCancelMessage("Select a portable container.")
+			return
+		end
+		local items = {}
+		collectSupplyItems(item, items)
+		stowBatch(player, items, "This container has no stashable items.")
+		if refresh == 1 then sendStash(player) end
 		return
 	end
 	if not isPristineSupplyItem(item) then
@@ -658,13 +666,13 @@ function handler.onReceive(player, msg)
 	end
 
 	local cooldown = 300
-	if action == ACTION_STOW_ALL then
+	if action == ACTION_STOW_ALL or action == ACTION_STOW_CONTAINER then
 		cooldown = 1000
 	elseif action == ACTION_WITHDRAW then
 		cooldown = 500
 	end
 	if not NetworkGuard.cooldown(player, "supply-stash:" .. action, cooldown) then
-		if action == ACTION_STOW_ITEM then
+		if action == ACTION_STOW_ITEM or action == ACTION_STOW_CONTAINER then
 			player:sendCancelMessage("Please wait before stowing another item.")
 		end
 		return true
@@ -677,8 +685,8 @@ function handler.onReceive(player, msg)
 		end
 		setSupplyStashDepotId(player, getPlayerLastDepotId(player))
 		sendStash(player)
-	elseif action == ACTION_STOW_ITEM then
-		stowDraggedItem(player, msg)
+	elseif action == ACTION_STOW_ITEM or action == ACTION_STOW_CONTAINER then
+		stowFromPosition(player, msg, action)
 	elseif action == ACTION_STOW_ALL then
 		if ensureSupplyStashAccess(player) then
 			stowAll(player)
