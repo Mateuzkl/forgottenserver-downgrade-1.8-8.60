@@ -6,6 +6,8 @@ local OPCODE_SUPPLY_STASH_SEND = 0x29
 local ACTION_OPEN = 1
 local ACTION_STOW_ALL = 2
 local ACTION_WITHDRAW = 3
+local ACTION_STOW_ITEM = 4
+local ACTION_STOW_CONTAINER = 5
 
 local SUPPLY_STASH_MAX_UNIQUE_ITEMS = 1000
 local SUPPLY_STASH_MAX_WITHDRAW = 100000
@@ -37,6 +39,7 @@ local CATEGORY_CREATURE_PRODUCTS = 24
 local CATEGORY_FISTS = 25
 
 local supplyStashDepotSessions = {}
+local lastStowRequest = {}
 
 local blockedItems = {}
 for _, itemId in ipairs({
@@ -416,7 +419,7 @@ end
 -- If the player does not support the custom network protocol, no message is sent.
 -- @param player The player to receive the stash payload.
 -- @return `true` if the stash message was sent to the player, `false` otherwise.
-local function sendStash(player)
+local function sendStash(player, refreshOnly)
 	if not supportsCustomNetwork(player) then
 		return false
 	end
@@ -433,7 +436,8 @@ local function sendStash(player)
 		msg:addU32(rows[i].amount)
 		msg:addByte(rows[i].tier or 0)
 	end
-	msg:addU16(math.min(freeSlots, 0xFFFF))
+	-- Stow replies refresh an existing window, never reopen one that was closed.
+	msg:addU16(math.min(freeSlots, 0x7FFF) + (refreshOnly and 0x8000 or 0))
 	msg:addU16(SUPPLY_STASH_DETAILS_MARKER)
 	msg:addU16(rowCount)
 	for i = 1, rowCount do
@@ -498,19 +502,10 @@ local function canAddUniqueTypes(player, amounts)
 	return #rows + newTypes <= SUPPLY_STASH_MAX_UNIQUE_ITEMS
 end
 
--- Stores all eligible supply items found in the player's depot boxes (1–15) and worn/backpack inventory into the player's supply stash.
--- Validates capacity, then records the stash change and source removals in the same player save.
--- @param player The player whose items will be collected and stowed.
--- @return `true` on completion (operation succeeds or is cancelled and the stash UI is refreshed).
-local function stowAll(player)
-	local items = {}
-	collectDepotItems(player, items)
-	collectPlayerInventory(player, items)
-
+local function stowBatch(player, items, emptyMessage)
 	if #items == 0 then
-		player:sendCancelMessage("Put stashable items in your backpack or Depot Locker boxes 1 to 15.")
-		sendStash(player)
-		return true
+		player:sendCancelMessage(emptyMessage)
+		return
 	end
 
 	local amounts = {}
@@ -523,19 +518,23 @@ local function stowAll(player)
 
 	if not canAddUniqueTypes(player, amounts) then
 		player:sendCancelMessage("Your supply stash does not have enough free slots.")
-		sendStash(player)
-		return true
+		return
 	end
 
 	if Game.stowSupplyStash(player:getGuid(), items) ~= RETURNVALUE_NOERROR then
 		player:sendCancelMessage("Could not store these items in your supply stash.")
-		sendStash(player)
-		return true
+		return
 	end
 
 	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Supplies stowed.")
-	sendStash(player)
-	return true
+end
+
+local function stowAll(player)
+	local items = {}
+	collectDepotItems(player, items)
+	collectPlayerInventory(player, items)
+	stowBatch(player, items, "Put stashable items in your backpack or Depot Locker boxes 1 to 15.")
+	sendStash(player, true)
 end
 
 -- Checks whether the player has enough free capacity to carry the specified amount of an item type.
@@ -593,6 +592,83 @@ local function withdraw(player, itemId, amount, tier)
 	return true
 end
 
+-- Resolve the actual source on the server. Never credit a client-supplied amount.
+local function stowFromPosition(player, msg, action)
+	if not ensureSupplyStashAccess(player) or not NetworkGuard.canRead(msg, 8) then
+		return
+	end
+	local source = NetworkGuard.readByte(msg)
+	local slot = NetworkGuard.readByte(msg)
+	local id = NetworkGuard.readItemId(msg)
+	if not id or not NetworkGuard.canRead(msg, 4) then return end
+	local tier = NetworkGuard.readByte(msg)
+	local count = NetworkGuard.readU16(msg)
+	local refresh = NetworkGuard.readByte(msg)
+	local requestId = NetworkGuard.readU32(msg)
+	if not requestId then
+		player:sendCancelMessage("Update your client to stow items safely.")
+		return
+	end
+	-- A successful removal can shift an identical stack into the same slot.
+	-- Consume each sequence number once, before looking up the current occupant.
+	local playerId = player:getId()
+	if requestId <= (lastStowRequest[playerId] or 0) then return end
+	lastStowRequest[playerId] = requestId
+
+	local item
+	if action == ACTION_STOW_CONTAINER and source == 0 then
+		-- The header identifies the open container by its window id.
+		item = player:getContainerById(slot)
+	elseif source >= 64 and source < 80 then
+		local cid = source - 64
+		local container = player:getContainerById(cid)
+		if container then
+			item = container:getItem(player:getContainerIndex(cid) + slot)
+		end
+	elseif source >= CONST_SLOT_HEAD and source <= CONST_SLOT_AMMO then
+		item = player:getSlotItem(source)
+		if item and action == ACTION_STOW_ITEM and not ItemType(item:getId()):isStackable() then
+			player:sendCancelMessage("Move equipped gear into a backpack before stowing it.")
+			return
+		end
+	end
+	if not item or item:getId() ~= id or getItemTier(item) ~= tier then
+		player:sendCancelMessage("The item changed. Please try again.")
+		return
+	end
+	if ItemType(id):isStackable() and item:getCount() ~= count then
+		player:sendCancelMessage("Only whole stacks can be stowed. Check the stack and try again.")
+		return
+	end
+	if action == ACTION_STOW_CONTAINER then
+		local itemType = getItemType(id)
+		if not item:isContainer() or not itemType or not itemType:isMovable() or not itemType:isPickupable() then
+			player:sendCancelMessage("Select a portable container.")
+			return
+		end
+		local items = {}
+		collectSupplyItems(item, items)
+		stowBatch(player, items, "This container has no stashable items.")
+		if refresh == 1 then sendStash(player, true) end
+		return
+	end
+	if not isPristineSupplyItem(item) then
+		player:sendCancelMessage("This item cannot be stored in the supply stash.")
+		return
+	end
+	if not canAddUniqueTypes(player, {[id .. ":" .. tier] = true}) then
+		player:sendCancelMessage("Your supply stash does not have enough free slots.")
+		return
+	end
+	-- Stash::stow checks ownership and saves the source removal and stash together.
+	if Game.stowSupplyStash(player:getGuid(), {item}) ~= RETURNVALUE_NOERROR then
+		player:sendCancelMessage("Could not stow this item. Check your backpack or depot.")
+		return
+	end
+	player:sendTextMessage(MESSAGE_STATUS_SMALL, "Item stowed.")
+	if refresh == 1 then sendStash(player, true) end
+end
+
 local handler = PacketHandler(OPCODE_SUPPLY_STASH_REQUEST)
 
 -- Handles incoming supply stash request packets and dispatches open, stow-all, and withdraw actions.
@@ -612,12 +688,15 @@ function handler.onReceive(player, msg)
 	end
 
 	local cooldown = 300
-	if action == ACTION_STOW_ALL then
+	if action == ACTION_STOW_ALL or action == ACTION_STOW_CONTAINER then
 		cooldown = 1000
 	elseif action == ACTION_WITHDRAW then
 		cooldown = 500
 	end
 	if not NetworkGuard.cooldown(player, "supply-stash:" .. action, cooldown) then
+		if action == ACTION_STOW_ITEM or action == ACTION_STOW_CONTAINER then
+			player:sendCancelMessage("Please wait before stowing another item.")
+		end
 		return true
 	end
 
@@ -628,6 +707,8 @@ function handler.onReceive(player, msg)
 		end
 		setSupplyStashDepotId(player, getPlayerLastDepotId(player))
 		sendStash(player)
+	elseif action == ACTION_STOW_ITEM or action == ACTION_STOW_CONTAINER then
+		stowFromPosition(player, msg, action)
 	elseif action == ACTION_STOW_ALL then
 		if ensureSupplyStashAccess(player) then
 			stowAll(player)
@@ -662,12 +743,14 @@ handler:register()
 local supplyStashSessionCleanup = CreatureEvent("CustomSupplyStashSessionCleanup")
 function supplyStashSessionCleanup.onLogout(player)
 	supplyStashDepotSessions[player:getId()] = nil
+	lastStowRequest[player:getId()] = nil
 	return true
 end
 supplyStashSessionCleanup:register()
 
 local supplyStashSessionInit = CreatureEvent("CustomSupplyStashSessionInit")
 function supplyStashSessionInit.onLogin(player)
+	lastStowRequest[player:getId()] = nil
 	player:registerEvent("CustomSupplyStashSessionCleanup")
 	return true
 end

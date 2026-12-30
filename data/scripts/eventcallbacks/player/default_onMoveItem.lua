@@ -48,26 +48,40 @@ local function containsExerciseItem(container)
 end
 
 local function isSupplyStashCylinder(cylinder)
-	if not cylinder or not cylinder.isItem or not cylinder:isItem() then
-		return false
-	end
-
-	if cylinder:getId() == SUPPLY_STASH_ITEM_ID then
-		return true
-	end
-
-	if cylinder.getTopParent then
-		local topParent = cylinder:getTopParent()
-		return topParent and topParent.isItem and topParent:isItem() and topParent:getId() == SUPPLY_STASH_ITEM_ID
+	while cylinder and cylinder.isItem and cylinder:isItem() do
+		if cylinder:getId() == SUPPLY_STASH_ITEM_ID then
+			return true
+		end
+		cylinder = cylinder:getParent()
 	end
 	return false
+end
+
+-- onMoveItem runs before queryDestination resolves a locker slot to its child.
+local function targetsSupplyStash(player, cylinder, position)
+	if position.x ~= 0xFFFF or position.y < 64 or not cylinder or not cylinder.getItem then
+		return isSupplyStashCylinder(cylinder)
+	end
+	if position.z == 254 then
+		local parent = cylinder:getParent()
+		return isSupplyStashCylinder(parent and parent.isContainer and parent:isContainer() and parent or cylinder)
+	end
+	if isSupplyStashCylinder(cylinder) then return true end
+	if position.z == 255 then return false end
+	-- Check both the raw index passed to queryDestination and the visible page.
+	local target = cylinder:getItem(position.z)
+	if target and target:getId() == SUPPLY_STASH_ITEM_ID then return true end
+	local offset = player:getContainerIndex(position.y - 64)
+	if not offset or offset == 0 then return false end
+	target = cylinder:getItem(offset + position.z)
+	return target and target:getId() == SUPPLY_STASH_ITEM_ID
 end
 
 local event = Event()
 event.onMoveItem = function(self, item, count, fromPosition, toPosition,
                             fromCylinder, toCylinder)
-	if isSupplyStashCylinder(toCylinder) then
-		self:sendCancelMessage("Put items inside Depot Locker boxes 1 to 15, then use Stow All.")
+	if targetsSupplyStash(self, toCylinder, toPosition) then
+		self:sendCancelMessage("Use the updated client to drop items on the stash, or use Stow All.")
 		return RETURNVALUE_NOTPOSSIBLE
 	end
 
