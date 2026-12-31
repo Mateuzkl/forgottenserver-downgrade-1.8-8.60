@@ -252,7 +252,10 @@ void Creature::onThink(uint32_t interval)
 		walkUpdateTicks += interval;
 		if (forceUpdateFollowPath || walkUpdateTicks >= 2000) {
 			walkUpdateTicks = 0;
-			requestFollowPathUpdate();
+			const Monster* monster = getMonster();
+			if (forceUpdateFollowPath || !monster || !monster->hasArrived()) {
+				requestFollowPathUpdate();
+			}
 		}
 	}
 

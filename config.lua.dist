@@ -225,6 +225,10 @@ monsterLevelEnabled = false
 monsterFactionSystem = false
 monsterFactionRequirePlayerNearby = true
 monsterFactionPreferPlayers = true
+
+-- A monster already beside its target does not ask for a new route every 2 seconds.
+-- It follows again as soon as the target moves.
+monsterEventFollow = true
 enableColorizedLootValue = false
 enableItemTierDisplay = false
 enableItemUpgradeClassification = false
