@@ -76,14 +76,22 @@ GlobalStorageKeys = {
 
 AccountStorageKeys = {}
 
--- Check duplicates player storage keys
-do
-    local duplicates = {}
-    for name, id in pairs(PlayerStorageKeys) do
-        if duplicates[id] then error("Duplicate keyStorage: " .. id) end
-        duplicates[id] = name
+-- Each storage scope has its own numeric namespace. Report every conflict
+-- before other libraries and event scripts can use an ambiguous storage.
+local storageConflicts = {}
+for _, namespace in ipairs({"PlayerStorageKeys", "GlobalStorageKeys", "AccountStorageKeys"}) do
+    local _, details = Game.checkDuplicateStorageKeys(namespace)
+    for _, detail in ipairs(details) do
+        storageConflicts[#storageConflicts + 1] = detail
     end
+end
+if #storageConflicts > 0 then
+    error("Duplicate storage IDs in data/lib/core/storages.lua:\n  " .. table.concat(storageConflicts, "\n  ") ..
+        "\nAssign a distinct storage ID to each key in its namespace and restart the server.", 0)
+end
 
+-- Diagnose unknown player storage names.
+do
     local __index = function(self, key)
         local keyStorage = rawget(PlayerStorageKeys, key)
         if not keyStorage then debugPrint("Invalid keyStorage: " .. key) end
@@ -93,15 +101,8 @@ do
     setmetatable(PlayerStorageKeys, {__index = __index})
 end
 
--- Check duplicates global storage keys
+-- Diagnose unknown global storage names.
 do
-    local duplicates = {}
-    for name, id in pairs(GlobalStorageKeys) do
-        if duplicates[id] then error("Duplicate keyStorage: " .. id) end
-        duplicates[id] = name
-    end
-
-
     local __index = function(self, key)
         local keyStorage = rawget(GlobalStorageKeys, key)
         if not keyStorage then debugPrint("Invalid keyStorage: " .. key) end

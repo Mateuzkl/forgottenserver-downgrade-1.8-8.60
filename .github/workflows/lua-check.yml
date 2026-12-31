@@ -17,6 +17,7 @@ on:
       - ".github/tests/loyalty_ranking.lua"
       - ".github/tests/event_loot.lua"
       - ".github/tests/banker_exchange.lua"
+      - ".github/tests/storage_validation.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
       - "src/**"
@@ -38,6 +39,7 @@ on:
       - ".github/tests/loyalty_ranking.lua"
       - ".github/tests/event_loot.lua"
       - ".github/tests/banker_exchange.lua"
+      - ".github/tests/storage_validation.lua"
       - "config.lua.dist"
       - "data/**/*.lua"
       - "src/**"
@@ -107,6 +109,9 @@ jobs:
 
       - name: Test Banker coin exchange
         run: lua5.4 .github/tests/banker_exchange.lua
+
+      - name: Test storage ID validation during core loading
+        run: lua5.4 .github/tests/storage_validation.lua
 
       - name: Test NPC conversation timeout signaling
         run: |

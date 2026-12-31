@@ -137,22 +137,55 @@ function Game.getFormattedWorldTime()
 end
 
 function Game.checkDuplicateStorageKeys(varName)
-	local keys = _G[varName]
-	local seen = {}
-	local duplicates = {}
-	for k, v in pairs(keys) do
-		if seen[v] then
-			table.insert(duplicates, v)
-		else
-			seen[v] = true
-		end
+	local keys = rawget(_G, varName)
+	if type(keys) ~= "table" then
+		return false, {}
 	end
 
-	if next(duplicates) == nil then
-		return false
-	else
-		return duplicates
+	local pathsById, visited = {}, {}
+	local function visit(values, path)
+		-- A shared subtable is one set of declarations; cycles are not new keys.
+		if visited[values] then return end
+		visited[values] = true
+
+		local names = {}
+		for key in next, values do names[#names + 1] = key end
+		table.sort(names, function(a, b)
+			local left, right = tostring(a), tostring(b)
+			if left == right then return type(a) < type(b) end
+			return left < right
+		end)
+		for _, key in ipairs(names) do
+			local value = rawget(values, key)
+			local name
+			if type(key) == "string" and key:match("^[%a_][%w_]*$") then
+				name = path .. "." .. key
+			else
+				name = path .. "[" .. (type(key) == "string" and string.format("%q", key) or tostring(key)) .. "]"
+			end
+			if type(value) == "table" then
+				visit(value, name)
+			elseif type(value) == "number" then
+				local paths = pathsById[value] or {}
+				paths[#paths + 1] = name
+				pathsById[value] = paths
+			end
+		end
 	end
+	visit(keys, varName)
+
+	local duplicates = {}
+	for id, paths in pairs(pathsById) do
+		if #paths > 1 then duplicates[#duplicates + 1] = id end
+	end
+	table.sort(duplicates)
+	local details = {}
+	for _, id in ipairs(duplicates) do
+		local paths = pathsById[id]
+		table.sort(paths)
+		details[#details + 1] = string.format("ID %s: %s", tostring(id), table.concat(paths, ", "))
+	end
+	return #duplicates > 0 and duplicates or false, details
 end
 
 function Game.saveDebugAssert(playerGuid, assertLine, date, description, comment)
