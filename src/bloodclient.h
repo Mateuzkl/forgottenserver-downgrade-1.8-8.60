@@ -11,7 +11,7 @@
 // AstraClient, signature included, and only adds its name and its version after the capabilities.
 namespace BloodClient {
 
-inline constexpr std::string_view LOGIN_MARKER = "BloodClient";
+inline constexpr std::string_view LOGIN_MARKER = "B";
 inline constexpr std::string_view REQUIRED_MESSAGE = "This server requires Astra Client Blood.";
 
 // A client that does not say its name has version 0. The name alone proves nothing: it counts only
