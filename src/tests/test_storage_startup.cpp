@@ -1,10 +1,13 @@
 #include "../otpch.h"
 
+#include "../luascript.h"
 #include "../scriptmanager.h"
 #include "test_support.h"
 
 #include <filesystem>
 #include <fstream>
+
+extern LuaEnvironment g_luaEnvironment;
 
 TEST_CASE(core_library_error_stops_script_initialization)
 {
@@ -34,6 +37,7 @@ TEST_CASE(core_library_error_stops_script_initialization)
 
 	CHECK(ScriptingManager::getInstance().loadPreItems());
 	CHECK(!ScriptingManager::getInstance().loadScriptSystems());
+	CHECK(g_luaEnvironment.getLastLuaError().find("Duplicate storage IDs in core storage declarations") != std::string_view::npos);
 	CHECK(!g_scripts);
 	CHECK(!g_actions);
 	CHECK(g_globalEvents == nullptr);

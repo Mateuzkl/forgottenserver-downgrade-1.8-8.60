@@ -652,7 +652,8 @@ int32_t LuaScriptInterface::loadFile(std::string_view file, const std::shared_pt
 	// execute it
 	ret = protectedCall(luaState, 0, 0);
 	if (ret != 0) {
-		reportError(nullptr, Lua::popString(luaState));
+		lastLuaError = Lua::popString(luaState);
+		reportError(nullptr, lastLuaError);
 		resetScriptEnv();
 		return -1;
 	}
