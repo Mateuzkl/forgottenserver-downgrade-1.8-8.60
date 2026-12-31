@@ -512,6 +512,7 @@ private:
 	bool isMehah = false;
 	bool isOTC = false;
 	bool isAstraClient = false;
+	uint16_t bloodClientVersion = 0; // 0 when the client is not Astra Client Blood
 	bool isFonticakClient = false;
 	bool supportsGameStoreHighlights = false;
 	bool supportsEffectSource = false;

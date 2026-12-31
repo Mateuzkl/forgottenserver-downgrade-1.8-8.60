@@ -525,6 +525,7 @@ bool ConfigManager::load()
 	booleans[Boolean::POWERLAW] = getGlobalBoolean(L, "powerlaw", false);
 	booleans[Boolean::ASTRA_CLIENT_ONLY] = getGlobalBoolean(L, "astraClientOnly", false);
 	booleans[Boolean::FONTICAK_CLIENT_ONLY] = getGlobalBoolean(L, "fonticakClientOnly", false);
+	booleans[Boolean::BLOOD_CLIENT_ONLY] = getGlobalBoolean(L, "bloodClientOnly", false);
 	booleans[Boolean::ASTRA_ITEM_STATE_ENABLED] = getGlobalBoolean(L, "astraItemStateEnabled", false);
 	booleans[Boolean::MELEE_WEAPON_SWING_MARKS_ENABLED] =
 	    getGlobalBoolean(L, "meleeWeaponSwingMarksEnabled", true);

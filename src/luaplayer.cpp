@@ -4283,6 +4283,32 @@ int luaPlayerIsUsingAstraClient(lua_State* L)
 	return 1;
 }
 
+int luaPlayerIsUsingBloodClient(lua_State* L)
+{
+	// player:isUsingBloodClient()
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+
+	pushBoolean(L, player->isBloodClient());
+	return 1;
+}
+
+int luaPlayerGetBloodClientVersion(lua_State* L)
+{
+	// player:getBloodClientVersion() -- 0 when the client is another one
+	const Player* player = getUserdata<const Player>(L, 1);
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+
+	lua_pushinteger(L, player->getBloodClientVersion());
+	return 1;
+}
+
 int luaPlayerIsUsingFonticakClient(lua_State* L)
 {
 	// player:isUsingFonticakClient()
@@ -5717,6 +5743,8 @@ void LuaScriptInterface::registerPlayer()
 
 	registerMethod("Player", "isUsingOtcV8", luaPlayerIsUsingOtcV8);
 	registerMethod("Player", "isUsingAstraClient", luaPlayerIsUsingAstraClient);
+	registerMethod("Player", "isUsingBloodClient", luaPlayerIsUsingBloodClient);
+	registerMethod("Player", "getBloodClientVersion", luaPlayerGetBloodClientVersion);
 	registerMethod("Player", "isUsingFonticakClient", luaPlayerIsUsingFonticakClient);
 	registerMethod("Player", "isUsingOtc", luaPlayerIsUsingOtc);
 	registerMethod("Player", "getLastIp", luaPlayerGetLastIp);

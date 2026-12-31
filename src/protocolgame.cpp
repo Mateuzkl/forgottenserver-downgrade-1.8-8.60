@@ -6,6 +6,7 @@
 
 #include "actions.h"
 #include "astraclient.h"
+#include "bloodclient.h"
 #include "bestiary_charm.h"
 #include "fonticakclient.h"
 #include "ban.h"
@@ -1244,6 +1245,11 @@ void ProtocolGame::onRecvFirstMessage(NetworkMessage& msg)
 					supportsAstraSingleCreatureMarks = isAstraClient;
 				} else if (marker == AstraClient::ECHO_RAID_VISUALS_MARKER) {
 					supportsAstraEchoRaidVisuals = isAstraClient && supportsAstraSingleCreatureMarks;
+				} else if (marker == BloodClient::LOGIN_MARKER) {
+					if (getReadableBytes(msg) < sizeof(uint16_t)) {
+						break;
+					}
+					bloodClientVersion = BloodClient::identify(isAstraClient, msg.get<uint16_t>());
 				} else if (marker == FonticakClient::LOGIN_MARKER) {
 					if (msg.getBufferPosition() + sizeof(uint32_t) > msg.getLength()) {
 						break;
@@ -1276,6 +1282,14 @@ void ProtocolGame::onRecvFirstMessage(NetworkMessage& msg)
 		if (!isAstraClient) {
 			LOG_WARN("[AstraClient] Client rejected: AstraClient required");
 			disconnectClient(AstraClient::REQUIRED_MESSAGE);
+			return;
+		}
+	}
+
+	if (getBoolean(ConfigManager::BLOOD_CLIENT_ONLY)) {
+		if (bloodClientVersion == 0) {
+			LOG_WARN("[BloodClient] Client rejected: Astra Client Blood required");
+			disconnectClient(BloodClient::REQUIRED_MESSAGE);
 			return;
 		}
 	}
@@ -4472,6 +4486,7 @@ void ProtocolGame::bindPlayerClient()
 	player->client->isMehah = isMehah;
 	player->client->isOTC = isOTC;
 	player->client->isAstraClient = isAstraClient;
+	player->client->bloodClientVersion = bloodClientVersion;
 	player->client->isFonticakClient = isFonticakClient;
 }
 
