@@ -314,6 +314,7 @@ private:
 	                                         bool isBoss = false);
 	void sendEchoWardenReward(uint16_t raceId, uint32_t charmPoints);
 	void sendExtendedOpcode(uint8_t opcode, std::string_view data);
+	void sendVoice(std::string_view data);
 	void sendBlessingWindow();
 	void sendBlessStatus();
 

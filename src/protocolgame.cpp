@@ -44,6 +44,7 @@
 #include "scriptmanager.h"
 #include "spells.h"
 #include "thread_pool.h"
+#include "voice_chat.h"
 
 #include <algorithm>
 #include <array>
@@ -7530,6 +7531,21 @@ void ProtocolGame::parseExtendedOpcode(NetworkMessage& msg)
 	if (isSpectator && opcode == CYCLOPEDIA_LOCATIONS_OPCODE) {
 		return;
 	}
+	// The voice is binary: getString would change its bytes to UTF-8.
+	if (opcode == tfs::voice::OPCODE) {
+		const auto size = msg.get<uint16_t>();
+		if (size > msg.getReadableBytes()) {
+			return;
+		}
+		const std::string_view data(reinterpret_cast<const char*>(msg.getRemainingBuffer()), size);
+		// Who watches a cast shares the player of the cast and has no voice.
+		if (!isSpectator && player) {
+			g_voiceChat.receive(player->getID(), data);
+		}
+		msg.skipBytes(static_cast<int16_t>(size));
+		return;
+	}
+
 	auto buffer = msg.getString();
 
 	if (opcode == HELPER_OPCODE_CAST_ON_FOOT) {
@@ -7579,6 +7595,21 @@ void ProtocolGame::sendExtendedOpcode(uint8_t opcode, std::string_view data)
 	msg.addByte(0x32);
 	msg.addByte(opcode);
 	msg.addString(data);
+	writeToOutputBuffer(msg);
+}
+
+void ProtocolGame::sendVoice(std::string_view data)
+{
+	if ((!isOTCv8 && !isOTC && !isAstraClient) || data.size() > 2048) {
+		return;
+	}
+
+	// addString would change the bytes of the voice.
+	NetworkMessage msg;
+	msg.addByte(0x32);
+	msg.addByte(tfs::voice::OPCODE);
+	msg.add<uint16_t>(static_cast<uint16_t>(data.size()));
+	msg.addBytes(data.data(), data.size());
 	writeToOutputBuffer(msg);
 }
 

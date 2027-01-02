@@ -12,7 +12,22 @@
 #include "scheduler.h"
 #include "server.h"
 #include "logger.h"
+#include "voice_rooms.h"
 #include <fmt/format.h>
+
+namespace {
+
+// A voice takes room beside the packets of the game. 0 means no limit.
+int64_t packetsPerSecond()
+{
+	const int64_t limit = ConfigManager::getInteger(ConfigManager::MAX_PACKETS_PER_SECOND);
+	if (limit <= 0 || !ConfigManager::getBoolean(ConfigManager::VOICE_CHAT_ENABLED)) {
+		return limit;
+	}
+	return limit + tfs::voice::PACKETS_PER_SECOND;
+}
+
+} // namespace
 
 Connection_ptr ConnectionManager::createConnection(asio::io_context& io_context,
                                                    ConstServicePort_ptr servicePort)
@@ -246,8 +261,7 @@ void Connection::parseHeader(const asio::error_code& error)
 		return;
 	}
 
-	if (!packetRateLimiter.allow(std::chrono::steady_clock::now(),
-	                             getInteger(ConfigManager::MAX_PACKETS_PER_SECOND))) {
+	if (!packetRateLimiter.allow(std::chrono::steady_clock::now(), packetsPerSecond())) {
 		g_performanceMetrics.recordPacketRateRejection();
 		LOG_NETWORK(fmt::format("{} disconnected for exceeding packet per second limit.", convertIPToString(getIPLocked())));
 		closeLocked(FORCE_CLOSE);

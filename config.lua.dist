@@ -200,6 +200,10 @@ imbuementSystemEnabled = false
 monkVocationEnabled = false
 familiarSystemEnabled = false
 wheelSystemEnabled = false
+-- Voice rooms for the party, the guild, the whole server and the staff (Astra Client Blood).
+-- The sound goes through the game connection and is never decoded, stored or logged.
+-- While somebody talks, each listener receives about 9 KB/s from the server.
+voiceChatEnabled = false
 -- Enabling Bestiary loads its scripts and monster registry during startup.
 -- Restart the server after changing this option from false to true.
 bestiarySystemEnabled = false

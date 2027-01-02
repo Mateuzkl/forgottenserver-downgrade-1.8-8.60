@@ -1283,6 +1283,12 @@ public:
 		}
 	}
 
+	void sendVoice(std::string_view data)
+	{
+		if (client) {
+			client->sendVoice(data);
+		}
+	}
 	void sendExtendedOpcode(uint8_t opcode, std::string_view data)
 	{
 		if (client) {

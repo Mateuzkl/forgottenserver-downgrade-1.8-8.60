@@ -4032,6 +4032,7 @@ void LuaScriptInterface::registerFunctions()
 	registerEnumIn("configKeys", ConfigManager::MONK_VOCATION_ENABLED);
 	registerEnumIn("configKeys", ConfigManager::FAMILIAR_SYSTEM_ENABLED);
 	registerEnumIn("configKeys", ConfigManager::WHEEL_SYSTEM_ENABLED);
+	registerEnumIn("configKeys", ConfigManager::VOICE_CHAT_ENABLED);
 	registerEnumIn("configKeys", ConfigManager::CHAIN_SYSTEM_ENABLED);
 	registerEnumIn("configKeys", ConfigManager::BESTIARY_SYSTEM_ENABLED);
 	registerEnumIn("configKeys", ConfigManager::ECHO_RAID_SYSTEM_ENABLED);

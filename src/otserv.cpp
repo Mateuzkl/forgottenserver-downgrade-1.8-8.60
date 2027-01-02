@@ -1019,6 +1019,7 @@ int startServer()
 		    std::pair{"Forge", ConfigManager::FORGE_SYSTEM_ENABLED},
 		    std::pair{"Imbuements", ConfigManager::IMBUEMENT_SYSTEM_ENABLED},
 		    std::pair{"Wheel", ConfigManager::WHEEL_SYSTEM_ENABLED},
+		    std::pair{"Voice Chat", ConfigManager::VOICE_CHAT_ENABLED},
 		    std::pair{"Bestiary", ConfigManager::BESTIARY_SYSTEM_ENABLED},
 		    std::pair{"Market", ConfigManager::MARKET_SYSTEM_ENABLED},
 		    std::pair{"Prey", ConfigManager::PREY_SYSTEM_ENABLED},
