@@ -13,6 +13,7 @@ public:
 
 	// serialization
 	void setMaxDepotItems(uint32_t maxitems) { maxDepotItems = maxitems; }
+	bool exceedsDepotLimit(const Item& item, uint32_t count) const;
 
 	// cylinder implementations
 	ReturnValue queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags,
@@ -47,6 +48,9 @@ class DepotBox final : public Container
 {
 public:
 	explicit DepotBox(ItemId type);
+
+	ReturnValue queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags,
+	                     Creature* actor = nullptr) const override;
 };
 
 #endif

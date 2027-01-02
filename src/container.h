@@ -158,10 +158,10 @@ public:
 
 protected:
 	ItemDeque itemlist;
+	bool pagination = false;
 
 private:
 	uint32_t maxSize;
-	bool pagination = false;
 	uint32_t ammoCount = 0;
 	uint32_t totalWeight = 0;
 	uint32_t serializationCount = 0;
