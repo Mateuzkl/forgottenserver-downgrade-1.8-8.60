@@ -1283,6 +1283,12 @@ public:
 		}
 	}
 
+	void sendVoice(std::string_view data)
+	{
+		if (client) {
+			client->sendVoice(data);
+		}
+	}
 	void sendExtendedOpcode(uint8_t opcode, std::string_view data)
 	{
 		if (client) {
@@ -1779,6 +1785,8 @@ public:
 	bool isOTCv8() const { return client ? client->isOTCv8 : false; }
 	bool isMehah() const { return client ? client->isMehah : false; }
 	bool isAstraClient() const { return client ? client->isAstraClient : false; }
+	uint16_t getBloodClientVersion() const { return client ? client->bloodClientVersion : 0; }
+	bool isBloodClient() const { return getBloodClientVersion() != 0; }
 	bool isFonticakClient() const { return client ? client->isFonticakClient : false; }
 	bool isOTC() const
 	{

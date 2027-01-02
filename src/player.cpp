@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include "tools.h"
 #include "unjustifiedkills.h"
+#include "voice_chat.h"
 #include "weapons.h"
 
 extern Game g_game;
@@ -3308,6 +3309,7 @@ void Player::onRemoveCreature(Creature* creature, bool isLogout)
 
 	if (creature == this) {
 		removalInProgress = true;
+		g_voiceChat.leave(getID());
 		// A Lua handler may abort before calling the native settlement API.
 		// Release that reservation while its original container parents still exist.
 		(void)Market::finishMoney(this, !persistenceQuarantined);

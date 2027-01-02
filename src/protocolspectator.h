@@ -384,6 +384,13 @@ class ProtocolSpectator {
                 spy->sendCreatureEchoRaidVisual(creature, force);
         }
 
+        void sendVoice(std::string_view data) {
+            auto o = owner.lock();
+            if (o) {
+                o->sendVoice(data);
+            }
+        }
+
         void sendExtendedOpcode(uint8_t opcode, std::string_view data) {
             auto o = owner.lock();
             if (o)
@@ -1175,6 +1182,7 @@ class ProtocolSpectator {
         bool isMehah = false;
 	    bool isOTC = false;
         bool isAstraClient = false;
+        uint16_t bloodClientVersion = 0;
         bool isFonticakClient = false;
         std::string cast_password = "";
         std::string cast_description = "";

@@ -332,6 +332,8 @@
     <ClCompile Include="..\src\weapons.cpp" />
     <ClCompile Include="..\src\wildcardtree.cpp" />
     <ClCompile Include="..\src\world.cpp" />
+    <ClCompile Include="..\src\voice_chat.cpp" />
+    <ClCompile Include="..\src\voice_rooms.cpp" />
     <ClCompile Include="..\src\xtea.cpp" />
     <ClCompile Include="..\src\zoneweather.cpp" />
     <ClCompile Include="..\src\zones.cpp" />
@@ -341,6 +343,7 @@
     <ClInclude Include="..\src\actions.h" />
     <ClInclude Include="..\src\admin.h" />
     <ClInclude Include="..\src\astraclient.h" />
+    <ClInclude Include="..\src\bloodclient.h" />
     <ClInclude Include="..\src\fonticakclient.h" />
     <ClInclude Include="..\src\ban.h" />
     <ClInclude Include="..\src\baseevents.h" />
@@ -458,6 +461,8 @@
     <ClInclude Include="..\src\weapons.h" />
     <ClInclude Include="..\src\wildcardtree.h" />
     <ClInclude Include="..\src\world.h" />
+    <ClInclude Include="..\src\voice_chat.h" />
+    <ClInclude Include="..\src\voice_rooms.h" />
     <ClInclude Include="..\src\xtea.h" />
     <ClInclude Include="..\src\zoneweather.h" />
     <ClInclude Include="..\src\zones.h" />

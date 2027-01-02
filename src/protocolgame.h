@@ -314,6 +314,7 @@ private:
 	                                         bool isBoss = false);
 	void sendEchoWardenReward(uint16_t raceId, uint32_t charmPoints);
 	void sendExtendedOpcode(uint8_t opcode, std::string_view data);
+	void sendVoice(std::string_view data);
 	void sendBlessingWindow();
 	void sendBlessStatus();
 
@@ -512,6 +513,7 @@ private:
 	bool isMehah = false;
 	bool isOTC = false;
 	bool isAstraClient = false;
+	uint16_t bloodClientVersion = 0; // 0 when the client is not Astra Client Blood
 	bool isFonticakClient = false;
 	bool supportsGameStoreHighlights = false;
 	bool supportsEffectSource = false;

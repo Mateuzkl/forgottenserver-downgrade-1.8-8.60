@@ -8,6 +8,8 @@ maxProtocolOutfits = 255
 maxAddonAttributes = 3
 astraClientOnly = false
 fonticakClientOnly = false
+-- Astra Client Blood also has the AstraClient signature, so astraClientOnly lets it in.
+bloodClientOnly = false
 -- Server-controlled Astra item state protocol: duration, charges and packed inventory snapshot.
 astraItemStateEnabled = true
 hirelingSystemEnabled = true

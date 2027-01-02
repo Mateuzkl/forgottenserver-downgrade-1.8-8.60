@@ -95,6 +95,7 @@ Most optional systems are disabled by default so new installations start with be
 | Monk Vocation | `monkVocationEnabled` |
 | Familiars | `familiarSystemEnabled` |
 | Wheel of Destiny | `wheelSystemEnabled` |
+| Voice Chat (Astra Client Blood) | [`voiceChatEnabled`](docs/voice-chat.md) |
 | Bestiary | `bestiarySystemEnabled` |
 | Market | `marketSystemEnabled` |
 | Prey | `preySystemEnabled` |

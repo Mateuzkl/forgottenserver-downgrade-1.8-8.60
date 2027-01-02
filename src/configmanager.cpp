@@ -501,6 +501,7 @@ bool ConfigManager::load()
 	booleans[Boolean::MONK_VOCATION_ENABLED] = getGlobalBoolean(L, "monkVocationEnabled", false);
 	booleans[Boolean::FAMILIAR_SYSTEM_ENABLED] = getGlobalBoolean(L, "familiarSystemEnabled", false);
 	booleans[Boolean::WHEEL_SYSTEM_ENABLED] = getGlobalBoolean(L, "wheelSystemEnabled", false);
+	booleans[Boolean::VOICE_CHAT_ENABLED] = getGlobalBoolean(L, "voiceChatEnabled", false);
 	booleans[Boolean::BESTIARY_SYSTEM_ENABLED] = getGlobalBoolean(L, "bestiarySystemEnabled", false);
 	booleans[Boolean::ECHO_RAID_SYSTEM_ENABLED] = getGlobalBoolean(L, "echoRaidSystemEnabled", false);
 	booleans[Boolean::MARKET_SYSTEM_ENABLED] = getGlobalBoolean(L, "marketSystemEnabled", false);
@@ -525,6 +526,7 @@ bool ConfigManager::load()
 	booleans[Boolean::POWERLAW] = getGlobalBoolean(L, "powerlaw", false);
 	booleans[Boolean::ASTRA_CLIENT_ONLY] = getGlobalBoolean(L, "astraClientOnly", false);
 	booleans[Boolean::FONTICAK_CLIENT_ONLY] = getGlobalBoolean(L, "fonticakClientOnly", false);
+	booleans[Boolean::BLOOD_CLIENT_ONLY] = getGlobalBoolean(L, "bloodClientOnly", false);
 	booleans[Boolean::ASTRA_ITEM_STATE_ENABLED] = getGlobalBoolean(L, "astraItemStateEnabled", false);
 	booleans[Boolean::MELEE_WEAPON_SWING_MARKS_ENABLED] =
 	    getGlobalBoolean(L, "meleeWeaponSwingMarksEnabled", true);

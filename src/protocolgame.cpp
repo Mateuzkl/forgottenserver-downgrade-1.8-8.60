@@ -6,6 +6,7 @@
 
 #include "actions.h"
 #include "astraclient.h"
+#include "bloodclient.h"
 #include "bestiary_charm.h"
 #include "fonticakclient.h"
 #include "ban.h"
@@ -43,6 +44,7 @@
 #include "scriptmanager.h"
 #include "spells.h"
 #include "thread_pool.h"
+#include "voice_chat.h"
 
 #include <algorithm>
 #include <array>
@@ -1244,6 +1246,11 @@ void ProtocolGame::onRecvFirstMessage(NetworkMessage& msg)
 					supportsAstraSingleCreatureMarks = isAstraClient;
 				} else if (marker == AstraClient::ECHO_RAID_VISUALS_MARKER) {
 					supportsAstraEchoRaidVisuals = isAstraClient && supportsAstraSingleCreatureMarks;
+				} else if (marker == BloodClient::LOGIN_MARKER) {
+					if (getReadableBytes(msg) < sizeof(uint16_t)) {
+						break;
+					}
+					bloodClientVersion = BloodClient::identify(isAstraClient, msg.get<uint16_t>());
 				} else if (marker == FonticakClient::LOGIN_MARKER) {
 					if (msg.getBufferPosition() + sizeof(uint32_t) > msg.getLength()) {
 						break;
@@ -1276,6 +1283,14 @@ void ProtocolGame::onRecvFirstMessage(NetworkMessage& msg)
 		if (!isAstraClient) {
 			LOG_WARN("[AstraClient] Client rejected: AstraClient required");
 			disconnectClient(AstraClient::REQUIRED_MESSAGE);
+			return;
+		}
+	}
+
+	if (getBoolean(ConfigManager::BLOOD_CLIENT_ONLY)) {
+		if (bloodClientVersion == 0) {
+			LOG_WARN("[BloodClient] Client rejected: Astra Client Blood required");
+			disconnectClient(BloodClient::REQUIRED_MESSAGE);
 			return;
 		}
 	}
@@ -4472,6 +4487,7 @@ void ProtocolGame::bindPlayerClient()
 	player->client->isMehah = isMehah;
 	player->client->isOTC = isOTC;
 	player->client->isAstraClient = isAstraClient;
+	player->client->bloodClientVersion = bloodClientVersion;
 	player->client->isFonticakClient = isFonticakClient;
 }
 
@@ -7515,6 +7531,21 @@ void ProtocolGame::parseExtendedOpcode(NetworkMessage& msg)
 	if (isSpectator && opcode == CYCLOPEDIA_LOCATIONS_OPCODE) {
 		return;
 	}
+	// The voice is binary: getString would change its bytes to UTF-8.
+	if (opcode == tfs::voice::OPCODE) {
+		const auto size = msg.get<uint16_t>();
+		if (size > msg.getReadableBytes()) {
+			return;
+		}
+		const std::string_view data(reinterpret_cast<const char*>(msg.getRemainingBuffer()), size);
+		// Who watches a cast shares the player of the cast and has no voice.
+		if (!isSpectator && player) {
+			g_voiceChat.receive(player->getID(), data);
+		}
+		msg.skipBytes(static_cast<int16_t>(size));
+		return;
+	}
+
 	auto buffer = msg.getString();
 
 	if (opcode == HELPER_OPCODE_CAST_ON_FOOT) {
@@ -7564,6 +7595,21 @@ void ProtocolGame::sendExtendedOpcode(uint8_t opcode, std::string_view data)
 	msg.addByte(0x32);
 	msg.addByte(opcode);
 	msg.addString(data);
+	writeToOutputBuffer(msg);
+}
+
+void ProtocolGame::sendVoice(std::string_view data)
+{
+	if ((!isOTCv8 && !isOTC && !isAstraClient) || data.size() > 2048) {
+		return;
+	}
+
+	// addString would change the bytes of the voice.
+	NetworkMessage msg;
+	msg.addByte(0x32);
+	msg.addByte(tfs::voice::OPCODE);
+	msg.add<uint16_t>(static_cast<uint16_t>(data.size()));
+	msg.addBytes(data.data(), data.size());
 	writeToOutputBuffer(msg);
 }
 
