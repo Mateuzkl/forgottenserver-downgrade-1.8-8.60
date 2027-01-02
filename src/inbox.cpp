@@ -6,7 +6,7 @@
 #include "inbox.h"
 #include "tools.h"
 
-Inbox::Inbox(ItemId type) : Container(type) {}
+Inbox::Inbox(ItemId type) : Container(type) { pagination = true; }
 
 ReturnValue Inbox::queryAdd(int32_t, const Thing& thing, uint32_t,
 		uint32_t flags, Creature* actor) const

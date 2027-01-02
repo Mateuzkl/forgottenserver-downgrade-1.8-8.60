@@ -2320,6 +2320,38 @@ void Game::playerMoveItemByPlayerID(uint32_t playerId, const Position& fromPos, 
 	playerMoveItem(player, fromPos, spriteId, fromStackPos, toPos, count, nullptr, nullptr);
 }
 
+// The client sends the slot within the visible page; translate it to the real item index.
+static int32_t getContainerDropIndex(const Player* player, const Position& toPos, Cylinder*& toCylinder)
+{
+	constexpr int32_t moveUp = 254;
+	constexpr int32_t addWherever = 255;
+
+	const int32_t slot = toPos.z;
+	const auto* container = dynamic_cast<const Container*>(toCylinder);
+	if (!container || !container->hasPagination() || container->getID() == ITEM_BROWSEFIELD || slot == moveUp) {
+		return slot;
+	}
+
+	if (slot >= static_cast<int32_t>(container->capacity())) {
+		return addWherever;
+	}
+
+	const int32_t index = player->getContainerIndex(static_cast<uint8_t>(toPos.y & 0x0F)) + slot;
+	const auto target = container->getItemByIndex(index);
+	if (!target) {
+		return addWherever;
+	}
+
+	// These two real indexes collide with the protocol's special values.
+	if (index == moveUp || index == addWherever) {
+		if (Container* targetContainer = target->getContainer()) {
+			toCylinder = targetContainer;
+		}
+		return addWherever;
+	}
+	return index;
+}
+
 void Game::playerMoveItem(Player* player, const Position& fromPos, ItemId spriteId, uint8_t fromStackPos,
                           const Position& toPos, uint8_t count, Item* item, Cylinder* toCylinder)
 {
@@ -2490,10 +2522,10 @@ void Game::playerMoveItem(Player* player, const Position& fromPos, ItemId sprite
 			return;
 		}
 
-		uint8_t toIndex = 0;
+		int32_t toIndex = 0;
 		if (toPos.x == 0xFFFF) {
 			if (toPos.y & 0x40) {
-				toIndex = toPos.z;
+				toIndex = getContainerDropIndex(player, toPos, toCylinder);
 			} else {
 				toIndex = static_cast<uint8_t>(toPos.y);
 			}
@@ -2587,10 +2619,10 @@ void Game::playerMoveItem(Player* player, const Position& fromPos, ItemId sprite
 		return;
 	}
 
-	uint8_t toIndex = 0;
+	int32_t toIndex = 0;
 	if (toPos.x == 0xFFFF) {
 		if (toPos.y & 0x40) {
-			toIndex = toPos.z;
+			toIndex = getContainerDropIndex(player, toPos, toCylinder);
 		} else {
 			toIndex = static_cast<uint8_t>(toPos.y);
 		}

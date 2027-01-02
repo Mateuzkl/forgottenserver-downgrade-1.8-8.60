@@ -9,6 +9,30 @@
 
 DepotChest::DepotChest(ItemId type) : Container(type) {}
 
+bool DepotChest::exceedsDepotLimit(const Item& item, uint32_t count) const
+{
+	uint32_t addCount = 0;
+	if (item.isStackable() && item.getItemCount() != count) {
+		addCount = 1;
+	}
+
+	bool alreadyStored = false;
+	for (const Cylinder* cylinder = item.getParent(); cylinder; cylinder = cylinder->getParent()) {
+		if (cylinder == this) {
+			alreadyStored = true;
+			break;
+		}
+	}
+
+	if (!alreadyStored) {
+		const Container* container = item.getContainer();
+		addCount = container ? container->getItemHoldingCount() + 1 : 1;
+	}
+
+	// Rearranging items that are already stored never grows the depot.
+	return addCount != 0 && getItemHoldingCount() + addCount > maxDepotItems;
+}
+
 ReturnValue DepotChest::queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags,
                                  Creature* actor /* = nullptr*/) const
 {
@@ -17,25 +41,8 @@ ReturnValue DepotChest::queryAdd(int32_t index, const Thing& thing, uint32_t cou
 		return RETURNVALUE_NOTPOSSIBLE;
 	}
 
-	bool skipLimit = hasBitSet(FLAG_NOLIMIT, flags);
-	if (!skipLimit) {
-		int32_t addCount = 0;
-
-		if ((item->isStackable() && item->getItemCount() != count)) {
-			addCount = 1;
-		}
-
-		if (item->getTopParent() != this) {
-			if (const Container* container = item->getContainer()) {
-				addCount = container->getItemHoldingCount() + 1;
-			} else {
-				addCount = 1;
-			}
-		}
-
-		if (getItemHoldingCount() + addCount > maxDepotItems) {
-			return RETURNVALUE_DEPOTISFULL;
-		}
+	if (!hasBitSet(FLAG_NOLIMIT, flags) && exceedsDepotLimit(*item, count)) {
+		return RETURNVALUE_DEPOTISFULL;
 	}
 
 	return Container::queryAdd(index, thing, count, flags, actor);
@@ -96,7 +103,21 @@ void DepotChest::postRemoveNotification(Thing* thing, const Cylinder* newParent,
 	markForSave();
 }
 
-DepotBox::DepotBox(ItemId type) : Container(type) {}
+DepotBox::DepotBox(ItemId type) : Container(type) { pagination = true; }
+
+ReturnValue DepotBox::queryAdd(int32_t index, const Thing& thing, uint32_t count, uint32_t flags,
+                               Creature* actor /* = nullptr*/) const
+{
+	// Pages remove the per-box slot cap, so the depot-wide limit has to be enforced here.
+	const Item* item = thing.getItem();
+	const auto* chest = dynamic_cast<const DepotChest*>(getParent());
+	if (item && chest && !hasBitSet(FLAG_NOLIMIT, flags) && !hasBitSet(FLAG_CHILDISOWNER, flags) &&
+	    chest->exceedsDepotLimit(*item, count)) {
+		return RETURNVALUE_DEPOTISFULL;
+	}
+
+	return Container::queryAdd(index, thing, count, flags, actor);
+}
 
 /*Cylinder* DepotChest::getParent() const
 {

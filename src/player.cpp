@@ -2901,7 +2901,7 @@ void Player::sendRemoveContainerItem(const Container* container, uint16_t slot)
 		uint16_t& firstIndex = openContainer.index;
 		if (firstIndex > 0 && firstIndex >= container->size() - 1) {
 			firstIndex -= static_cast<uint16_t>(container->capacity());
-			sendContainer(it->first, container, false, firstIndex);
+			sendContainer(it->first, container, containerHasParent(container, this), firstIndex);
 		}
 
 		const uint32_t capacity = container->capacity();

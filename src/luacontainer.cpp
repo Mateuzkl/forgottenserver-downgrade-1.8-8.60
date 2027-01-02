@@ -79,12 +79,17 @@ int luaContainerGetEmptySlots(lua_State* L)
 		return 1;
 	}
 
-	uint32_t slots = container->capacity() - container->size();
+	// Paginated containers may hold more items than they show per page.
+	const auto emptySlots = [](const Container* c) -> uint32_t {
+		return c->size() < c->capacity() ? static_cast<uint32_t>(c->capacity() - c->size()) : 0;
+	};
+
+	uint32_t slots = emptySlots(container);
 	if (getBoolean(L, 2, false)) {
 		for (ContainerIterator it = container->iterator(); it.hasNext(); it.advance()) {
 			auto item = *it;
 			if (Container* tmpContainer = item->getContainer()) {
-				slots += tmpContainer->capacity() - tmpContainer->size();
+				slots += emptySlots(tmpContainer);
 			}
 		}
 	}
